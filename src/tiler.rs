@@ -58,7 +58,7 @@ pub fn project(features: Vec<Feature>) -> (Vec<FaceFeature>, Vec<Props>, Project
     (out, props, stats)
 }
 
-fn project_one(f: &Feature, id: u32) -> (Vec<FaceFeature>, u64) {
+pub fn project_one(f: &Feature, id: u32) -> (Vec<FaceFeature>, u64) {
     let mut out = vec![];
     let mut across = 0;
     let (layer, min, max) = (f.class.layer, f.class.min, f.class.max);
@@ -122,14 +122,21 @@ pub struct Tiled {
 /// Cut every feature into the tiles of every Norder in its range, then in each tile merge the
 /// features of a layer that have the same properties at that Norder (lines joined end to end).
 pub fn tile(features: &[FaceFeature], props: &[Props], min_order: u8, max_order: u8) -> Tiled {
-    // Cut in parallel; features keep their own property index for now.
-    let mut pieces: Vec<(TileKey, TileFeature)> = features
-        .par_iter()
-        .flat_map_iter(|f| {
-            (f.min.max(min_order)..=f.max.min(max_order))
-                .flat_map(move |k| cut(f, k).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom })))
-        })
-        .collect();
+    let pieces: Vec<Piece> = features.par_iter().flat_map_iter(|f| pieces_of(f, min_order, max_order)).collect();
+    group(pieces, props)
+}
+
+/// A feature's part in one tile.
+pub type Piece = (TileKey, TileFeature);
+
+/// A face feature cut into the tiles of every Norder in its range; it keeps its property index.
+pub fn pieces_of(f: &FaceFeature, min_order: u8, max_order: u8) -> impl Iterator<Item = Piece> + '_ {
+    (f.min.max(min_order)..=f.max.min(max_order))
+        .flat_map(move |k| cut(f, k).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom })))
+}
+
+/// Pieces to tiles: properties as written at each Norder, pieces of a tile together and merged.
+pub fn group(mut pieces: Vec<Piece>, props: &[Props]) -> Tiled {
     // Properties as written at each Norder (names only from name_min), one entry per distinct set.
     let mut table: Vec<Props> = vec![];
     let mut ids: HashMap<Props, u32> = HashMap::new();

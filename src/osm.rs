@@ -1,19 +1,22 @@
 //! Read an .osm.pbf into features in longitude/latitude.
 //!
 //! Two passes, each decoding the file's blocks in parallel: the first finds the multipolygon
-//! relations that are areas and the ways they use, the second reads nodes and ways and builds
-//! lines, areas and places. Every node location is kept in memory (16 bytes and an 8-byte ID
-//! each), which is fine for a region; a planet will need a store of its own.
+//! relations that are areas and the ways they use; the second writes node locations to a store on
+//! disk and turns ways into tile pieces as it reads them. Kept in memory: the pieces, the ways of
+//! those relations and the coastlines (as coordinates), and the properties.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use osmpbf::{Blob, BlobReader, BlobType, PrimitiveBlock, RelMemberType};
 use rayon::prelude::*;
 
 use crate::geom::{Pt, Rect, signed_area};
-use crate::schema::{self, Class, Tags};
+use crate::nodes::NodeStore;
+use crate::spill::Spill;
+use crate::schema::{self, Class, Props, Tags};
+use crate::tiler::{Piece, pieces_of, project_one};
 
 /// A polygon: exterior ring and holes, closed, in longitude/latitude.
 pub type Polygon = (Vec<Pt>, Vec<Vec<Pt>>);
@@ -38,6 +41,9 @@ pub struct Stats {
     pub relations: u64,
     pub broken_relations: u64,
     pub coastlines: u64,
+    pub across_faces: u64,
+    pub missing_nodes: u64,
+    pub features: u64,
 }
 
 struct Relation {
@@ -75,31 +81,63 @@ fn blocks<T: Send>(path: &Path, f: impl Fn(&PrimitiveBlock) -> T + Sync) -> Resu
     }
 }
 
-/// Node locations, by ID: sorted arrays (OSM files keep nodes in ID order).
-struct Nodes {
-    ids: Vec<i64>,
-    pts: Vec<Pt>,
+/// What one block gives in the second pass.
+#[derive(Default)]
+struct BlockOut {
+    pieces: Vec<Piece>,
+    props: Vec<Props>,
+    across_faces: u64,
+    coastline: Vec<Vec<Pt>>,
+    members: Vec<(i64, Vec<Pt>)>,
+    ways: u64,
+    missing: u64,
 }
 
-impl Nodes {
-    fn get(&self, id: i64) -> Option<Pt> {
-        self.ids.binary_search(&id).ok().map(|i| self.pts[i])
+/// Features to tile pieces, with properties local to the batch of features.
+fn cut_features(features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
+    for f in features {
+        let id = o.props.len() as u32;
+        o.props.push(f.class.props.clone());
+        let (ffs, across) = project_one(f, id);
+        o.across_faces += across;
+        for ff in &ffs {
+            o.pieces.extend(pieces_of(ff, min, max));
+        }
     }
 }
 
+/// Properties of all pieces in one table, without repeats.
 #[derive(Default)]
-struct BlockOut {
-    ids: Vec<i64>,
-    pts: Vec<Pt>,
-    features: Vec<Feature>,
-    ways: Vec<(Class, Vec<i64>, bool)>,
-    coastline: Vec<Vec<i64>>,
-    member_refs: Vec<(i64, Vec<i64>)>,
-    nodes: u64,
-    ways_seen: u64,
+struct Interner {
+    table: Vec<Props>,
+    ids: HashMap<Props, u32>,
 }
 
-pub fn read(path: &Path) -> Result<(Vec<Feature>, Stats)> {
+impl Interner {
+    fn add(&mut self, mut pieces: Vec<Piece>, props: Vec<Props>, out: &mut Spill) -> Result<()> {
+        let map: Vec<u32> = props
+            .into_iter()
+            .map(|p| {
+                let n = self.table.len() as u32;
+                *self.ids.entry(p.clone()).or_insert_with(|| {
+                    self.table.push(p);
+                    n
+                })
+            })
+            .collect();
+        for (_, f) in pieces.iter_mut() {
+            f.props = map[f.props as usize];
+        }
+        out.add(pieces)
+    }
+}
+
+/// Read the PBF and cut everything into tile pieces of Norder `min` to `max`, spilled to `out`.
+/// Returns the properties the pieces refer to.
+///
+/// Node locations go to a file in `cache` (see [`NodeStore`]); ways are turned into pieces as
+/// they are read, so neither node locations nor way node lists stay in memory.
+pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(Vec<Props>, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas.
     let per_block = blocks(path, |block| {
@@ -131,100 +169,154 @@ pub fn read(path: &Path) -> Result<(Vec<Feature>, Stats)> {
     }
     let member_ways: HashSet<i64> = rels.iter().flat_map(|r| r.outer.iter().chain(&r.inner).copied()).collect();
 
-    // Pass 2: nodes, ways.
-    let per_block = blocks(path, |block| {
-        let mut o = BlockOut::default();
-        let node = |o: &mut BlockOut, id: i64, lon: f64, lat: f64, t: Vec<(&str, &str)>| {
-            o.nodes += 1;
-            o.ids.push(id);
-            o.pts.push([lon, lat]);
-            if !t.is_empty() {
-                if let Some(class) = schema::place(t.as_slice()) {
-                    o.features.push(Feature { class, geom: Geom::Point([lon, lat]) });
-                }
-            }
-        };
-        for g in block.groups() {
-            for n in g.dense_nodes() {
-                node(&mut o, n.id(), n.lon(), n.lat(), tags_of(n.tags()));
-            }
-            for n in g.nodes() {
-                node(&mut o, n.id(), n.lon(), n.lat(), tags_of(n.tags()));
-            }
-            for w in g.ways() {
-                o.ways_seen += 1;
-                let refs: Vec<i64> = w.refs().collect();
-                if member_ways.contains(&w.id()) {
-                    o.member_refs.push((w.id(), refs.clone()));
-                }
-                let t = tags_of(w.tags());
-                if t.is_empty() {
-                    continue;
-                }
-                if Tags::get(t.as_slice(), "natural") == Some("coastline") {
-                    o.coastline.push(refs.clone());
-                }
-                let closed = refs.len() >= 4 && refs.first() == refs.last();
-                if closed && Tags::get(t.as_slice(), "area") != Some("no") {
-                    if let Some(c) = schema::area(t.as_slice()) {
-                        o.ways.push((c, refs, true));
-                        continue;
-                    }
-                }
-                if let Some(c) = schema::line(t.as_slice()) {
-                    o.ways.push((c, refs, false));
-                }
+    // Pass 2: nodes to the store, then ways straight to pieces.
+    let mut writer = Some(NodeStore::create(cache)?);
+    let mut store: Option<NodeStore> = None;
+    let mut interner = Interner::default();
+    let mut coastline: Vec<Vec<Pt>> = vec![];
+    let mut members: HashMap<i64, Vec<Pt>> = HashMap::new();
+    let mut b = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+    let mut reader = BlobReader::from_path(path)?;
+    let mut batch: Vec<Blob> = Vec::with_capacity(256);
+    loop {
+        let next = reader.next();
+        let done = next.is_none();
+        if let Some(blob) = next {
+            let blob = blob?;
+            if matches!(blob.get_type(), BlobType::OsmData) {
+                batch.push(blob);
             }
         }
-        o
-    })?;
-    let mut nodes = Nodes { ids: vec![], pts: vec![] };
-    let mut features = vec![];
-    let mut ways = vec![];
-    let mut coastline = vec![];
-    let mut way_refs: HashMap<i64, Vec<i64>> = HashMap::new();
-    for o in per_block {
-        stats.nodes += o.nodes;
-        stats.ways += o.ways_seen;
-        nodes.ids.extend(o.ids);
-        nodes.pts.extend(o.pts);
-        features.extend(o.features);
-        ways.extend(o.ways);
-        coastline.extend(o.coastline);
-        way_refs.extend(o.member_refs);
+        if batch.len() < 256 && !(done && !batch.is_empty()) {
+            if done {
+                break;
+            }
+            continue;
+        }
+        let decoded: Vec<PrimitiveBlock> = batch.par_iter().map(|b| b.to_primitiveblock()).collect::<std::result::Result<_, _>>()?;
+        batch.clear();
+        // Nodes: (id, lon, lat) and places, per block in parallel, then appended in order.
+        let nodes: Vec<(Vec<(i64, i32, i32)>, BlockOut)> = decoded
+            .par_iter()
+            .map(|block| {
+                let mut v = vec![];
+                let mut places = vec![];
+                for g in block.groups() {
+                    for n in g.dense_nodes() {
+                        v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
+                        if n.tags().next().is_some() {
+                            if let Some(class) = schema::place(tags_of(n.tags()).as_slice()) {
+                                places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
+                            }
+                        }
+                    }
+                    for n in g.nodes() {
+                        v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
+                        if let Some(class) = schema::place(tags_of(n.tags()).as_slice()) {
+                            places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
+                        }
+                    }
+                }
+                let mut o = BlockOut::default();
+                cut_features(&places, min, max, &mut o);
+                (v, o)
+            })
+            .collect();
+        for (v, o) in nodes {
+            if v.is_empty() && o.pieces.is_empty() {
+                continue;
+            }
+            let Some(w) = writer.as_mut() else { bail!("nodes after ways: the file is not in the usual order") };
+            for &(_, lon, lat) in &v {
+                let (x, y) = (lon as f64 * 1e-7, lat as f64 * 1e-7);
+                b.x0 = b.x0.min(x);
+                b.y0 = b.y0.min(y);
+                b.x1 = b.x1.max(x);
+                b.y1 = b.y1.max(y);
+            }
+            stats.nodes += v.len() as u64;
+            w.append(&v)?;
+            interner.add(o.pieces, o.props, out)?;
+        }
+        let has_ways = decoded.iter().any(|blk| blk.groups().any(|g| g.ways().next().is_some()));
+        if !has_ways {
+            continue;
+        }
+        if let Some(w) = writer.take() {
+            store = Some(w.finish()?);
+        }
+        let s = store.as_ref().unwrap();
+        let coords = |refs: &[i64], missing: &mut u64| -> Option<Vec<Pt>> {
+            let r: Option<Vec<Pt>> = refs.iter().map(|&r| s.get(r)).collect();
+            if r.is_none() {
+                *missing += 1;
+            }
+            r
+        };
+        let outs: Vec<BlockOut> = decoded
+            .par_iter()
+            .map(|block| {
+                let mut o = BlockOut::default();
+                let mut fs = vec![];
+                for g in block.groups() {
+                    for w in g.ways() {
+                        o.ways += 1;
+                        let refs: Vec<i64> = w.refs().collect();
+                        let member = member_ways.contains(&w.id());
+                        let t = tags_of(w.tags());
+                        if t.is_empty() && !member {
+                            continue;
+                        }
+                        let coast = Tags::get(t.as_slice(), "natural") == Some("coastline");
+                        let closed = refs.len() >= 4 && refs.first() == refs.last();
+                        let class = if closed && Tags::get(t.as_slice(), "area") != Some("no") {
+                            schema::area(t.as_slice()).map(|c| (c, true))
+                        } else {
+                            None
+                        }
+                        .or_else(|| schema::line(t.as_slice()).map(|c| (c, false)));
+                        if class.is_none() && !member && !coast {
+                            continue;
+                        }
+                        let Some(pts) = coords(&refs, &mut o.missing) else { continue };
+                        if member {
+                            o.members.push((w.id(), pts.clone()));
+                        }
+                        if coast {
+                            o.coastline.push(pts.clone());
+                        }
+                        if let Some((class, is_area)) = class {
+                            let geom = if is_area { Geom::Area(vec![(ccw(pts, true), vec![])]) } else { Geom::Line(pts) };
+                            fs.push(Feature { class, geom });
+                        }
+                    }
+                }
+                cut_features(&fs, min, max, &mut o);
+                o
+            })
+            .collect();
+        for o in outs {
+            stats.ways += o.ways;
+            stats.across_faces += o.across_faces;
+            stats.missing_nodes += o.missing;
+            coastline.extend(o.coastline);
+            members.extend(o.members);
+            interner.add(o.pieces, o.props, out)?;
+        }
+        if done {
+            break;
+        }
     }
-    if !nodes.ids.is_sorted() {
-        let mut idx: Vec<usize> = (0..nodes.ids.len()).collect();
-        idx.sort_by_key(|&i| nodes.ids[i]);
-        nodes = Nodes { ids: idx.iter().map(|&i| nodes.ids[i]).collect(), pts: idx.iter().map(|&i| nodes.pts[i]).collect() };
+    if let Some(w) = writer.take() {
+        store = Some(w.finish()?);
     }
-    let coords = |refs: &[i64]| -> Option<Vec<Pt>> { refs.iter().map(|&r| nodes.get(r)).collect() };
-    // Earth: land from the coastlines, closed along the data's bounding box.
-    let mut b = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
-    for p in &nodes.pts {
-        b.x0 = b.x0.min(p[0]);
-        b.y0 = b.y0.min(p[1]);
-        b.x1 = b.x1.max(p[0]);
-        b.y1 = b.y1.max(p[1]);
-    }
-    if b.x0 <= b.x1 {
-        let chains: Vec<Vec<Pt>> = coastline.iter().filter_map(|w| coords(w)).collect();
-        stats.coastlines = chains.len() as u64;
-        let land = crate::coast::land(chains, &b);
-        features.push(Feature { class: schema::earth(), geom: Geom::Area(land) });
-    }
-    let built: Vec<Feature> = ways
-        .into_par_iter()
-        .filter_map(|(class, refs, is_area)| {
-            let pts = coords(&refs)?;
-            let geom = if is_area { Geom::Area(vec![(ccw(pts, true), vec![])]) } else { Geom::Line(pts) };
-            Some(Feature { class, geom })
-        })
-        .collect();
-    features.extend(built);
+    drop(store);
+
+    // Relations and earth, from what was kept.
+    let mut late = vec![];
     for r in rels {
         let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
-            let parts: Option<Vec<Vec<Pt>>> = ids.iter().map(|id| way_refs.get(id).and_then(|w| coords(w))).collect();
+            let parts: Option<Vec<Vec<Pt>>> = ids.iter().map(|id| members.get(id).cloned()).collect();
             assemble(parts?)
         };
         let (Some(outer), Some(inner)) = (rings(&r.outer), rings(&r.inner)) else {
@@ -238,9 +330,28 @@ pub fn read(path: &Path) -> Result<(Vec<Feature>, Stats)> {
                 p.1.push(ccw(h, false));
             }
         }
-        features.push(Feature { class: r.class, geom: Geom::Area(polys) });
+        late.push(Feature { class: r.class, geom: Geom::Area(polys) });
     }
-    Ok((features, stats))
+    drop(members);
+    if b.x0 <= b.x1 {
+        stats.coastlines = coastline.len() as u64;
+        let land = crate::coast::land(coastline, &b);
+        late.push(Feature { class: schema::earth(), geom: Geom::Area(land) });
+    }
+    let outs: Vec<BlockOut> = late
+        .par_chunks(64)
+        .map(|fs| {
+            let mut o = BlockOut::default();
+            cut_features(fs, min, max, &mut o);
+            o
+        })
+        .collect();
+    for o in outs {
+        stats.across_faces += o.across_faces;
+        interner.add(o.pieces, o.props, out)?;
+    }
+    stats.features = interner.table.len() as u64;
+    Ok((interner.table, stats))
 }
 
 /// The ring turned counter-clockwise (or clockwise) in longitude/latitude.

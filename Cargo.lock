@@ -296,11 +296,13 @@ dependencies = [
  "anyhow",
  "cdshealpix",
  "flate2",
+ "memmap2 0.9.12",
  "mlt-core",
  "osmpbf",
  "pmtiles",
  "rayon",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

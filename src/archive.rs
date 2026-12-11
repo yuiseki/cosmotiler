@@ -6,7 +6,7 @@ use std::io::BufWriter;
 use std::path::Path;
 
 use anyhow::Result;
-use pmtiles::{Compression, PmTilesWriter, TileCoord, TileId, TileType};
+use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId, TileType};
 use serde_json::json;
 
 use crate::schema::LAYERS;
@@ -26,39 +26,105 @@ pub fn gzip(data: &[u8]) -> Result<Vec<u8>> {
     Ok(e.finish()?)
 }
 
-/// Write the tiles of one face (z = Norder, x = ix, y = iy), already gzip-compressed (see [`gzip`]).
-pub fn write_face(dir: &Path, face: u8, tiles: &BTreeMap<(u8, u32, u32), Vec<u8>>, min: u8, max: u8, attribution: &str) -> Result<FaceSummary> {
-    let file = format!("face{face}.pmtiles");
-    let path = dir.join(&file);
-    let layers: Vec<_> = LAYERS.iter().map(|l| json!({"id": l, "fields": {}, "minzoom": min, "maxzoom": max})).collect();
-    let meta = json!({
-        "name": format!("EqualTiles OSM face {face}"),
-        "format": "mlt",
-        "type": "overlay",
-        "attribution": attribution,
-        "minzoom": min,
-        "maxzoom": max,
-        "vector_layers": layers,
-        "healpix": {"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "extent": 4096, "tileY": "up"},
-        "compression": "gzip",
-    });
-    let mut w = PmTilesWriter::new(TileType::Mlt)
-        .precompressed(Compression::Gzip)
-        .min_zoom(min)
-        .max_zoom(max)
-        .metadata(meta.to_string())
-        .create(BufWriter::new(File::create(&path)?))?;
-    let mut sorted: Vec<(u64, TileCoord, &Vec<u8>)> = vec![];
-    for (&(z, x, y), data) in tiles {
-        let c = TileCoord::new(z, x, y)?;
-        sorted.push((TileId::from(c).value(), c, data));
+/// The archives of a bundle, written as tiles come in any order (already gzip-compressed, see
+/// [`gzip`]): each tile goes to a scratch file of its face, and at the end the tiles are copied
+/// into the archive in tile ID order (a clustered archive, which readers fetch with fewer requests).
+pub struct FaceWriters {
+    dir: std::path::PathBuf,
+    scratch: std::path::PathBuf,
+    min: u8,
+    max: u8,
+    attribution: String,
+    open: BTreeMap<u8, Scratch>,
+}
+
+struct Scratch {
+    out: BufWriter<File>,
+    len: u64,
+    /// (tile ID, z, x, y, offset, length)
+    tiles: Vec<(u64, u8, u32, u32, u64, u32)>,
+}
+
+impl FaceWriters {
+    pub fn new(dir: &Path, scratch: &Path, min: u8, max: u8, attribution: &str) -> Result<FaceWriters> {
+        std::fs::create_dir_all(scratch)?;
+        Ok(FaceWriters { dir: dir.to_path_buf(), scratch: scratch.to_path_buf(), min, max, attribution: attribution.to_string(), open: BTreeMap::new() })
     }
-    sorted.sort_by_key(|t| t.0);
-    for (_, c, data) in &sorted {
-        w.add_tile(*c, data)?;
+
+    fn scratch_path(&self, face: u8) -> std::path::PathBuf {
+        self.scratch.join(format!("face{face}-{}.tiles", std::process::id()))
     }
-    w.finalize()?;
-    Ok(FaceSummary { face, file, tiles: sorted.len() as u64, bytes: std::fs::metadata(&path)?.len() })
+
+    /// Add a tile of a face: z = Norder, x = ix, y = iy.
+    pub fn add(&mut self, face: u8, z: u8, x: u32, y: u32, data: &[u8]) -> Result<()> {
+        use std::io::Write;
+        if !self.open.contains_key(&face) {
+            let out = BufWriter::with_capacity(1 << 20, File::create(self.scratch_path(face))?);
+            self.open.insert(face, Scratch { out, len: 0, tiles: vec![] });
+        }
+        let s = self.open.get_mut(&face).unwrap();
+        let id = TileId::from(TileCoord::new(z, x, y)?).value();
+        s.out.write_all(data)?;
+        s.tiles.push((id, z, x, y, s.len, data.len() as u32));
+        s.len += data.len() as u64;
+        Ok(())
+    }
+
+    fn create(&self, face: u8) -> Result<PmTilesStreamWriter<BufWriter<File>>> {
+        let (min, max) = (self.min, self.max);
+        let layers: Vec<_> = LAYERS.iter().map(|l| json!({"id": l, "fields": {}, "minzoom": min, "maxzoom": max})).collect();
+        let meta = json!({
+            "name": format!("EqualTiles OSM face {face}"),
+            "format": "mlt",
+            "type": "overlay",
+            "attribution": self.attribution,
+            "minzoom": min,
+            "maxzoom": max,
+            "vector_layers": layers,
+            "healpix": {"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "extent": 4096, "tileY": "up"},
+            "compression": "gzip",
+        });
+        let path = self.dir.join(format!("face{face}.pmtiles"));
+        Ok(PmTilesWriter::new(TileType::Mlt)
+            .precompressed(Compression::Gzip)
+            .min_zoom(min)
+            .max_zoom(max)
+            .metadata(meta.to_string())
+            .create(BufWriter::new(File::create(path)?))?)
+    }
+
+    pub fn finish(mut self) -> Result<Vec<FaceSummary>> {
+        let mut out = vec![];
+        for (face, mut s) in std::mem::take(&mut self.open) {
+            use std::io::Write;
+            s.out.flush()?;
+            drop(s.out);
+            let path = self.scratch_path(face);
+            // Safety: our own scratch file, complete and not changed while mapped.
+            let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
+            s.tiles.sort_unstable_by_key(|t| t.0);
+            let mut w = self.create(face)?;
+            for &(_, z, x, y, off, len) in &s.tiles {
+                w.add_tile(TileCoord::new(z, x, y)?, &map[off as usize..off as usize + len as usize])?;
+            }
+            w.finalize()?;
+            drop(map);
+            std::fs::remove_file(&path)?;
+            let file = format!("face{face}.pmtiles");
+            let bytes = std::fs::metadata(self.dir.join(&file))?.len();
+            out.push(FaceSummary { face, file, tiles: s.tiles.len() as u64, bytes });
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for FaceWriters {
+    fn drop(&mut self) {
+        // Left unfinished (on an error): take the scratch files away.
+        for face in self.open.keys().copied().collect::<Vec<_>>() {
+            let _ = std::fs::remove_file(self.scratch_path(face));
+        }
+    }
 }
 
 /// The catalog next to the archives.

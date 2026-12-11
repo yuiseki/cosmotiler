@@ -1,9 +1,9 @@
-//! equaltiles-builder-rs <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12]
-use std::collections::BTreeMap;
+//! equaltiles-builder-rs <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12] [--cache DIR]
 use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use equaltiles_builder_rs::spill::Spill;
 use equaltiles_builder_rs::{archive, osm, tiler};
 use rayon::prelude::*;
 
@@ -13,50 +13,68 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut pos = vec![];
     let (mut min, mut max) = (4u8, 12u8);
+    // Node locations go here: a fast disk (SSD). Default: $XDG_CACHE_HOME or ~/.cache.
+    let mut cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .context("no cache directory: give --cache DIR")?
+        .join("equaltiles-builder-rs");
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--min-order" => { min = args.get(i + 1).context("--min-order N")?.parse()?; i += 1; }
             "--max-order" => { max = args.get(i + 1).context("--max-order N")?.parse()?; i += 1; }
+            "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
-    let [input, out] = pos.as_slice() else { bail!("usage: equaltiles-builder-rs <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12]") };
+    let [input, out] = pos.as_slice() else { bail!("usage: equaltiles-builder-rs <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12] [--cache DIR]") };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     std::fs::create_dir_all(&out)?;
 
     let t = Instant::now();
-    let (features, st) = osm::read(&input)?;
-    eprintln!("read: {} nodes, {} ways, {} relations -> {} features ({} relations not closed, {} coastline ways) in {:.2?}", st.nodes, st.ways, st.relations, features.len(), st.broken_relations, st.coastlines, t.elapsed());
+    let mut spill = Spill::create(&cache)?;
+    let (props, st) = osm::read(&input, &cache, min, max, &mut spill)?;
+    eprintln!(
+        "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} rings across faces left out) in {:.2?}",
+        st.nodes, st.ways, st.relations, spill.pieces, spill.bytes >> 20, st.features, st.broken_relations, st.missing_nodes, st.coastlines, st.across_faces, t.elapsed()
+    );
+    let buckets = spill.finish()?;
 
+    // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
-    let (ff, props, ps) = tiler::project(features);
-    eprintln!("project: {} face features ({} rings across faces left out) in {:.2?}", ff.len(), ps.across_faces, t.elapsed());
-
-    let t = Instant::now();
-    let tiled = tiler::tile(&ff, &props, min, max);
-    eprintln!("tile: {} tiles, {} features in {:.2?}", tiled.tiles.len(), tiled.tiles.values().map(Vec::len).sum::<usize>(), t.elapsed());
-
-    let t = Instant::now();
-    let encoded: Vec<(tiler::TileKey, Vec<u8>)> = tiled
-        .tiles
-        .par_iter()
-        .map(|(key, fs)| Ok((*key, archive::gzip(&tiler::encode(fs, &tiled.props)?)?)))
-        .collect::<Result<_>>()?;
-    let mut faces: BTreeMap<u8, BTreeMap<(u8, u32, u32), Vec<u8>>> = BTreeMap::new();
-    for ((k, face, ix, iy), data) in encoded {
-        faces.entry(face).or_default().insert((k, ix, iy), data);
+    let mut writers = archive::FaceWriters::new(&out, &cache, min, max, ATTRIBUTION)?;
+    let (mut tiles, mut features) = (0usize, 0usize);
+    let list: Vec<_> = buckets.iter().collect();
+    for chunk in list.chunks(rayon::current_num_threads().max(1)) {
+        let done: Vec<(Vec<(tiler::TileKey, Vec<u8>)>, usize)> = chunk
+            .par_iter()
+            .map(|b| {
+                let tiled = tiler::group(b.read()?, &props);
+                let n = tiled.tiles.values().map(Vec::len).sum();
+                let enc = tiled
+                    .tiles
+                    .iter()
+                    .map(|(key, fs)| Ok((*key, archive::gzip(&tiler::encode(fs, &tiled.props)?)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((enc, n))
+            })
+            .collect::<Result<_>>()?;
+        for (enc, n) in done {
+            features += n;
+            tiles += enc.len();
+            for ((k, face, ix, iy), data) in enc {
+                writers.add(face, k, ix, iy, &data)?;
+            }
+        }
     }
-    eprintln!("encode: {:.2?}", t.elapsed());
-
-    let t = Instant::now();
-    let mut summary = vec![];
-    for (face, ts) in &faces {
-        summary.push(archive::write_face(&out, *face, ts, min, max, ATTRIBUTION)?);
-    }
+    let summary = writers.finish()?;
+    let n_buckets = list.len();
+    drop(list);
+    drop(buckets);
+    eprintln!("group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}", n_buckets, tiles, features, summary.iter().map(|f| f.bytes).sum::<u64>(), t.elapsed());
     let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     archive::write_index(&out, &summary, min, max, &source, ATTRIBUTION)?;
-    eprintln!("write: {} faces, {} bytes in {:.2?}", summary.len(), summary.iter().map(|f| f.bytes).sum::<u64>(), t.elapsed());
     Ok(())
 }
