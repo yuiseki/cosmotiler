@@ -32,7 +32,7 @@ On 8 threads, `--min-order 4 --max-order 12`:
 
 | Input | Nodes / ways | Tiles | Output | Time | Memory |
 |---|---|---|---|---|---|
-| Monaco | 41 thousand / 6 thousand | 25 | 0.13 MB | 0.03 s | 9 MB |
+| Monaco | 41 thousand / 6 thousand | 25 | 0.13 MB | 0.06 s | 9 MB |
 | Kanto (Geofabrik, 2026-09-06) | 63 million / 10 million | 20,488 | 133 MB | 16 s | 5 GB |
 
 ## Not yet
