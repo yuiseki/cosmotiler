@@ -25,7 +25,8 @@ shows it (`?bundle=<URL of the directory>` in its example).
    `water`, `roads`, `places`, with `kind`, `kind_detail`, `name`, `ref`, `layer`, `is_bridge`, `is_tunnel`.
 3. Project to face coordinates with [cdshealpix](https://github.com/cds-astro/cds-healpix-rust)
    (latitude used as the spherical latitude, as the specification says), adding points where an edge
-   that is straight in longitude/latitude bends; lines are split where they cross a face edge.
+   that is straight in longitude/latitude bends; lines are split where they cross a face edge, and
+   areas are cut there: in each face the pieces are closed along the face's edge.
 4. For each Norder: simplify (0.5 px of the 4096 grid), cut exactly at the tile edges, round,
    leave out areas under 4 px². The pieces are spilled to bucket files on disk (a bucket holds whole
    tiles), read back a few buckets at a time, and the features of a tile with the same properties
@@ -54,7 +55,7 @@ decoded blocks, one batch of pieces and the bucket buffers come on top.
 
 ## Not yet
 
-- Areas that run across a face edge are left out (lines are split).
+- An area that covers a whole face with none of its rings running through that face.
 - In a regional extract, coastlines that stop at its edge are closed along the data's bounding box.
 - Simplification may make rings touch or cross; tiles are not validated.
 
