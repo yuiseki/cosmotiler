@@ -1,5 +1,5 @@
-use equaltiles_bake::coast::land;
-use equaltiles_bake::geom::{Rect, signed_area};
+use equaltiles_builder_rs::coast::land;
+use equaltiles_builder_rs::geom::{Rect, signed_area};
 
 const B: Rect = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
 

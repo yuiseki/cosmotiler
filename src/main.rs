@@ -1,10 +1,10 @@
-//! equaltiles-bake <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12]
+//! equaltiles-builder-rs <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12]
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use equaltiles_bake::{archive, osm, tiler};
+use equaltiles_builder_rs::{archive, osm, tiler};
 use rayon::prelude::*;
 
 const ATTRIBUTION: &str = "OpenStreetMap・© OpenStreetMap contributors・ODbL";
@@ -22,7 +22,7 @@ fn main() -> Result<()> {
         }
         i += 1;
     }
-    let [input, out] = pos.as_slice() else { bail!("usage: equaltiles-bake <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12]") };
+    let [input, out] = pos.as_slice() else { bail!("usage: equaltiles-builder-rs <in.osm.pbf> <out_dir> [--min-order 4] [--max-order 12]") };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     std::fs::create_dir_all(&out)?;
 
@@ -55,7 +55,7 @@ fn main() -> Result<()> {
     for (face, ts) in &faces {
         summary.push(archive::write_face(&out, *face, ts, min, max, ATTRIBUTION)?);
     }
-    let source = format!("{} (equaltiles-bake {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     archive::write_index(&out, &summary, min, max, &source, ATTRIBUTION)?;
     eprintln!("write: {} faces, {} bytes in {:.2?}", summary.len(), summary.iter().map(|f| f.bytes).sum::<u64>(), t.elapsed());
     Ok(())

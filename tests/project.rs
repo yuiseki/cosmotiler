@@ -1,4 +1,4 @@
-use equaltiles_bake::project::*;
+use equaltiles_builder_rs::project::*;
 
 #[test]
 fn short_segment_stays_two_points() {

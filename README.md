@@ -1,4 +1,4 @@
-# equaltiles-bake
+# equaltiles-builder-rs
 
 Bake [EqualTiles](https://equaltiles.org) (equal-area HEALPix map tiles) from an OpenStreetMap
 `.osm.pbf`, in Rust. An experiment: the layers follow what the published `osm-world-base-mlt`
@@ -6,7 +6,7 @@ bundle holds, but the choice of objects and the Norder they appear at are first 
 
 ```sh
 cargo build --release
-./target/release/equaltiles-bake monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12]
+./target/release/equaltiles-builder-rs monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12]
 ```
 
 The output follows `SPEC.md` of the EqualTiles repository: `face{f}.pmtiles` (z = Norder, x = ix,

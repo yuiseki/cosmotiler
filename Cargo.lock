@@ -290,7 +290,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "equaltiles-bake"
+name = "equaltiles-builder-rs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
