@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
+use rayon::prelude::*;
 use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{GeometryType, LayerWriter, PropKind};
@@ -43,47 +44,55 @@ pub struct ProjectStats {
     pub across_faces: u64,
 }
 
-/// Features to face coordinates. Properties go to a table, the features refer to them by index.
+/// Features to face coordinates, in parallel. Properties go to a table, the features refer to
+/// them by index (the feature's position in the input).
 pub fn project(features: Vec<Feature>) -> (Vec<FaceFeature>, Vec<Props>, ProjectStats) {
-    let mut out = vec![];
-    let mut props = vec![];
+    let per: Vec<(Vec<FaceFeature>, u64)> = features.par_iter().enumerate().map(|(i, f)| project_one(f, i as u32)).collect();
     let mut stats = ProjectStats::default();
-    for f in features {
-        let id = props.len() as u32;
-        let (layer, min, max) = (f.class.layer, f.class.min, f.class.max);
-        let mut push = |face: u8, geom: FaceGeom| out.push(FaceFeature { face, layer, props: id, min, max, geom });
-        match f.geom {
-            Geom::Point(p) => {
-                let q = crate::hpx::to_face(p[0], p[1]);
-                push(q.face, FaceGeom::Point([q.x, q.y]));
+    let mut out = vec![];
+    for (fs, across) in per {
+        out.extend(fs);
+        stats.across_faces += across;
+    }
+    let props = features.into_iter().map(|f| f.class.props).collect();
+    (out, props, stats)
+}
+
+fn project_one(f: &Feature, id: u32) -> (Vec<FaceFeature>, u64) {
+    let mut out = vec![];
+    let mut across = 0;
+    let (layer, min, max) = (f.class.layer, f.class.min, f.class.max);
+    let mut push = |face: u8, geom: FaceGeom| out.push(FaceFeature { face, layer, props: id, min, max, geom });
+    match &f.geom {
+        Geom::Point(p) => {
+            let q = crate::hpx::to_face(p[0], p[1]);
+            push(q.face, FaceGeom::Point([q.x, q.y]));
+        }
+        Geom::Line(l) => {
+            let mut by_face: BTreeMap<u8, Vec<Vec<Pt>>> = BTreeMap::new();
+            for (face, pts) in project_line(l, TOL) {
+                by_face.entry(face).or_default().push(pts);
             }
-            Geom::Line(l) => {
-                let mut by_face: BTreeMap<u8, Vec<Vec<Pt>>> = BTreeMap::new();
-                for (face, pts) in project_line(&l, TOL) {
-                    by_face.entry(face).or_default().push(pts);
-                }
-                for (face, lines) in by_face {
-                    push(face, FaceGeom::Lines(lines));
-                }
-            }
-            Geom::Area(polys) => {
-                let mut by_face: BTreeMap<u8, Vec<(Vec<Pt>, Vec<Vec<Pt>>)>> = BTreeMap::new();
-                for (outer, holes) in polys {
-                    let Some((face, o)) = project_ring(&outer, TOL) else {
-                        stats.across_faces += 1;
-                        continue;
-                    };
-                    let hs = holes.iter().filter_map(|h| project_ring(h, TOL)).filter(|(f, _)| *f == face).map(|(_, h)| h).collect();
-                    by_face.entry(face).or_default().push((o, hs));
-                }
-                for (face, ps) in by_face {
-                    push(face, FaceGeom::Polygons(ps));
-                }
+            for (face, lines) in by_face {
+                push(face, FaceGeom::Lines(lines));
             }
         }
-        props.push(f.class.props);
+        Geom::Area(polys) => {
+            let mut by_face: BTreeMap<u8, Vec<(Vec<Pt>, Vec<Vec<Pt>>)>> = BTreeMap::new();
+            for (outer, holes) in polys {
+                let Some((face, o)) = project_ring(outer, TOL) else {
+                    across += 1;
+                    continue;
+                };
+                let hs = holes.iter().filter_map(|h| project_ring(h, TOL)).filter(|(f, _)| *f == face).map(|(_, h)| h).collect();
+                by_face.entry(face).or_default().push((o, hs));
+            }
+            for (face, ps) in by_face {
+                push(face, FaceGeom::Polygons(ps));
+            }
+        }
     }
-    (out, props, stats)
+    (out, across)
 }
 
 /// A tile: Norder, face, ix, iy.
@@ -113,25 +122,39 @@ pub struct Tiled {
 /// Cut every feature into the tiles of every Norder in its range, then in each tile merge the
 /// features of a layer that have the same properties at that Norder (lines joined end to end).
 pub fn tile(features: &[FaceFeature], props: &[Props], min_order: u8, max_order: u8) -> Tiled {
+    // Cut in parallel; features keep their own property index for now.
+    let mut pieces: Vec<(TileKey, TileFeature)> = features
+        .par_iter()
+        .flat_map_iter(|f| {
+            (f.min.max(min_order)..=f.max.min(max_order))
+                .flat_map(move |k| cut(f, k).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom })))
+        })
+        .collect();
+    // Properties as written at each Norder (names only from name_min), one entry per distinct set.
     let mut table: Vec<Props> = vec![];
     let mut ids: HashMap<Props, u32> = HashMap::new();
-    let mut tiles: BTreeMap<TileKey, Vec<TileFeature>> = BTreeMap::new();
-    for f in features {
-        for k in f.min.max(min_order)..=f.max.min(max_order) {
-            let p = props[f.props as usize].at(k);
-            let id = *ids.entry(p.clone()).or_insert_with(|| {
-                table.push(p);
+    let mut at: HashMap<(u32, bool), u32> = HashMap::new();
+    for (key, f) in pieces.iter_mut() {
+        let p = &props[f.props as usize];
+        let named = key.0 >= p.name_min;
+        f.props = *at.entry((f.props, named)).or_insert_with(|| {
+            let q = p.at(key.0);
+            *ids.entry(q.clone()).or_insert_with(|| {
+                table.push(q);
                 (table.len() - 1) as u32
-            });
-            for (key, geom) in cut(f, k) {
-                tiles.entry(key).or_default().push(TileFeature { layer: f.layer, props: id, geom });
-            }
+            })
+        });
+    }
+    pieces.par_sort_by_key(|(key, _)| *key);
+    let mut groups: Vec<(TileKey, Vec<TileFeature>)> = vec![];
+    for (key, f) in pieces {
+        match groups.last_mut() {
+            Some((k, fs)) if *k == key => fs.push(f),
+            _ => groups.push((key, vec![f])),
         }
     }
-    for fs in tiles.values_mut() {
-        *fs = merge(std::mem::take(fs));
-    }
-    Tiled { tiles, props: table }
+    groups.par_iter_mut().for_each(|(_, fs)| *fs = merge(std::mem::take(fs)));
+    Tiled { tiles: groups.into_iter().collect(), props: table }
 }
 
 /// Features of one tile with the same layer and properties become one.

@@ -18,7 +18,15 @@ pub struct FaceSummary {
     pub bytes: u64,
 }
 
-/// Write the tiles of one face (z = Norder, x = ix, y = iy), gzip-compressed.
+/// A tile compressed as the archives store it.
+pub fn gzip(data: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 2), flate2::Compression::default());
+    e.write_all(data)?;
+    Ok(e.finish()?)
+}
+
+/// Write the tiles of one face (z = Norder, x = ix, y = iy), already gzip-compressed (see [`gzip`]).
 pub fn write_face(dir: &Path, face: u8, tiles: &BTreeMap<(u8, u32, u32), Vec<u8>>, min: u8, max: u8, attribution: &str) -> Result<FaceSummary> {
     let file = format!("face{face}.pmtiles");
     let path = dir.join(&file);
@@ -35,7 +43,7 @@ pub fn write_face(dir: &Path, face: u8, tiles: &BTreeMap<(u8, u32, u32), Vec<u8>
         "compression": "gzip",
     });
     let mut w = PmTilesWriter::new(TileType::Mlt)
-        .tile_compression(Compression::Gzip)
+        .precompressed(Compression::Gzip)
         .min_zoom(min)
         .max_zoom(max)
         .metadata(meta.to_string())

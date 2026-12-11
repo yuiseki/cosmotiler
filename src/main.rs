@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use equaltiles_bake::{archive, osm, tiler};
+use rayon::prelude::*;
 
 const ATTRIBUTION: &str = "OpenStreetMap・© OpenStreetMap contributors・ODbL";
 
@@ -38,9 +39,14 @@ fn main() -> Result<()> {
     eprintln!("tile: {} tiles, {} features in {:.2?}", tiled.tiles.len(), tiled.tiles.values().map(Vec::len).sum::<usize>(), t.elapsed());
 
     let t = Instant::now();
+    let encoded: Vec<(tiler::TileKey, Vec<u8>)> = tiled
+        .tiles
+        .par_iter()
+        .map(|(key, fs)| Ok((*key, archive::gzip(&tiler::encode(fs, &tiled.props)?)?)))
+        .collect::<Result<_>>()?;
     let mut faces: BTreeMap<u8, BTreeMap<(u8, u32, u32), Vec<u8>>> = BTreeMap::new();
-    for (&(k, face, ix, iy), fs) in &tiled.tiles {
-        faces.entry(face).or_default().insert((k, ix, iy), tiler::encode(fs, &tiled.props)?);
+    for ((k, face, ix, iy), data) in encoded {
+        faces.entry(face).or_default().insert((k, ix, iy), data);
     }
     eprintln!("encode: {:.2?}", t.elapsed());
 
