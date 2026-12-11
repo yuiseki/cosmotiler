@@ -7,11 +7,11 @@ edition = "2024"
 anyhow = "1.0.105"
 cdshealpix = "0.10.2"
 flate2 = "1.1.11"
-healpix = "0.3.3"
-mlt-core = "0.26"
+mlt-core = { version = "0.26", features = ["full-encoding"] }
 osmpbf = "0.3.8"
-pmtiles = "0.28.1"
+pmtiles = { version = "0.28.1", default-features = false, features = ["write"] }
 rayon = "1.12.0"
+serde_json = "1.0.157"
 
 [dev-dependencies]
 serde_json = "1.0.157"

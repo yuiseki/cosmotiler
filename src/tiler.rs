@@ -1,0 +1,381 @@
+//! Features in longitude/latitude to EqualTiles tiles: project to face coordinates, then for each
+//! Norder simplify, cut at the tile edges and round to the tile's integer grid (y up).
+
+use std::collections::{BTreeMap, HashMap};
+
+use anyhow::Result;
+use mlt_core::encoder::{EncoderConfig, Network, Profile};
+use mlt_core::geo_types::Coord;
+use mlt_core::{GeometryType, LayerWriter, PropKind};
+
+use crate::geom::{Pt, Rect, clip_line, clip_ring, signed_area, simplify};
+use crate::osm::{Feature, Geom};
+use crate::project::{TOL, project_line, project_ring};
+use crate::schema::{LAYERS, Props};
+
+pub const EXTENT: f64 = 4096.0;
+/// Simplification tolerance, in pixels of the tile's 4096 grid.
+pub const SIMPLIFY_PX: f64 = 0.5;
+/// Areas smaller than this, in square pixels, are left out at a Norder.
+pub const MIN_AREA_PX: f64 = 4.0;
+
+/// A feature in one face.
+#[derive(Debug, Clone)]
+pub enum FaceGeom {
+    Point(Pt),
+    Lines(Vec<Vec<Pt>>),
+    Polygons(Vec<(Vec<Pt>, Vec<Vec<Pt>>)>),
+}
+
+#[derive(Debug, Clone)]
+pub struct FaceFeature {
+    pub face: u8,
+    pub layer: u8,
+    pub props: u32,
+    pub min: u8,
+    pub max: u8,
+    pub geom: FaceGeom,
+}
+
+/// Count of features that could not be placed.
+#[derive(Debug, Default)]
+pub struct ProjectStats {
+    pub across_faces: u64,
+}
+
+/// Features to face coordinates. Properties go to a table, the features refer to them by index.
+pub fn project(features: Vec<Feature>) -> (Vec<FaceFeature>, Vec<Props>, ProjectStats) {
+    let mut out = vec![];
+    let mut props = vec![];
+    let mut stats = ProjectStats::default();
+    for f in features {
+        let id = props.len() as u32;
+        let (layer, min, max) = (f.class.layer, f.class.min, f.class.max);
+        let mut push = |face: u8, geom: FaceGeom| out.push(FaceFeature { face, layer, props: id, min, max, geom });
+        match f.geom {
+            Geom::Point(p) => {
+                let q = crate::hpx::to_face(p[0], p[1]);
+                push(q.face, FaceGeom::Point([q.x, q.y]));
+            }
+            Geom::Line(l) => {
+                let mut by_face: BTreeMap<u8, Vec<Vec<Pt>>> = BTreeMap::new();
+                for (face, pts) in project_line(&l, TOL) {
+                    by_face.entry(face).or_default().push(pts);
+                }
+                for (face, lines) in by_face {
+                    push(face, FaceGeom::Lines(lines));
+                }
+            }
+            Geom::Area(polys) => {
+                let mut by_face: BTreeMap<u8, Vec<(Vec<Pt>, Vec<Vec<Pt>>)>> = BTreeMap::new();
+                for (outer, holes) in polys {
+                    let Some((face, o)) = project_ring(&outer, TOL) else {
+                        stats.across_faces += 1;
+                        continue;
+                    };
+                    let hs = holes.iter().filter_map(|h| project_ring(h, TOL)).filter(|(f, _)| *f == face).map(|(_, h)| h).collect();
+                    by_face.entry(face).or_default().push((o, hs));
+                }
+                for (face, ps) in by_face {
+                    push(face, FaceGeom::Polygons(ps));
+                }
+            }
+        }
+        props.push(f.class.props);
+    }
+    (out, props, stats)
+}
+
+/// A tile: Norder, face, ix, iy.
+pub type TileKey = (u8, u8, u32, u32);
+
+/// Geometry of a feature in one tile, on the integer grid.
+#[derive(Debug, Clone)]
+pub enum TileGeom {
+    Point([i32; 2]),
+    Lines(Vec<Vec<[i32; 2]>>),
+    Polygons(Vec<Vec<Vec<[i32; 2]>>>),
+}
+
+#[derive(Debug, Clone)]
+pub struct TileFeature {
+    pub layer: u8,
+    pub props: u32,
+    pub geom: TileGeom,
+}
+
+/// Tiles and the properties their features refer to.
+pub struct Tiled {
+    pub tiles: BTreeMap<TileKey, Vec<TileFeature>>,
+    pub props: Vec<Props>,
+}
+
+/// Cut every feature into the tiles of every Norder in its range, then in each tile merge the
+/// features of a layer that have the same properties at that Norder (lines joined end to end).
+pub fn tile(features: &[FaceFeature], props: &[Props], min_order: u8, max_order: u8) -> Tiled {
+    let mut table: Vec<Props> = vec![];
+    let mut ids: HashMap<Props, u32> = HashMap::new();
+    let mut tiles: BTreeMap<TileKey, Vec<TileFeature>> = BTreeMap::new();
+    for f in features {
+        for k in f.min.max(min_order)..=f.max.min(max_order) {
+            let p = props[f.props as usize].at(k);
+            let id = *ids.entry(p.clone()).or_insert_with(|| {
+                table.push(p);
+                (table.len() - 1) as u32
+            });
+            for (key, geom) in cut(f, k) {
+                tiles.entry(key).or_default().push(TileFeature { layer: f.layer, props: id, geom });
+            }
+        }
+    }
+    for fs in tiles.values_mut() {
+        *fs = merge(std::mem::take(fs));
+    }
+    Tiled { tiles, props: table }
+}
+
+/// Features of one tile with the same layer and properties become one.
+pub fn merge(fs: Vec<TileFeature>) -> Vec<TileFeature> {
+    let mut lines: BTreeMap<(u8, u32), Vec<Vec<[i32; 2]>>> = BTreeMap::new();
+    let mut polys: BTreeMap<(u8, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
+    let mut out = vec![];
+    for f in fs {
+        match f.geom {
+            TileGeom::Lines(ls) => lines.entry((f.layer, f.props)).or_default().extend(ls),
+            TileGeom::Polygons(ps) => polys.entry((f.layer, f.props)).or_default().extend(ps),
+            TileGeom::Point(_) => out.push(f),
+        }
+    }
+    for ((layer, props), ls) in lines {
+        out.push(TileFeature { layer, props, geom: TileGeom::Lines(join_lines(ls)) });
+    }
+    for ((layer, props), ps) in polys {
+        out.push(TileFeature { layer, props, geom: TileGeom::Polygons(ps) });
+    }
+    out
+}
+
+/// Join lines whose end is another's start (in their own direction), as long as possible.
+pub fn join_lines(ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
+    let mut ls: Vec<Option<Vec<[i32; 2]>>> = ls.into_iter().map(Some).collect();
+    let mut starts: HashMap<[i32; 2], Vec<usize>> = HashMap::new();
+    let mut has_pred = vec![false; ls.len()];
+    for (i, l) in ls.iter().enumerate() {
+        starts.entry(l.as_ref().unwrap()[0]).or_default().push(i);
+    }
+    for l in ls.iter().flatten() {
+        if let Some(v) = starts.get(l.last().unwrap()) {
+            for &j in v {
+                has_pred[j] = true;
+            }
+        }
+    }
+    let mut out = vec![];
+    // Chains from lines nothing leads into first, then whatever is left (loops).
+    let order: Vec<usize> = (0..ls.len()).filter(|&i| !has_pred[i]).chain(0..ls.len()).collect();
+    for i in order {
+        let Some(mut chain) = ls[i].take() else { continue };
+        loop {
+            let end = *chain.last().unwrap();
+            let Some(j) = starts.get(&end).and_then(|v| v.iter().copied().find(|&j| ls[j].is_some())) else { break };
+            let next = ls[j].take().unwrap();
+            chain.extend_from_slice(&next[1..]);
+        }
+        out.push(chain);
+    }
+    out
+}
+
+/// One feature at Norder k: its pieces per tile.
+pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
+    let n = (1u64 << k) as f64;
+    let s = n * EXTENT; // face units to pixels of Norder k
+    let px = |p: &Pt| [p[0] * s, p[1] * s];
+    let last = (1u32 << k) - 1;
+    let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
+    let mut out = vec![];
+    match &f.geom {
+        FaceGeom::Point(p) => {
+            let q = px(p);
+            let (ix, iy) = (tile_of(q[0]), tile_of(q[1]));
+            let g = [round(q[0] - ix as f64 * EXTENT), round(q[1] - iy as f64 * EXTENT)];
+            out.push(((k, f.face, ix, iy), TileGeom::Point(g)));
+        }
+        FaceGeom::Lines(lines) => {
+            let mut per: BTreeMap<(u32, u32), Vec<Vec<[i32; 2]>>> = BTreeMap::new();
+            for l in lines {
+                let l: Vec<Pt> = simplify(&l.iter().map(px).collect::<Vec<_>>(), SIMPLIFY_PX);
+                let Some(b) = bbox(&l) else { continue };
+                if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 {
+                    continue;
+                }
+                for iy in tile_of(b.y0)..=tile_of(b.y1) {
+                    for ix in tile_of(b.x0)..=tile_of(b.x1) {
+                        let r = tile_rect(ix, iy);
+                        for piece in clip_line(&l, &r) {
+                            let q = quantize(&piece, ix, iy);
+                            if q.len() >= 2 {
+                                per.entry((ix, iy)).or_default().push(q);
+                            }
+                        }
+                    }
+                }
+            }
+            for ((ix, iy), ls) in per {
+                out.push(((k, f.face, ix, iy), TileGeom::Lines(ls)));
+            }
+        }
+        FaceGeom::Polygons(polys) => {
+            let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
+            for (outer, holes) in polys {
+                let o: Vec<Pt> = simplify_ring(&outer.iter().map(px).collect::<Vec<_>>());
+                if o.len() < 4 || signed_area(&o).abs() < MIN_AREA_PX {
+                    continue;
+                }
+                let hs: Vec<Vec<Pt>> = holes
+                    .iter()
+                    .map(|h| simplify_ring(&h.iter().map(px).collect::<Vec<_>>()))
+                    .filter(|h| h.len() >= 4 && signed_area(h).abs() >= MIN_AREA_PX)
+                    .collect();
+                let b = bbox(&o).unwrap();
+                for iy in tile_of(b.y0)..=tile_of(b.y1) {
+                    for ix in tile_of(b.x0)..=tile_of(b.x1) {
+                        let r = tile_rect(ix, iy);
+                        let co = quantize_ring(&clip_ring(&o, &r), ix, iy);
+                        if co.is_empty() {
+                            continue;
+                        }
+                        let mut rings = vec![co];
+                        for h in &hs {
+                            let ch = quantize_ring(&clip_ring(h, &r), ix, iy);
+                            if !ch.is_empty() {
+                                rings.push(ch);
+                            }
+                        }
+                        per.entry((ix, iy)).or_default().push(rings);
+                    }
+                }
+            }
+            for ((ix, iy), ps) in per {
+                out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
+            }
+        }
+    }
+    out
+}
+
+fn round(v: f64) -> i32 {
+    v.round() as i32
+}
+
+fn tile_rect(ix: u32, iy: u32) -> Rect {
+    Rect { x0: ix as f64 * EXTENT, y0: iy as f64 * EXTENT, x1: (ix + 1) as f64 * EXTENT, y1: (iy + 1) as f64 * EXTENT }
+}
+
+fn bbox(p: &[Pt]) -> Option<Rect> {
+    let first = p.first()?;
+    let mut r = Rect { x0: first[0], y0: first[1], x1: first[0], y1: first[1] };
+    for q in p {
+        r.x0 = r.x0.min(q[0]);
+        r.y0 = r.y0.min(q[1]);
+        r.x1 = r.x1.max(q[0]);
+        r.y1 = r.y1.max(q[1]);
+    }
+    Some(r)
+}
+
+fn simplify_ring(r: &[Pt]) -> Vec<Pt> {
+    // Keep the ring's start fixed; Douglas-Peucker from it to the far end and back.
+    simplify(r, SIMPLIFY_PX)
+}
+
+/// To the tile's grid, without repeated points.
+fn quantize(p: &[Pt], ix: u32, iy: u32) -> Vec<[i32; 2]> {
+    let (ox, oy) = (ix as f64 * EXTENT, iy as f64 * EXTENT);
+    let mut out: Vec<[i32; 2]> = Vec::with_capacity(p.len());
+    for q in p {
+        let v = [round(q[0] - ox), round(q[1] - oy)];
+        if out.last() != Some(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// A closed ring to the grid; empty when less than a triangle is left.
+fn quantize_ring(p: &[Pt], ix: u32, iy: u32) -> Vec<[i32; 2]> {
+    let q = quantize(p, ix, iy);
+    if q.len() < 4 { vec![] } else { q }
+}
+
+/// Encode one tile's features as MLT, one layer after another.
+pub fn encode(features: &[TileFeature], props: &[Props]) -> Result<Vec<u8>> {
+    let mut out = vec![];
+    let cfg = EncoderConfig::from_profile(Profile::Web(Network::Cellular4G));
+    for (li, name) in LAYERS.iter().enumerate() {
+        let fs: Vec<&TileFeature> = features.iter().filter(|f| f.layer as usize == li).collect();
+        if fs.is_empty() {
+            continue;
+        }
+        let mut w = LayerWriter::new(name, EXTENT as u32)?;
+        let k_kind = w.add_property("kind", PropKind::Str)?;
+        let k_detail = w.add_property("kind_detail", PropKind::Str)?;
+        let k_name = w.add_property("name", PropKind::Str)?;
+        let k_ref = w.add_property("ref", PropKind::Str)?;
+        let k_layer = w.add_property("layer", PropKind::I32)?;
+        let k_bridge = w.add_property("is_bridge", PropKind::Bool)?;
+        let k_tunnel = w.add_property("is_tunnel", PropKind::Bool)?;
+        for f in fs {
+            let p = &props[f.props as usize];
+            let gt = match &f.geom {
+                TileGeom::Point(_) => GeometryType::Point,
+                TileGeom::Lines(l) if l.len() == 1 => GeometryType::LineString,
+                TileGeom::Lines(_) => GeometryType::MultiLineString,
+                TileGeom::Polygons(p) if p.len() == 1 => GeometryType::Polygon,
+                TileGeom::Polygons(_) => GeometryType::MultiPolygon,
+            };
+            let mut fw = w.feature(gt);
+            let c = |v: &[i32; 2]| Coord { x: v[0], y: v[1] };
+            match &f.geom {
+                TileGeom::Point(v) => {
+                    fw.points([c(v)])?;
+                }
+                TileGeom::Lines(ls) => {
+                    for l in ls {
+                        fw.line(l.iter().map(c))?;
+                    }
+                }
+                TileGeom::Polygons(ps) => {
+                    for rings in ps {
+                        fw.exterior_ring(rings[0].iter().map(c))?;
+                        for h in &rings[1..] {
+                            fw.hole(h.iter().map(c))?;
+                        }
+                    }
+                }
+            }
+            fw.property(k_kind, p.kind.as_str())?;
+            if let Some(v) = &p.kind_detail {
+                fw.property(k_detail, v.as_str())?;
+            }
+            if let Some(v) = &p.name {
+                fw.property(k_name, v.as_str())?;
+            }
+            if let Some(v) = &p.r#ref {
+                fw.property(k_ref, v.as_str())?;
+            }
+            if let Some(v) = p.layer {
+                fw.property(k_layer, v)?;
+            }
+            if p.is_bridge {
+                fw.property(k_bridge, true)?;
+            }
+            if p.is_tunnel {
+                fw.property(k_tunnel, true)?;
+            }
+            fw.finish()?;
+        }
+        out.extend(w.encode(cfg)?);
+    }
+    Ok(out)
+}

@@ -2,3 +2,8 @@
 pub mod hpx;
 pub mod geom;
 pub mod project;
+pub mod archive;
+pub mod osm;
+pub mod schema;
+pub mod tiler;
+pub mod coast;
