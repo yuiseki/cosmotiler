@@ -119,3 +119,13 @@ fn polygon_in_one_face_is_unchanged() {
     assert_eq!(pieces[0].1.len(), 1);
     assert_eq!(pieces[0].1[0].0, project_ring(&r, TOL).unwrap().1);
 }
+
+#[test]
+fn large_rectangle_over_three_faces() {
+    // Faces 2, 3 and 7 meet near (-90, 41.8): a regional extract's land box can cover all three.
+    let b = (-100.0, 35.0, -80.0, 50.0);
+    let pieces = project_polygon(&rect(b.0, b.1, b.2, b.3, true), &[], TOL);
+    let faces: Vec<u8> = pieces.iter().map(|p| p.0).collect();
+    check(rect(b.0, b.1, b.2, b.3, true), vec![], &faces, |lon, lat| lon > b.0 && lon < b.2 && lat > b.1 && lat < b.3, b);
+    assert_eq!(faces, vec![2, 3, 7]);
+}

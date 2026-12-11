@@ -157,3 +157,181 @@ fn seg_dist2(p: Pt, a: Pt, b: Pt) -> f64 {
     let (ex, ey) = (a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
     ex * ex + ey * ey
 }
+
+/// A polygon (counter-clockwise outer ring, clockwise holes, rings closed) cut to a rectangle, as
+/// polygons. Every ring is cut into the chains that run inside the rectangle, each from its edge to
+/// its edge; stretches along the edge are dropped. The chains are then closed along the edge
+/// counter-clockwise (coast::land), so a polygon that leaves through an edge and comes back through
+/// it becomes separate pieces, never a ring that runs along the edge and back (a zero-width bridge).
+pub fn clip_polygon(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<crate::osm::Polygon> {
+    let own = signed_area(outer) + holes.iter().map(|h| signed_area(h)).sum::<f64>();
+    clip_polygon_of_area(outer, holes, own, r)
+}
+
+/// clip_polygon, for a polygon whose area (signed_area of the outer ring plus those of the holes)
+/// is known: cutting one polygon into many tiles computes it once.
+pub fn clip_polygon_of_area(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect) -> Vec<crate::osm::Polygon> {
+    let out = clip_polygon_chains(outer, holes, r);
+    // Rings that cross themselves can still fool the closing (it then fills the rectangle the wrong
+    // way). A piece cannot be larger than the polygon: when it is, cut ring by ring as before
+    // (Sutherland-Hodgman, which may leave zero-width bridges but never invents area).
+    let got: f64 = out.iter().map(|(o, hs)| signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>()).sum();
+    if got > own.abs() * (1.0 + 1e-9) + 1e-9 * (r.x1 - r.x0) * (r.y1 - r.y0) {
+        let o = clip_ring(outer, r);
+        if o.is_empty() {
+            return vec![];
+        }
+        return vec![(o, holes.iter().map(|h| clip_ring(h, r)).filter(|h| !h.is_empty()).collect())];
+    }
+    out
+}
+
+fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<crate::osm::Polygon> {
+    let mut open: Vec<Vec<Pt>> = vec![];
+    let mut closed: Vec<Vec<Pt>> = vec![];
+    for ring in std::iter::once(outer).chain(holes.iter().map(|h| h.as_slice())) {
+        let (o, c) = inside_chains(ring, r);
+        open.extend(o);
+        closed.extend(c);
+    }
+    // A chain within a few pixels (1/1024 of the rectangle) is noise: a needle whose way in and way
+    // out cross (simplified rings do that), so which way it turns says nothing. Closed along the edge
+    // it could go the long way round the rectangle and fill it. Without it the rest decides, or the
+    // probe below. What is lost is a few square pixels.
+    // So is a chain that leaves through the edge next to where it came in and encloses next to
+    // nothing on the way: a needle that goes back the way it came. (A straight chain across the
+    // rectangle encloses nothing with its chord either, but its ends are far apart.)
+    let small = (r.x1 - r.x0).max(r.y1 - r.y0) / 1024.0;
+    open.retain(|c| {
+        let b = c.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+        let mut closed_by_chord = c.clone();
+        closed_by_chord.push(c[0]);
+        let (a, z) = (c[0], c[c.len() - 1]);
+        let needle = (z[0] - a[0]).hypot(z[1] - a[1]) <= small && signed_area(&closed_by_chord).abs() <= small * small * 4.0;
+        (b[2] - b[0]).hypot(b[3] - b[1]) > small && !needle
+    });
+    if open.is_empty() {
+        // No ring crosses the edge: the rectangle is all inside the polygon or all outside it, but
+        // for the rings that lie in it.
+        let probe = [r.x0 + 0.3137 * (r.x1 - r.x0), r.y0 + 1e-6 * (r.y1 - r.y0)];
+        let covered = crate::osm::contains(outer, probe) && !holes.iter().any(|h| crate::osm::contains(h, probe));
+        if covered {
+            let box_ring = vec![[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1], [r.x0, r.y0]];
+            // A ring of the polygon inside a covered rectangle can only be a hole.
+            let hs = closed.into_iter().filter(|c| signed_area(c) < 0.0).collect();
+            return vec![(box_ring, hs)];
+        }
+        if closed.is_empty() {
+            return vec![];
+        }
+    }
+    let mut chains = open;
+    chains.extend(closed);
+    crate::coast::land(chains, r)
+}
+
+fn on_edge(p: Pt, r: &Rect) -> bool {
+    p[0] == r.x0 || p[0] == r.x1 || p[1] == r.y0 || p[1] == r.y1
+}
+
+/// The parts of a closed ring inside the rectangle: open chains from edge to edge, and the ring
+/// itself, closed, when it never meets the edge.
+fn inside_chains(ring: &[Pt], r: &Rect) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
+    if ring.len() < 4 {
+        return (vec![], vec![]);
+    }
+    let mut chains: Vec<Vec<Pt>> = vec![];
+    let mut cur: Vec<Pt> = vec![];
+    let mut first_open: Option<usize> = None; // the chain that the ring's start lies in, if any
+    let mut touched = false;
+    for (i, w) in ring.windows(2).enumerate() {
+        let (a, b) = (w[0], w[1]);
+        // Most segments of a polygon over many tiles miss this one: compare before dividing.
+        if (a[0] < r.x0 && b[0] < r.x0) || (a[0] > r.x1 && b[0] > r.x1) || (a[1] < r.y0 && b[1] < r.y0) || (a[1] > r.y1 && b[1] > r.y1) {
+            continue;
+        }
+        let Some((s, e)) = clip_segment_closed(a, b, r) else {
+            continue;
+        };
+        let (s_on, e_on) = (on_edge(s, r), on_edge(e, r));
+        // Along the edge: dropped (closing along the edge puts back what is inside).
+        let same_side = (s[0] == e[0] && (s[0] == r.x0 || s[0] == r.x1)) || (s[1] == e[1] && (s[1] == r.y0 || s[1] == r.y1));
+        if s_on && e_on && same_side {
+            touched = true;
+            continue;
+        }
+        if s_on {
+            touched = true;
+            if cur.len() >= 2 {
+                chains.push(std::mem::take(&mut cur));
+            }
+            cur = vec![s];
+        } else if cur.is_empty() {
+            // Starts inside: only the ring's first segment can (the rest follow on).
+            if i == 0 {
+                first_open = Some(chains.len());
+            }
+            cur.push(s);
+        }
+        cur.push(e);
+        if e_on {
+            touched = true;
+            if cur.len() >= 2 {
+                chains.push(std::mem::take(&mut cur));
+            }
+            cur = vec![];
+        }
+    }
+    if !touched {
+        // Never met the edge: inside whole, or outside whole (then no segment survived clipping).
+        return if cur.len() >= 4 { (vec![], vec![cur]) } else { (vec![], vec![]) };
+    }
+    if cur.len() >= 2 {
+        // Runs on past the ring's end into its start: join with the chain that began there.
+        match first_open {
+            Some(k) if k < chains.len() => {
+                let head = chains.remove(k);
+                cur.extend_from_slice(&head[1..]);
+                chains.push(cur);
+            }
+            _ => chains.push(cur),
+        }
+    }
+    (chains.into_iter().filter(|c| c.len() >= 2).collect(), vec![])
+}
+
+/// The part of segment a-b inside the closed rectangle (Liang-Barsky), with points on the edge set
+/// exactly onto it. None when nothing, or a single point, is inside.
+fn clip_segment_closed(a: Pt, b: Pt, r: &Rect) -> Option<(Pt, Pt)> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, a[0] - r.x0), (dx, r.x1 - a[0]), (-dy, a[1] - r.y0), (dy, r.y1 - a[1])] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 { t0 = t0.max(t) } else { t1 = t1.min(t) }
+        }
+    }
+    if t0 >= t1 {
+        return None;
+    }
+    let at = |t: f64| -> Pt {
+        if t == 0.0 {
+            return a;
+        }
+        if t == 1.0 {
+            return b;
+        }
+        let mut p = [a[0] + t * dx, a[1] + t * dy];
+        // onto the edge it was cut at
+        for (v, lo, hi) in [(0, r.x0, r.x1), (1, r.y0, r.y1)] {
+            if (p[v] - lo).abs() < 1e-9 * (hi - lo) { p[v] = lo }
+            if (p[v] - hi).abs() < 1e-9 * (hi - lo) { p[v] = hi }
+        }
+        p
+    };
+    Some((at(t0), at(t1)))
+}

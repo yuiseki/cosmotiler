@@ -9,7 +9,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{GeometryType, LayerWriter, PropKind};
 
-use crate::geom::{Pt, Rect, clip_line, clip_ring, signed_area, simplify};
+use crate::geom::{Pt, Rect, clip_line, clip_polygon_of_area, signed_area, simplify};
 use crate::osm::{Feature, Geom};
 use crate::project::{TOL, project_line, project_polygon};
 use crate::schema::{LAYERS, Props};
@@ -269,22 +269,20 @@ pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
                     .map(|h| simplify_ring(&h.iter().map(px).collect::<Vec<_>>()))
                     .filter(|h| h.len() >= 4 && signed_area(h).abs() >= MIN_AREA_PX)
                     .collect();
+                let own = signed_area(&o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
                 let b = bbox(&o).unwrap();
                 for iy in tile_of(b.y0)..=tile_of(b.y1) {
                     for ix in tile_of(b.x0)..=tile_of(b.x1) {
                         let r = tile_rect(ix, iy);
-                        let co = quantize_ring(&clip_ring(&o, &r), ix, iy);
-                        if co.is_empty() {
-                            continue;
-                        }
-                        let mut rings = vec![co];
-                        for h in &hs {
-                            let ch = quantize_ring(&clip_ring(h, &r), ix, iy);
-                            if !ch.is_empty() {
-                                rings.push(ch);
+                        for (po, phs) in clip_polygon_of_area(&o, &hs, own, &r) {
+                            let co = quantize_ring(&po, ix, iy);
+                            if co.is_empty() {
+                                continue;
                             }
+                            let mut rings = vec![co];
+                            rings.extend(phs.iter().map(|h| quantize_ring(h, ix, iy)).filter(|h| !h.is_empty()));
+                            per.entry((ix, iy)).or_default().push(rings);
                         }
-                        per.entry((ix, iy)).or_default().push(rings);
                     }
                 }
             }

@@ -28,7 +28,10 @@ shows it (`?bundle=<URL of the directory>` in its example).
    that is straight in longitude/latitude bends; lines are split where they cross a face edge, and
    areas are cut there: in each face the pieces are closed along the face's edge.
 4. For each Norder: simplify (0.5 px of the 4096 grid), cut exactly at the tile edges, round,
-   leave out areas under 4 px². The pieces are spilled to bucket files on disk (a bucket holds whole
+   leave out areas under 4 px². An area is cut into the pieces of its rings inside the tile, closed
+   along the tile's edge, so an area that leaves a tile and comes back through the same edge
+   becomes separate pieces, without a ring running along the edge and back (a zero-width "bridge",
+   whose outline a renderer draws as a thin line). The pieces are spilled to bucket files on disk (a bucket holds whole
    tiles), read back a few buckets at a time, and the features of a tile with the same properties
    merged (lines joined).
 5. Encode MLT with [mlt-core](https://crates.io/crates/mlt-core), compress, and write PMTiles with
