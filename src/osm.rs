@@ -56,8 +56,8 @@ fn tags_of<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, &'
     it.collect()
 }
 
-/// Blocks decoded at once: each is up to tens of MB once decoded, so this bounds the memory of the
-/// read (256 needed more than 4 GB for Japan).
+/// Blocks decoded at once: each is up to tens of MB once decoded, so this bounds part of the
+/// memory of the read.
 const BATCH: usize = 64;
 
 /// Decode the PBF's data blocks in parallel and map each with `f`, results in file order.
