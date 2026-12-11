@@ -56,10 +56,14 @@ fn tags_of<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, &'
     it.collect()
 }
 
+/// Blocks decoded at once: each is up to tens of MB once decoded, so this bounds the memory of the
+/// read (256 needed more than 4 GB for Japan).
+const BATCH: usize = 64;
+
 /// Decode the PBF's data blocks in parallel and map each with `f`, results in file order.
 fn blocks<T: Send>(path: &Path, f: impl Fn(&PrimitiveBlock) -> T + Sync) -> Result<Vec<T>> {
     let mut out = vec![];
-    let mut batch: Vec<Blob> = Vec::with_capacity(256);
+    let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
     let mut reader = BlobReader::from_path(path)?;
     loop {
         let next = reader.next();
@@ -70,7 +74,7 @@ fn blocks<T: Send>(path: &Path, f: impl Fn(&PrimitiveBlock) -> T + Sync) -> Resu
                 batch.push(b);
             }
         }
-        if batch.len() == 256 || (done && !batch.is_empty()) {
+        if batch.len() == BATCH || (done && !batch.is_empty()) {
             let r: Result<Vec<T>> = batch.par_iter().map(|b| Ok(f(&b.to_primitiveblock()?))).collect();
             out.extend(r?);
             batch.clear();
@@ -177,7 +181,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
     let mut members: HashMap<i64, Vec<Pt>> = HashMap::new();
     let mut b = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
     let mut reader = BlobReader::from_path(path)?;
-    let mut batch: Vec<Blob> = Vec::with_capacity(256);
+    let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
     loop {
         let next = reader.next();
         let done = next.is_none();
@@ -187,7 +191,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
                 batch.push(blob);
             }
         }
-        if batch.len() < 256 && !(done && !batch.is_empty()) {
+        if batch.len() < BATCH && !(done && !batch.is_empty()) {
             if done {
                 break;
             }
@@ -311,6 +315,14 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
         store = Some(w.finish()?);
     }
     drop(store);
+    eprintln!(
+        "pass 2 done: kept {} relation member ways ({} points), {} coastline ways ({} points) {}",
+        members.len(),
+        members.values().map(Vec::len).sum::<usize>(),
+        coastline.len(),
+        coastline.iter().map(Vec::len).sum::<usize>(),
+        crate::mem()
+    );
 
     // Relations and earth, from what was kept.
     let mut late = vec![];

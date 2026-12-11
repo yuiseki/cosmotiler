@@ -1,23 +1,29 @@
 //! Tile pieces spilled to disk in buckets, so that only one bucket at a time is in memory.
 //!
-//! A bucket holds whole tiles: Norder, face and the top bits of ix and iy pick it. Pieces are
-//! appended to the bucket's file as they come, in a compact binary form, and read back by bucket.
+//! A bucket holds whole tiles: Norder, face and a block of 64 x 64 tiles (the whole face below
+//! Norder 6) pick it. Pieces are kept in a buffer per bucket, in a compact binary form; when the
+//! buffers together pass a limit, they are appended to the buckets' files (opened, written,
+//! closed: a planet has tens of thousands of buckets). They are read back by bucket.
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
 use crate::tiler::{Piece, TileFeature, TileGeom};
 
-/// Bits of ix and iy that pick a bucket within a face and Norder: up to 4^3 = 64 buckets.
-const SPLIT_BITS: u8 = 3;
+/// A bucket is a block of 2^BLOCK_BITS x 2^BLOCK_BITS tiles.
+const BLOCK_BITS: u8 = 6;
+/// Buffered bytes, over all buckets, before they are written out.
+const BUFFER_LIMIT: usize = 512 << 20;
 
 pub struct Spill {
     dir: PathBuf,
-    files: BTreeMap<(u8, u8, u32), BufWriter<File>>,
+    buffers: BTreeMap<(u8, u8, u32), Vec<u8>>,
+    buffered: usize,
+    on_disk: std::collections::BTreeSet<(u8, u8, u32)>,
     done: bool,
     pub pieces: u64,
     pub bytes: u64,
@@ -35,8 +41,8 @@ pub struct Buckets {
 }
 
 fn bucket_of(k: u8, face: u8, ix: u32, iy: u32) -> (u8, u8, u32) {
-    let bits = SPLIT_BITS.min(k);
-    let shift = k - bits;
+    let shift = BLOCK_BITS.min(k);
+    let bits = k - shift;
     (k, face, ((ix >> shift) << bits) | (iy >> shift))
 }
 
@@ -46,35 +52,43 @@ impl Spill {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = cache.join(format!("pieces-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
-        Ok(Spill { dir, files: BTreeMap::new(), done: false, pieces: 0, bytes: 0 })
+        Ok(Spill { dir, buffers: BTreeMap::new(), buffered: 0, on_disk: Default::default(), done: false, pieces: 0, bytes: 0 })
     }
 
     pub fn add(&mut self, pieces: Vec<Piece>) -> Result<()> {
-        let mut buf = vec![];
         for ((k, face, ix, iy), f) in pieces {
-            buf.clear();
-            encode(&mut buf, (k, face, ix, iy), &f);
-            let b = bucket_of(k, face, ix, iy);
-            let w = match self.files.get_mut(&b) {
-                Some(w) => w,
-                None => {
-                    let path = self.dir.join(format!("{}-{}-{}.bin", b.0, b.1, b.2));
-                    self.files.entry(b).or_insert(BufWriter::with_capacity(1 << 16, File::create(path)?))
-                }
-            };
-            w.write_all(&buf)?;
+            let buf = self.buffers.entry(bucket_of(k, face, ix, iy)).or_default();
+            let before = buf.len();
+            encode(buf, (k, face, ix, iy), &f);
+            let n = buf.len() - before;
+            self.buffered += n;
             self.pieces += 1;
-            self.bytes += buf.len() as u64;
+            self.bytes += n as u64;
+        }
+        if self.buffered > BUFFER_LIMIT {
+            self.flush()?;
         }
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<Buckets> {
-        let mut list = vec![];
-        for (key, mut w) in std::mem::take(&mut self.files) {
-            w.flush()?;
-            list.push(Bucket { key, path: self.dir.join(format!("{}-{}-{}.bin", key.0, key.1, key.2)) });
+    fn path(&self, b: (u8, u8, u32)) -> PathBuf {
+        self.dir.join(format!("{}-{}-{}.bin", b.0, b.1, b.2))
+    }
+
+    /// Append every buffer to its bucket's file.
+    fn flush(&mut self) -> Result<()> {
+        for (b, buf) in std::mem::take(&mut self.buffers) {
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.path(b))?;
+            f.write_all(&buf)?;
+            self.on_disk.insert(b);
         }
+        self.buffered = 0;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<Buckets> {
+        self.flush()?;
+        let list = self.on_disk.iter().map(|&key| Bucket { key, path: self.path(key) }).collect();
         self.done = true;
         Ok(Buckets { dir: self.dir.clone(), list })
     }
@@ -104,13 +118,17 @@ impl Drop for Spill {
     fn drop(&mut self) {
         // A spill dropped without `finish` (on an error) leaves nothing behind.
         if !self.done {
-            self.files.clear();
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 }
 
 impl Bucket {
+    /// Size of the bucket's file.
+    pub fn bytes(&self) -> u64 {
+        std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+    }
+
     pub fn read(&self) -> Result<Vec<Piece>> {
         let mut r = BufReader::with_capacity(1 << 20, File::open(&self.path)?);
         let mut out = vec![];
@@ -215,4 +233,30 @@ fn decode(d: &[u8], pos: &mut usize) -> Result<Piece> {
         t => bail!("unknown geometry tag {t} in spilled pieces"),
     };
     Ok((key, TileFeature { layer, props, geom }))
+}
+
+/// Remove scratch files that runs no longer alive left in `cache` (a run that was killed cannot
+/// clean up after itself). Names carry the process ID: nodes-PID-*, pieces-PID-*, face*-PID.tiles.
+pub fn sweep(cache: &Path) -> Result<u64> {
+    let mut removed = 0;
+    let Ok(entries) = std::fs::read_dir(cache) else { return Ok(0) };
+    for e in entries {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().to_string();
+        let pid = if let Some(rest) = name.strip_prefix("nodes-").or_else(|| name.strip_prefix("pieces-")) {
+            rest.split('-').next().and_then(|p| p.parse::<u32>().ok())
+        } else if name.starts_with("face") && name.ends_with(".tiles") {
+            name.trim_end_matches(".tiles").rsplit('-').next().and_then(|p| p.parse::<u32>().ok())
+        } else {
+            None
+        };
+        let Some(pid) = pid else { continue };
+        if pid == std::process::id() || Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
+        }
+        let p = e.path();
+        if p.is_dir() { std::fs::remove_dir_all(&p)? } else { std::fs::remove_file(&p)? }
+        removed += 1;
+    }
+    Ok(removed)
 }

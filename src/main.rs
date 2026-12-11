@@ -7,6 +7,10 @@ use equaltiles_builder_rs::spill::Spill;
 use equaltiles_builder_rs::{archive, osm, tiler};
 use rayon::prelude::*;
 
+// glibc's malloc kept gigabytes of freed memory in its per-thread arenas after the read.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const ATTRIBUTION: &str = "OpenStreetMap・© OpenStreetMap contributors・ODbL";
 
 fn main() -> Result<()> {
@@ -33,6 +37,10 @@ fn main() -> Result<()> {
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     std::fs::create_dir_all(&out)?;
 
+    let swept = equaltiles_builder_rs::spill::sweep(&cache)?;
+    if swept > 0 {
+        eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
+    }
     let t = Instant::now();
     let mut spill = Spill::create(&cache)?;
     let (props, st) = osm::read(&input, &cache, min, max, &mut spill)?;
@@ -41,6 +49,8 @@ fn main() -> Result<()> {
         st.nodes, st.ways, st.relations, spill.pieces, spill.bytes >> 20, st.features, st.broken_relations, st.missing_nodes, st.coastlines, st.across_faces, t.elapsed()
     );
     let buckets = spill.finish()?;
+    let biggest = buckets.iter().map(|b| b.bytes()).max().unwrap_or(0);
+    eprintln!("{} buckets, the largest {} MB {}", buckets.len(), biggest >> 20, equaltiles_builder_rs::mem());
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
@@ -69,6 +79,7 @@ fn main() -> Result<()> {
             }
         }
     }
+    eprintln!("tiles encoded {}", equaltiles_builder_rs::mem());
     let summary = writers.finish()?;
     let n_buckets = list.len();
     drop(list);
@@ -76,5 +87,6 @@ fn main() -> Result<()> {
     eprintln!("group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}", n_buckets, tiles, features, summary.iter().map(|f| f.bytes).sum::<u64>(), t.elapsed());
     let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     archive::write_index(&out, &summary, min, max, &source, ATTRIBUTION)?;
+    eprintln!("done {}", equaltiles_builder_rs::mem());
     Ok(())
 }

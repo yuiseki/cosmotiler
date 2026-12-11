@@ -39,3 +39,18 @@ fn pieces_come_back_by_bucket_with_every_tile_whole() {
     };
     assert_eq!(fmt(&back), fmt(&all));
 }
+
+#[test]
+fn scratch_files_of_dead_runs_are_swept() {
+    let dir = tempfile::tempdir().unwrap();
+    // PID 999999999 is above any PID the kernel hands out; our own PID is alive.
+    std::fs::write(dir.path().join("nodes-999999999-0.bin"), b"x").unwrap();
+    std::fs::create_dir(dir.path().join("pieces-999999999-0")).unwrap();
+    std::fs::write(dir.path().join("face3-999999999.tiles"), b"x").unwrap();
+    std::fs::write(dir.path().join(format!("nodes-{}-0.bin", std::process::id())), b"x").unwrap();
+    std::fs::write(dir.path().join("unrelated.txt"), b"x").unwrap();
+    assert_eq!(equaltiles_builder_rs::spill::sweep(dir.path()).unwrap(), 3);
+    let mut left: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+    left.sort();
+    assert_eq!(left, vec![format!("nodes-{}-0.bin", std::process::id()), "unrelated.txt".to_string()]);
+}

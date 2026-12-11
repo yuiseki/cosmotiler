@@ -8,6 +8,7 @@ anyhow = "1.0.105"
 cdshealpix = "0.10.2"
 flate2 = "1.1.11"
 memmap2 = "0.9.12"
+mimalloc = "0.1.52"
 mlt-core = { version = "0.26", features = ["full-encoding"] }
 osmpbf = "0.3.8"
 pmtiles = { version = "0.28.1", default-features = false, features = ["write"] }
