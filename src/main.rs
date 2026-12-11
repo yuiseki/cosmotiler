@@ -45,7 +45,7 @@ fn main() -> Result<()> {
     let mut spill = Spill::create(&cache)?;
     let (props, st) = osm::read(&input, &cache, min, max, &mut spill)?;
     eprintln!(
-        "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} rings across faces left out) in {:.2?}",
+        "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",
         st.nodes, st.ways, st.relations, spill.pieces, spill.bytes >> 20, st.features, st.broken_relations, st.missing_nodes, st.coastlines, st.across_faces, t.elapsed()
     );
     let buckets = spill.finish()?;

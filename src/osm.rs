@@ -41,6 +41,7 @@ pub struct Stats {
     pub relations: u64,
     pub broken_relations: u64,
     pub coastlines: u64,
+    /// Polygons cut at face edges into several faces.
     pub across_faces: u64,
     pub missing_nodes: u64,
     pub features: u64,

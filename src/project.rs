@@ -101,3 +101,49 @@ fn snap(p: FaceXY) -> Pt {
         _ => [p.x, 1.0],
     }
 }
+
+/// A polygon (counter-clockwise outer ring, clockwise holes, in longitude/latitude) in face
+/// coordinates: one entry per face it covers part of, with that part as polygons. A polygon in one
+/// face keeps its rings. One across face edges is cut: every ring is split where it crosses an edge
+/// (project_line), and in each face the pieces are closed along the face's edge, counter-clockwise,
+/// so the inside stays on the left (as coastlines are closed along a box in coast::land).
+///
+/// Not handled: a face that the polygon covers whole, with no ring running through it.
+pub fn project_polygon(outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<crate::osm::Polygon>)> {
+    if let Some((face, o)) = project_ring(outer, tol) {
+        let hs: Vec<Option<(u8, Vec<Pt>)>> = holes.iter().map(|h| project_ring(h, tol)).collect();
+        if hs.iter().all(|h| h.as_ref().is_some_and(|(f, _)| *f == face)) {
+            return vec![(face, vec![(o, hs.into_iter().map(|h| h.unwrap().1).collect())])];
+        }
+    }
+    let mut chains: std::collections::BTreeMap<u8, Vec<Vec<Pt>>> = Default::default();
+    for ring in std::iter::once(outer).chain(holes.iter().map(|h| h.as_slice())) {
+        let mut pieces = project_line(ring, tol);
+        match pieces.len() {
+            0 => {}
+            1 => {
+                // In one face: a closed ring.
+                let (face, mut pts) = pieces.pop().unwrap();
+                let n = pts.len();
+                pts[n - 1] = pts[0];
+                chains.entry(face).or_default().push(pts);
+            }
+            _ => {
+                // The ring starts and ends inside one face: its last piece and its first are one.
+                if pieces[0].0 == pieces.last().unwrap().0 {
+                    let (_, first) = pieces.remove(0);
+                    pieces.last_mut().unwrap().1.extend_from_slice(&first[1..]);
+                }
+                for (face, pts) in pieces {
+                    chains.entry(face).or_default().push(pts);
+                }
+            }
+        }
+    }
+    let unit = crate::geom::Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 };
+    chains
+        .into_iter()
+        .map(|(face, cs)| (face, crate::coast::land(cs, &unit)))
+        .filter(|(_, ps)| !ps.is_empty())
+        .collect()
+}

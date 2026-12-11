@@ -11,7 +11,7 @@ use mlt_core::{GeometryType, LayerWriter, PropKind};
 
 use crate::geom::{Pt, Rect, clip_line, clip_ring, signed_area, simplify};
 use crate::osm::{Feature, Geom};
-use crate::project::{TOL, project_line, project_ring};
+use crate::project::{TOL, project_line, project_polygon};
 use crate::schema::{LAYERS, Props};
 
 pub const EXTENT: f64 = 4096.0;
@@ -38,9 +38,10 @@ pub struct FaceFeature {
     pub geom: FaceGeom,
 }
 
-/// Count of features that could not be placed.
+/// Counts from projecting.
 #[derive(Debug, Default)]
 pub struct ProjectStats {
+    /// Polygons cut at face edges into several faces.
     pub across_faces: u64,
 }
 
@@ -80,12 +81,13 @@ pub fn project_one(f: &Feature, id: u32) -> (Vec<FaceFeature>, u64) {
         Geom::Area(polys) => {
             let mut by_face: BTreeMap<u8, Vec<(Vec<Pt>, Vec<Vec<Pt>>)>> = BTreeMap::new();
             for (outer, holes) in polys {
-                let Some((face, o)) = project_ring(outer, TOL) else {
+                let parts = project_polygon(outer, holes, TOL);
+                if parts.len() > 1 {
                     across += 1;
-                    continue;
-                };
-                let hs = holes.iter().filter_map(|h| project_ring(h, TOL)).filter(|(f, _)| *f == face).map(|(_, h)| h).collect();
-                by_face.entry(face).or_default().push((o, hs));
+                }
+                for (face, ps) in parts {
+                    by_face.entry(face).or_default().extend(ps);
+                }
             }
             for (face, ps) in by_face {
                 push(face, FaceGeom::Polygons(ps));
