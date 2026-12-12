@@ -9,7 +9,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{GeometryType, LayerWriter, PropKind};
 
-use crate::geom::{Pt, Rect, clip_line, clip_polygon_of_area, signed_area, simplify};
+use crate::geom::{Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify};
 use crate::osm::{Feature, Geom};
 use crate::project::{TOL, project_line, project_polygon};
 use crate::schema::{LAYERS, Props};
@@ -271,19 +271,20 @@ pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
                     .collect();
                 let own = signed_area(&o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
                 let b = bbox(&o).unwrap();
-                for iy in tile_of(b.y0)..=tile_of(b.y1) {
-                    for ix in tile_of(b.x0)..=tile_of(b.x1) {
-                        let r = tile_rect(ix, iy);
-                        for (po, phs) in clip_polygon_of_area(&o, &hs, own, &r) {
-                            let co = quantize_ring(&po, ix, iy);
-                            if co.is_empty() {
-                                continue;
+                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
+                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                let tiles = (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
+                if tiles <= 4 {
+                    for iy in iy0..=iy1 {
+                        for ix in ix0..=ix1 {
+                            let r = tile_rect(ix, iy);
+                            for (po, phs) in clip_polygon_of_area(&o, &hs, own, &r) {
+                                push_tile_poly(&mut per, ix, iy, &po, &phs);
                             }
-                            let mut rings = vec![co];
-                            rings.extend(phs.iter().map(|h| quantize_ring(h, ix, iy)).filter(|h| !h.is_empty()));
-                            per.entry((ix, iy)).or_default().push(rings);
                         }
                     }
+                } else {
+                    cut_polygon_subdivide(&o, &hs, own, ix0, ix1, iy0, iy1, &mut per);
                 }
             }
             for ((ix, iy), ps) in per {
@@ -300,6 +301,123 @@ fn round(v: f64) -> i32 {
 
 fn tile_rect(ix: u32, iy: u32) -> Rect {
     Rect { x0: ix as f64 * EXTENT, y0: iy as f64 * EXTENT, x1: (ix + 1) as f64 * EXTENT, y1: (iy + 1) as f64 * EXTENT }
+}
+
+fn span_rect(ix0: u32, ix1: u32, iy0: u32, iy1: u32) -> Rect {
+    Rect { x0: ix0 as f64 * EXTENT, y0: iy0 as f64 * EXTENT, x1: (ix1 + 1) as f64 * EXTENT, y1: (iy1 + 1) as f64 * EXTENT }
+}
+
+fn push_tile_poly(per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>, ix: u32, iy: u32, po: &[Pt], phs: &[Vec<Pt>]) {
+    let co = quantize_ring(po, ix, iy);
+    if co.is_empty() {
+        return;
+    }
+    let mut rings = vec![co];
+    rings.extend(phs.iter().map(|h| quantize_ring(h, ix, iy)).filter(|h| !h.is_empty()));
+    per.entry((ix, iy)).or_default().push(rings);
+}
+
+fn is_full_rect_area(area: f64, r: &Rect) -> bool {
+    let expected = (r.x1 - r.x0) * (r.y1 - r.y0);
+    expected > 0.0 && (area - expected).abs() <= 1e-6 * expected
+}
+
+/// Recursively subdivide a multi-tile polygon along tile boundaries using exact half-plane
+/// Sutherland-Hodgman clipping, and run the bridge-free tile clipper only at single-tile leaves.
+/// Completely empty or hole-covered sub-rectangles are pruned in O(1), and completely covered
+/// hole-free rectangles emit full-tile squares without further clipping.
+fn cut_polygon_subdivide(
+    outer: &[Pt],
+    holes: &[Vec<Pt>],
+    own: f64,
+    ix0: u32,
+    ix1: u32,
+    iy0: u32,
+    iy1: u32,
+    per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>,
+) {
+    let nx = ix1 - ix0 + 1;
+    let ny = iy1 - iy0 + 1;
+    if nx == 1 && ny == 1 {
+        let r = tile_rect(ix0, iy0);
+        for (po, phs) in clip_polygon_of_area(outer, holes, own, &r) {
+            push_tile_poly(per, ix0, iy0, &po, &phs);
+        }
+        return;
+    }
+
+    let (axis, split, a, b) = if ny >= nx {
+        let mid = iy0 + ny / 2 - 1;
+        let bound = (mid + 1) as f64 * EXTENT;
+        (1usize, bound, (ix0, ix1, iy0, mid), (ix0, ix1, mid + 1, iy1))
+    } else {
+        let mid = ix0 + nx / 2 - 1;
+        let bound = (mid + 1) as f64 * EXTENT;
+        (0usize, bound, (ix0, mid, iy0, iy1), (mid + 1, ix1, iy0, iy1))
+    };
+
+    let clip_half = |above: bool, (hx0, hx1, hy0, hy1): (u32, u32, u32, u32), out: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>| {
+        let po = clip_ring_halfplane(outer, axis, split, above);
+        if po.is_empty() {
+            return;
+        }
+        let o_area = signed_area(&po);
+        if o_area.abs() < MIN_AREA_PX {
+            return;
+        }
+        let hr = span_rect(hx0, hx1, hy0, hy1);
+        let mut phs = Vec::new();
+        let mut h_area = 0.0;
+        for h in holes {
+            let ch = clip_ring_halfplane(h, axis, split, above);
+            if ch.is_empty() {
+                continue;
+            }
+            let a = signed_area(&ch);
+            if a.abs() < MIN_AREA_PX {
+                continue;
+            }
+            if is_full_rect_area(a.abs(), &hr) {
+                // This hole covers the entire sub-rectangle: nothing of the polygon survives here.
+                return;
+            }
+            h_area += a;
+            phs.push(ch);
+        }
+        let p_own = o_area + h_area;
+        if p_own <= 0.0 {
+            return;
+        }
+        if phs.is_empty() && is_full_rect_area(o_area, &hr) {
+            let full = vec![[0, 0], [EXTENT as i32, 0], [EXTENT as i32, EXTENT as i32], [0, EXTENT as i32], [0, 0]];
+            for iy in hy0..=hy1 {
+                for ix in hx0..=hx1 {
+                    out.entry((ix, iy)).or_default().push(vec![full.clone()]);
+                }
+            }
+            return;
+        }
+        let Some(pb) = bbox(&po) else { return };
+        let px0 = ((pb.x0 / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
+        let px1 = ((pb.x1 / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
+        let py0 = ((pb.y0 / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
+        let py1 = ((pb.y1 / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
+        cut_polygon_subdivide(&po, &phs, p_own, px0, px1, py0, py1, out);
+    };
+
+    if (nx as u64) * (ny as u64) >= 64 {
+        let (mut ma, mut mb) = (BTreeMap::new(), BTreeMap::new());
+        rayon::join(|| clip_half(false, a, &mut ma), || clip_half(true, b, &mut mb));
+        for (k, v) in ma {
+            per.entry(k).or_default().extend(v);
+        }
+        for (k, v) in mb {
+            per.entry(k).or_default().extend(v);
+        }
+    } else {
+        clip_half(false, a, per);
+        clip_half(true, b, per);
+    }
 }
 
 fn bbox(p: &[Pt]) -> Option<Rect> {

@@ -54,3 +54,32 @@ fn scratch_files_of_dead_runs_are_swept() {
     left.sort();
     assert_eq!(left, vec![format!("nodes-{}-0.bin", std::process::id()), "unrelated.txt".to_string()]);
 }
+
+#[test]
+fn multiple_add_calls_and_boundary_coords_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Spill::create(dir.path()).unwrap();
+    let batch1 = vec![
+        piece(12, 1, 0, 0, TileGeom::Point([0, 4096])),
+        piece(12, 1, 63, 63, TileGeom::Lines(vec![vec![[0, 0], [4096, 4096], [2048, 0]]])),
+    ];
+    let batch2 = vec![
+        piece(12, 1, 0, 0, TileGeom::Polygons(vec![vec![vec![[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]]]])),
+        piece(12, 1, 64, 0, TileGeom::Point([123, 456])),
+    ];
+    s.add(batch1.clone()).unwrap();
+    s.add(batch2.clone()).unwrap();
+    let buckets = s.finish().unwrap();
+    assert_eq!(buckets.len(), 2, "tiles (0,0)/(63,63) share bucket 0, (64,0) is bucket 1");
+
+    let mut got: Vec<_> = buckets.iter().flat_map(|b| b.read().unwrap()).collect();
+    let mut exp = [batch1, batch2].concat();
+    let fmt = |v: &Vec<((u8, u8, u32, u32), TileFeature)>| {
+        let mut out: Vec<String> = v.iter().map(|p| format!("{p:?}")).collect();
+        out.sort();
+        out
+    };
+    got.sort_by_key(|p| p.0);
+    exp.sort_by_key(|p| p.0);
+    assert_eq!(fmt(&got), fmt(&exp));
+}

@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use osmpbf::{Blob, BlobReader, BlobType, PrimitiveBlock, RelMemberType};
@@ -35,6 +36,19 @@ pub struct Feature {
 }
 
 #[derive(Debug, Default)]
+pub struct Timings {
+    pub pass1_relations: Duration,
+    pub pass2_read_decode: Duration,
+    pub pass2_nodes_extract: Duration,
+    pub pass2_nodes_write: Duration,
+    pub pass2_ways_cut: Duration,
+    pub pass2_ways_spill: Duration,
+    pub late_assemble: Duration,
+    pub late_cut: Duration,
+    pub late_spill: Duration,
+}
+
+#[derive(Debug, Default)]
 pub struct Stats {
     pub nodes: u64,
     pub ways: u64,
@@ -45,6 +59,7 @@ pub struct Stats {
     pub across_faces: u64,
     pub missing_nodes: u64,
     pub features: u64,
+    pub timings: Timings,
 }
 
 struct Relation {
@@ -145,6 +160,7 @@ impl Interner {
 pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(Vec<Props>, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas.
+    let t_p1 = Instant::now();
     let per_block = blocks(path, |block| {
         let mut rels = vec![];
         let mut n = 0u64;
@@ -173,6 +189,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
         stats.relations += n;
     }
     let member_ways: HashSet<i64> = rels.iter().flat_map(|r| r.outer.iter().chain(&r.inner).copied()).collect();
+    stats.timings.pass1_relations = t_p1.elapsed();
 
     // Pass 2: nodes to the store, then ways straight to pieces.
     let mut writer = Some(NodeStore::create(cache)?);
@@ -184,6 +201,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
     let mut reader = BlobReader::from_path(path)?;
     let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
     loop {
+        let t_rd = Instant::now();
         let next = reader.next();
         let done = next.is_none();
         if let Some(blob) = next {
@@ -193,6 +211,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             }
         }
         if batch.len() < BATCH && !(done && !batch.is_empty()) {
+            stats.timings.pass2_read_decode += t_rd.elapsed();
             if done {
                 break;
             }
@@ -200,7 +219,9 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
         }
         let decoded: Vec<PrimitiveBlock> = batch.par_iter().map(|b| b.to_primitiveblock()).collect::<std::result::Result<_, _>>()?;
         batch.clear();
+        stats.timings.pass2_read_decode += t_rd.elapsed();
         // Nodes: (id, lon, lat) and places, per block in parallel, then appended in order.
+        let t_ne = Instant::now();
         let nodes: Vec<(Vec<(i64, i32, i32)>, BlockOut)> = decoded
             .par_iter()
             .map(|block| {
@@ -227,6 +248,8 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
                 (v, o)
             })
             .collect();
+        stats.timings.pass2_nodes_extract += t_ne.elapsed();
+        let t_nw = Instant::now();
         for (v, o) in nodes {
             if v.is_empty() && o.pieces.is_empty() {
                 continue;
@@ -243,12 +266,15 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             w.append(&v)?;
             interner.add(o.pieces, o.props, out)?;
         }
+        stats.timings.pass2_nodes_write += t_nw.elapsed();
         let has_ways = decoded.iter().any(|blk| blk.groups().any(|g| g.ways().next().is_some()));
         if !has_ways {
             continue;
         }
         if let Some(w) = writer.take() {
+            let t_fin = Instant::now();
             store = Some(w.finish()?);
+            stats.timings.pass2_nodes_write += t_fin.elapsed();
         }
         let s = store.as_ref().unwrap();
         let coords = |refs: &[i64], missing: &mut u64| -> Option<Vec<Pt>> {
@@ -258,6 +284,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             }
             r
         };
+        let t_wc = Instant::now();
         let outs: Vec<BlockOut> = decoded
             .par_iter()
             .map(|block| {
@@ -300,6 +327,8 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
                 o
             })
             .collect();
+        stats.timings.pass2_ways_cut += t_wc.elapsed();
+        let t_ws = Instant::now();
         for o in outs {
             stats.ways += o.ways;
             stats.across_faces += o.across_faces;
@@ -308,6 +337,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             members.extend(o.members);
             interner.add(o.pieces, o.props, out)?;
         }
+        stats.timings.pass2_ways_spill += t_ws.elapsed();
         if done {
             break;
         }
@@ -326,6 +356,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
     );
 
     // Relations and earth, from what was kept.
+    let t_la = Instant::now();
     let mut late = vec![];
     for r in rels {
         let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
@@ -351,6 +382,8 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
         let land = crate::coast::land(coastline, &b);
         late.push(Feature { class: schema::earth(), geom: Geom::Area(land) });
     }
+    stats.timings.late_assemble = t_la.elapsed();
+    let t_lc = Instant::now();
     let outs: Vec<BlockOut> = late
         .par_chunks(64)
         .map(|fs| {
@@ -359,10 +392,13 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             o
         })
         .collect();
+    stats.timings.late_cut = t_lc.elapsed();
+    let t_ls = Instant::now();
     for o in outs {
         stats.across_faces += o.across_faces;
         interner.add(o.pieces, o.props, out)?;
     }
+    stats.timings.late_spill = t_ls.elapsed();
     stats.features = interner.table.len() as u64;
     Ok((interner.table, stats))
 }

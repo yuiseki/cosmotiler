@@ -1,0 +1,104 @@
+use equaltiles_builder_rs::schema::{self, EARTH, LANDUSE, PLACES, ROADS, WATER};
+
+#[test]
+fn line_classifies_roads_rail_and_waterways() {
+    let mw = schema::line(&[
+        ("highway", "motorway"),
+        ("name", "Tomei"),
+        ("ref", "E1"),
+        ("layer", "2"),
+        ("bridge", "yes"),
+        ("tunnel", "no"),
+    ][..])
+    .unwrap();
+    assert_eq!(mw.layer, ROADS);
+    assert_eq!(mw.min, 4);
+    assert_eq!(mw.max, 12);
+    assert_eq!(mw.props.kind, "highway");
+    assert_eq!(mw.props.kind_detail.as_deref(), Some("motorway"));
+    assert_eq!(mw.props.name.as_deref(), Some("Tomei"));
+    assert_eq!(mw.props.r#ref.as_deref(), Some("E1"));
+    assert_eq!(mw.props.layer, Some(2));
+    assert!(mw.props.is_bridge);
+    assert!(!mw.props.is_tunnel);
+
+    // layer=0 is omitted; bridge=no is false.
+    let res = schema::line(&[("highway", "residential"), ("layer", "0"), ("bridge", "no"), ("tunnel", "yes")][..]).unwrap();
+    assert_eq!(res.layer, ROADS);
+    assert_eq!(res.min, 10);
+    assert_eq!(res.props.kind, "minor_road");
+    assert_eq!(res.props.layer, None);
+    assert!(!res.props.is_bridge);
+    assert!(res.props.is_tunnel);
+
+    let rail = schema::line(&[("railway", "subway")][..]).unwrap();
+    assert_eq!(rail.layer, ROADS);
+    assert_eq!(rail.min, 9);
+    assert_eq!(rail.props.kind, "rail");
+    assert_eq!(rail.props.kind_detail.as_deref(), Some("subway"));
+
+    let river = schema::line(&[("waterway", "river"), ("name", "Sumida")][..]).unwrap();
+    assert_eq!(river.layer, WATER);
+    assert_eq!(river.min, 7);
+    assert_eq!(river.props.kind, "river");
+
+    assert!(schema::line(&[("highway", "proposed")][..]).is_none());
+    assert!(schema::line(&[("building", "yes")][..]).is_none());
+}
+
+#[test]
+fn area_classifies_water_and_landuse() {
+    let lake = schema::area(&[("natural", "water"), ("water", "lake"), ("name", "Biwa")][..]).unwrap();
+    assert_eq!(lake.layer, WATER);
+    assert_eq!(lake.min, 4);
+    assert_eq!(lake.props.kind, "water");
+    assert_eq!(lake.props.kind_detail.as_deref(), Some("lake"));
+
+    let bay = schema::area(&[("natural", "bay")][..]).unwrap();
+    assert_eq!(bay.layer, WATER);
+    assert_eq!(bay.props.kind_detail.as_deref(), Some("bay"));
+
+    let wood = schema::area(&[("natural", "wood")][..]).unwrap();
+    assert_eq!(wood.layer, LANDUSE);
+    assert_eq!(wood.props.kind, "wood");
+    assert_eq!(wood.min, 6);
+    assert_eq!(wood.max, 10);
+
+    let forest = schema::area(&[("landuse", "forest")][..]).unwrap();
+    assert_eq!(forest.layer, LANDUSE);
+    assert_eq!(forest.props.kind, "forest");
+
+    assert!(schema::area(&[("natural", "peak")][..]).is_none());
+}
+
+#[test]
+fn place_requires_name_and_respects_min_order() {
+    assert!(schema::place(&[("place", "city")][..]).is_none());
+
+    let city = schema::place(&[("place", "city"), ("name", "Tokyo")][..]).unwrap();
+    assert_eq!(city.layer, PLACES);
+    assert_eq!(city.min, 5);
+    assert_eq!(city.props.kind, "locality");
+    assert_eq!(city.props.kind_detail.as_deref(), Some("city"));
+    assert_eq!(city.props.name.as_deref(), Some("Tokyo"));
+    assert_eq!(city.props.name_min, 0);
+
+    let earth = schema::earth();
+    assert_eq!(earth.layer, EARTH);
+    assert_eq!(earth.min, 4);
+    assert_eq!(earth.max, 9);
+}
+
+#[test]
+fn props_at_strips_name_and_ref_below_name_min() {
+    let mw = schema::line(&[("highway", "motorway"), ("name", "Tomei"), ("ref", "E1")][..]).unwrap();
+    let low = mw.props.at(8);
+    assert_eq!(low.name, None);
+    assert_eq!(low.r#ref, None);
+    assert_eq!(low.name_min, 0);
+
+    let high = mw.props.at(9);
+    assert_eq!(high.name.as_deref(), Some("Tomei"));
+    assert_eq!(high.r#ref.as_deref(), Some("E1"));
+    assert_eq!(high.name_min, 0);
+}

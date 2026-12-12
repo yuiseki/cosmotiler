@@ -20,6 +20,53 @@ pub fn signed_area(ring: &[Pt]) -> f64 {
     a / 2.0
 }
 
+/// Cut a closed ring (first point repeated last) to a single half-plane
+/// (`p[axis] >= bound` when `above`, else `p[axis] <= bound`).
+/// Returns a closed ring, or empty when less than a triangle is left.
+pub fn clip_ring_halfplane(ring: &[Pt], axis: usize, bound: f64, above: bool) -> Vec<Pt> {
+    if ring.len() < 4 {
+        return vec![];
+    }
+    let inside = |p: &Pt| if above { p[axis] >= bound } else { p[axis] <= bound };
+    let mut all_in = true;
+    let mut all_out = true;
+    for p in &ring[..ring.len() - 1] {
+        if inside(p) {
+            all_out = false;
+        } else {
+            all_in = false;
+        }
+    }
+    if all_out {
+        return vec![];
+    }
+    if all_in {
+        return ring.to_vec();
+    }
+    let src = &ring[..ring.len() - 1];
+    let mut out = Vec::with_capacity(src.len() + 4);
+    let mut prev = *src.last().unwrap();
+    let mut pi = inside(&prev);
+    for &cur in src {
+        let ci = inside(&cur);
+        if ci {
+            if !pi {
+                out.push(cross(prev, cur, axis, bound));
+            }
+            out.push(cur);
+        } else if pi {
+            out.push(cross(prev, cur, axis, bound));
+        }
+        prev = cur;
+        pi = ci;
+    }
+    if out.len() < 3 {
+        return vec![];
+    }
+    out.push(out[0]);
+    out
+}
+
 /// Cut a closed ring (first point repeated last) to a rectangle (Sutherland-Hodgman).
 /// Returns a closed ring, or nothing when less than a triangle is left.
 pub fn clip_ring(ring: &[Pt], r: &Rect) -> Vec<Pt> {
@@ -171,7 +218,14 @@ pub fn clip_polygon(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<crate::osm
 /// clip_polygon, for a polygon whose area (signed_area of the outer ring plus those of the holes)
 /// is known: cutting one polygon into many tiles computes it once.
 pub fn clip_polygon_of_area(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect) -> Vec<crate::osm::Polygon> {
-    let out = clip_polygon_chains(outer, holes, r);
+    let small = (r.x1 - r.x0).max(r.y1 - r.y0) / 1024.0;
+    clip_polygon_with_tol(outer, holes, own, r, small)
+}
+
+/// Same as [`clip_polygon_of_area`], with an explicit needle-filter threshold `small`.
+/// Used by recursive subdivision so intermediate multi-tile strips keep single-tile precision.
+pub fn clip_polygon_with_tol(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect, small: f64) -> Vec<crate::osm::Polygon> {
+    let out = clip_polygon_chains(outer, holes, r, small);
     // Rings that cross themselves can still fool the closing (it then fills the rectangle the wrong
     // way). A piece cannot be larger than the polygon: when it is, cut ring by ring as before
     // (Sutherland-Hodgman, which may leave zero-width bridges but never invents area).
@@ -186,22 +240,49 @@ pub fn clip_polygon_of_area(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect)
     out
 }
 
-fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<crate::osm::Polygon> {
+fn ring_bbox(ring: &[Pt]) -> Option<Rect> {
+    let first = ring.first()?;
+    let mut b = Rect { x0: first[0], y0: first[1], x1: first[0], y1: first[1] };
+    for p in &ring[1..] {
+        b.x0 = b.x0.min(p[0]);
+        b.y0 = b.y0.min(p[1]);
+        b.x1 = b.x1.max(p[0]);
+        b.y1 = b.y1.max(p[1]);
+    }
+    Some(b)
+}
+
+fn rects_overlap(a: &Rect, b: &Rect) -> bool {
+    a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
+}
+
+fn point_in_rect(p: Pt, r: &Rect) -> bool {
+    p[0] >= r.x0 && p[0] <= r.x1 && p[1] >= r.y0 && p[1] <= r.y1
+}
+
+fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect, small: f64) -> Vec<crate::osm::Polygon> {
     let mut open: Vec<Vec<Pt>> = vec![];
     let mut closed: Vec<Vec<Pt>> = vec![];
-    for ring in std::iter::once(outer).chain(holes.iter().map(|h| h.as_slice())) {
-        let (o, c) = inside_chains(ring, r);
-        open.extend(o);
-        closed.extend(c);
+    let (o, c) = inside_chains(outer, r);
+    open.extend(o);
+    closed.extend(c);
+    let mut hole_bboxes: Vec<Option<Rect>> = Vec::with_capacity(holes.len());
+    for h in holes {
+        let hb = ring_bbox(h);
+        if hb.as_ref().is_some_and(|b| rects_overlap(b, r)) {
+            let (o, c) = inside_chains(h, r);
+            open.extend(o);
+            closed.extend(c);
+        }
+        hole_bboxes.push(hb);
     }
-    // A chain within a few pixels (1/1024 of the rectangle) is noise: a needle whose way in and way
+    // A chain within a few pixels (small) is noise: a needle whose way in and way
     // out cross (simplified rings do that), so which way it turns says nothing. Closed along the edge
     // it could go the long way round the rectangle and fill it. Without it the rest decides, or the
     // probe below. What is lost is a few square pixels.
     // So is a chain that leaves through the edge next to where it came in and encloses next to
     // nothing on the way: a needle that goes back the way it came. (A straight chain across the
     // rectangle encloses nothing with its chord either, but its ends are far apart.)
-    let small = (r.x1 - r.x0).max(r.y1 - r.y0) / 1024.0;
     open.retain(|c| {
         let b = c.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
         let mut closed_by_chord = c.clone();
@@ -214,7 +295,8 @@ fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<crate::
         // No ring crosses the edge: the rectangle is all inside the polygon or all outside it, but
         // for the rings that lie in it.
         let probe = [r.x0 + 0.3137 * (r.x1 - r.x0), r.y0 + 1e-6 * (r.y1 - r.y0)];
-        let covered = crate::osm::contains(outer, probe) && !holes.iter().any(|h| crate::osm::contains(h, probe));
+        let covered = crate::osm::contains(outer, probe)
+            && !holes.iter().zip(&hole_bboxes).any(|(h, hb)| hb.as_ref().is_some_and(|b| point_in_rect(probe, b)) && crate::osm::contains(h, probe));
         if covered {
             let box_ring = vec![[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1], [r.x0, r.y0]];
             // A ring of the polygon inside a covered rectangle can only be a hole.

@@ -18,3 +18,7 @@ serde_json = "1.0.157"
 [dev-dependencies]
 serde_json = "1.0.157"
 tempfile = "3.27.0"
+
+[[bench]]
+name = "pipeline"
+harness = false
