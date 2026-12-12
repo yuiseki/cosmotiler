@@ -7,7 +7,10 @@ bundle holds, but the choice of objects and the Norder they appear at are first 
 ```sh
 cargo build --release
 ./target/release/equaltiles-builder-rs monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12] [--cache DIR]
+./target/release/equaltiles-builder-rs landcover.geojsonl out/landcover --min-order 0 --max-order 5 --layer landuse [--kind forest] [--attribution "..."]
 ```
+
+Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming GeoJSONSeq / NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization such as Daylight Landcover / ESA WorldCover `tree` → `forest`, `shrub`/`grass` → `grass`), `name`/`NAME`, `ref`, `min_order`, and `max_order` are mapped into EqualTiles layers.
 
 `--cache` is where the scratch files go: give it a fast disk (SSD). Default
 `$XDG_CACHE_HOME/equaltiles-builder-rs`, else `~/.cache/equaltiles-builder-rs`.

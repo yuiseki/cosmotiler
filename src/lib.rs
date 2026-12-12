@@ -3,6 +3,7 @@ pub mod hpx;
 pub mod geom;
 pub mod project;
 pub mod archive;
+pub mod geojson;
 pub mod osm;
 pub mod schema;
 pub mod tiler;
