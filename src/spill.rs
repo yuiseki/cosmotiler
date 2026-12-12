@@ -6,11 +6,11 @@
 //! closed: a planet has tens of thousands of buckets). They are read back by bucket.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use rayon::prelude::*;
 
 use crate::tiler::{Piece, TileFeature, TileGeom};
 
@@ -57,7 +57,8 @@ impl Spill {
 
     pub fn add(&mut self, pieces: Vec<Piece>) -> Result<()> {
         for ((k, face, ix, iy), f) in pieces {
-            let buf = self.buffers.entry(bucket_of(k, face, ix, iy)).or_default();
+            let bkey = bucket_of(k, face, ix, iy);
+            let buf = self.buffers.entry(bkey).or_default();
             let before = buf.len();
             encode(buf, (k, face, ix, iy), &f);
             let n = buf.len() - before;
@@ -75,13 +76,19 @@ impl Spill {
         self.dir.join(format!("{}-{}-{}.bin", b.0, b.1, b.2))
     }
 
-    /// Append every buffer to its bucket's file.
+    /// Append every buffer to its bucket's file in parallel.
     fn flush(&mut self) -> Result<()> {
-        for (b, buf) in std::mem::take(&mut self.buffers) {
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.path(b))?;
-            f.write_all(&buf)?;
-            self.on_disk.insert(b);
+        let items: Vec<((u8, u8, u32), Vec<u8>)> = std::mem::take(&mut self.buffers).into_iter().collect();
+        for (b, _) in &items {
+            self.on_disk.insert(*b);
         }
+        let dir = &self.dir;
+        items.into_par_iter().try_for_each(|(b, buf)| -> Result<()> {
+            let path = dir.join(format!("{}-{}-{}.bin", b.0, b.1, b.2));
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+            f.write_all(&buf)?;
+            Ok(())
+        })?;
         self.buffered = 0;
         Ok(())
     }
@@ -130,13 +137,16 @@ impl Bucket {
     }
 
     pub fn read(&self) -> Result<Vec<Piece>> {
-        let mut r = BufReader::with_capacity(1 << 20, File::open(&self.path)?);
-        let mut out = vec![];
-        let mut data = vec![];
-        r.read_to_end(&mut data)?;
+        let data = std::fs::read(&self.path)?;
+        let (k, face, block) = self.key;
+        let shift = BLOCK_BITS.min(k);
+        let bits = k - shift;
+        let bx = (block >> bits) << shift;
+        let by = (block & ((1u32 << bits) - 1)) << shift;
+        let mut out = Vec::with_capacity(data.len() / 32);
         let mut pos = 0;
         while pos < data.len() {
-            out.push(decode(&data, &mut pos)?);
+            out.push(decode(&data, &mut pos, k, face, bx, by)?);
         }
         Ok(out)
     }
@@ -148,17 +158,29 @@ fn put_u32(b: &mut Vec<u8>, v: u32) {
 
 fn put_pts(b: &mut Vec<u8>, pts: &[[i32; 2]]) {
     put_u32(b, pts.len() as u32);
-    for p in pts {
-        b.extend_from_slice(&p[0].to_le_bytes());
-        b.extend_from_slice(&p[1].to_le_bytes());
+    let fits_i16 = pts.iter().all(|p| i16::try_from(p[0]).is_ok() && i16::try_from(p[1]).is_ok());
+    if fits_i16 {
+        b.push(0);
+        b.reserve(pts.len() * 4);
+        for p in pts {
+            b.extend_from_slice(&(p[0] as i16).to_le_bytes());
+            b.extend_from_slice(&(p[1] as i16).to_le_bytes());
+        }
+    } else {
+        b.push(1);
+        b.reserve(pts.len() * 8);
+        for p in pts {
+            b.extend_from_slice(&p[0].to_le_bytes());
+            b.extend_from_slice(&p[1].to_le_bytes());
+        }
     }
 }
 
 fn encode(b: &mut Vec<u8>, key: (u8, u8, u32, u32), f: &TileFeature) {
-    b.push(key.0);
-    b.push(key.1);
-    put_u32(b, key.2);
-    put_u32(b, key.3);
+    let shift = BLOCK_BITS.min(key.0);
+    let mask = (1u32 << shift) - 1;
+    b.push((key.2 & mask) as u8);
+    b.push((key.3 & mask) as u8);
     b.push(f.layer);
     put_u32(b, f.props);
     match &f.geom {
@@ -205,12 +227,29 @@ fn get_u32(d: &[u8], pos: &mut usize) -> Result<u32> {
 
 fn get_pts(d: &[u8], pos: &mut usize) -> Result<Vec<[i32; 2]>> {
     let n = get_u32(d, pos)? as usize;
-    let raw = take(d, pos, n * 8)?;
-    Ok(raw.chunks_exact(8).map(|c| [i32::from_le_bytes(c[..4].try_into().unwrap()), i32::from_le_bytes(c[4..].try_into().unwrap())]).collect())
+    match get_u8(d, pos)? {
+        0 => {
+            let raw = take(d, pos, n * 4)?;
+            Ok(raw
+                .chunks_exact(4)
+                .map(|c| [i16::from_le_bytes([c[0], c[1]]) as i32, i16::from_le_bytes([c[2], c[3]]) as i32])
+                .collect())
+        }
+        1 => {
+            let raw = take(d, pos, n * 8)?;
+            Ok(raw
+                .chunks_exact(8)
+                .map(|c| [i32::from_le_bytes(c[..4].try_into().unwrap()), i32::from_le_bytes(c[4..].try_into().unwrap())])
+                .collect())
+        }
+        t => bail!("unknown coord tag {t} in spilled pieces"),
+    }
 }
 
-fn decode(d: &[u8], pos: &mut usize) -> Result<Piece> {
-    let key = (get_u8(d, pos)?, get_u8(d, pos)?, get_u32(d, pos)?, get_u32(d, pos)?);
+fn decode(d: &[u8], pos: &mut usize, k: u8, face: u8, bx: u32, by: u32) -> Result<Piece> {
+    let dx = get_u8(d, pos)? as u32;
+    let dy = get_u8(d, pos)? as u32;
+    let key = (k, face, bx | dx, by | dy);
     let layer = get_u8(d, pos)?;
     let props = get_u32(d, pos)?;
     let geom = match get_u8(d, pos)? {

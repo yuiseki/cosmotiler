@@ -357,24 +357,40 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
 
     // Relations and earth, from what was kept.
     let t_la = Instant::now();
-    let mut late = vec![];
-    for r in rels {
-        let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
-            let parts: Option<Vec<Vec<Pt>>> = ids.iter().map(|id| members.get(id).cloned()).collect();
-            assemble(parts?)
-        };
-        let (Some(outer), Some(inner)) = (rings(&r.outer), rings(&r.inner)) else {
-            stats.broken_relations += 1;
-            continue;
-        };
-        let mut polys: Vec<Polygon> = outer.into_iter().map(|o| (ccw(o, true), vec![])).collect();
-        for h in inner {
-            // The hole goes to the outer ring that holds its first point.
-            if let Some(p) = polys.iter_mut().find(|(o, _)| contains(o, h[0])) {
-                p.1.push(ccw(h, false));
+    let assembled: Vec<Option<Feature>> = rels
+        .into_par_iter()
+        .map(|r| {
+            let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
+                let parts: Option<Vec<Vec<Pt>>> = ids.iter().map(|id| members.get(id).cloned()).collect();
+                assemble(parts?)
+            };
+            let (Some(outer), Some(inner)) = (rings(&r.outer), rings(&r.inner)) else {
+                return None;
+            };
+            let mut polys: Vec<(Polygon, Rect)> = outer
+                .into_iter()
+                .map(|o| {
+                    let o = ccw(o, true);
+                    let bb = ring_bbox(&o);
+                    ((o, vec![]), bb)
+                })
+                .collect();
+            for h in inner {
+                let p0 = h[0];
+                // The hole goes to the outer ring that holds its first point.
+                if let Some((p, _)) = polys.iter_mut().find(|((o, _), bb)| p0[0] >= bb.x0 && p0[0] <= bb.x1 && p0[1] >= bb.y0 && p0[1] <= bb.y1 && contains(o, p0)) {
+                    p.1.push(ccw(h, false));
+                }
             }
+            Some(Feature { class: r.class, geom: Geom::Area(polys.into_iter().map(|(p, _)| p).collect()) })
+        })
+        .collect();
+    let mut late = Vec::with_capacity(assembled.len() + 1);
+    for f in assembled {
+        match f {
+            Some(feat) => late.push(feat),
+            None => stats.broken_relations += 1,
         }
-        late.push(Feature { class: r.class, geom: Geom::Area(polys) });
     }
     drop(members);
     if b.x0 <= b.x1 {
@@ -411,14 +427,41 @@ fn ccw(mut ring: Vec<Pt>, counter: bool) -> Vec<Pt> {
     ring
 }
 
+fn ring_bbox(ring: &[Pt]) -> Rect {
+    let mut r = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+    for p in ring {
+        r.x0 = r.x0.min(p[0]);
+        r.y0 = r.y0.min(p[1]);
+        r.x1 = r.x1.max(p[0]);
+        r.y1 = r.y1.max(p[1]);
+    }
+    r
+}
+
 /// Join way pieces end to end into closed rings. None if a ring cannot be closed.
-pub fn assemble(mut parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
+pub fn assemble(parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
+    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
+    let mut parts: Vec<Option<Vec<Pt>>> = parts.into_iter().map(Some).collect();
+    let mut by_end: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len() * 2);
+    for (i, p) in parts.iter().enumerate() {
+        let p = p.as_ref().unwrap();
+        if let (Some(a), Some(b)) = (p.first(), p.last()) {
+            by_end.entry(key(a)).or_default().push(i);
+            let kb = key(b);
+            if kb != key(a) {
+                by_end.entry(kb).or_default().push(i);
+            }
+        }
+    }
     let mut rings = vec![];
-    while let Some(mut ring) = parts.pop() {
+    for i in (0..parts.len()).rev() {
+        let Some(mut ring) = parts[i].take() else { continue };
         while ring.first() != ring.last() {
             let end = *ring.last()?;
-            let i = parts.iter().position(|p| p.first() == Some(&end) || p.last() == Some(&end))?;
-            let mut next = parts.swap_remove(i);
+            let j = by_end
+                .get(&key(&end))
+                .and_then(|v| v.iter().copied().find(|&j| parts[j].is_some()))?;
+            let mut next = parts[j].take().unwrap();
             if next.first() != Some(&end) {
                 next.reverse();
             }
@@ -433,12 +476,14 @@ pub fn assemble(mut parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
 
 /// Join line pieces end to end where they meet: the closed rings, and the chains left open.
 pub fn assemble_open(parts: Vec<Vec<Pt>>) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
-    use std::collections::HashMap;
     let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
     let mut parts: Vec<Option<Vec<Pt>>> = parts.into_iter().filter(|p| p.len() >= 2).map(Some).collect();
-    let mut by_start: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+    let mut by_start: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len());
+    let mut by_end: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len());
     for (i, p) in parts.iter().enumerate() {
-        by_start.entry(key(&p.as_ref().unwrap()[0])).or_default().push(i);
+        let p = p.as_ref().unwrap();
+        by_start.entry(key(&p[0])).or_default().push(i);
+        by_end.entry(key(p.last().unwrap())).or_default().push(i);
     }
     let (mut closed, mut open) = (vec![], vec![]);
     for i in 0..parts.len() {
@@ -459,8 +504,8 @@ pub fn assemble_open(parts: Vec<Vec<Pt>>) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
         }
         // Extend backwards: a piece that ends where this one starts.
         loop {
-            let start = chain[0];
-            let Some(j) = (0..parts.len()).find(|&j| parts[j].as_ref().is_some_and(|p| *p.last().unwrap() == start)) else { break };
+            let start = key(&chain[0]);
+            let Some(j) = by_end.get(&start).and_then(|v| v.iter().copied().find(|&j| parts[j].is_some())) else { break };
             let mut prev = parts[j].take().unwrap();
             prev.extend_from_slice(&chain[1..]);
             chain = prev;
