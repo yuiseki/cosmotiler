@@ -40,6 +40,10 @@ pub struct Stats {
     pub relations: u64,
     pub broken_relations: u64,
     pub coastlines: u64,
+    /// Ends of coastlines left inside the box of land (after joining small gaps): taken out to its
+    /// edge, which can be wrong. Extract with bounds (`osmium extract --set-bounds`) to cut away
+    /// coastlines from beyond the extract's area.
+    pub coast_ends_inside: u64,
     /// Polygons cut at face edges into several faces.
     pub across_faces: u64,
     pub missing_nodes: u64,
@@ -378,9 +382,15 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
         }
     }
     drop(members);
+    // Land is made in the extract's bounds when the header has them: coastlines beyond are cut
+    // away. Else in the box of the data.
+    if let Some(h) = header_bounds(path)? {
+        b = h;
+    }
     if b.x0 <= b.x1 {
         stats.coastlines = coastline.len() as u64;
-        let land = crate::coast::land(coastline, &b);
+        let (land, inside) = crate::coast::land_counted(coastline, &b, crate::coast::GAP);
+        stats.coast_ends_inside = inside as u64;
         late.push(Feature { class: schema::earth(), geom: Geom::Area(land) });
     }
     stats.timings.late_assemble = t_la.elapsed();
@@ -410,6 +420,18 @@ fn ccw(mut ring: Vec<Pt>, counter: bool) -> Vec<Pt> {
         ring.reverse();
     }
     ring
+}
+
+/// The bounds in the file's header (an extract's area, as `osmium extract --set-bounds` and
+/// Geofabrik write it), if it has them.
+pub fn header_bounds(path: &Path) -> Result<Option<Rect>> {
+    for blob in BlobReader::from_path(path)? {
+        let blob = blob?;
+        if matches!(blob.get_type(), BlobType::OsmHeader) {
+            return Ok(blob.to_headerblock()?.bbox().map(|b| Rect { x0: b.left, y0: b.bottom, x1: b.right, y1: b.top }));
+        }
+    }
+    Ok(None)
 }
 
 fn ring_bbox(ring: &[Pt]) -> Rect {

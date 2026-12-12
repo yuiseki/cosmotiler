@@ -112,6 +112,12 @@ fn run_vector(args: &[String]) -> Result<()> {
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",
             st.nodes, st.ways, st.relations, spill.pieces, spill.bytes >> 20, st.features, st.broken_relations, st.missing_nodes, st.coastlines, st.across_faces, t.elapsed()
         );
+        if st.coast_ends_inside > 0 {
+            eprintln!(
+                "warning: {} coastline ends stop inside the box of land and were taken out to its edge: land there may be wrong. Coastlines from beyond an extract's area are cut away when the file has bounds (osmium extract --set-bounds).",
+                st.coast_ends_inside
+            );
+        }
         osm_timings = Some(st.timings);
         props
     };

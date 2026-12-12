@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::coast::land;
+use equaltiles_builder_rs::coast::{GAP, land, land_counted};
 use equaltiles_builder_rs::geom::{Rect, signed_area};
 
 const B: Rect = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
@@ -57,4 +57,91 @@ fn coast_ending_inside_the_box_goes_out_to_the_edge_first() {
     let a = signed_area(&l[0].0);
     // 6 x 1.5 between y 8.5 and 10, plus the dip of the coast (6 x 1.5 / 2).
     assert!((a - 13.5).abs() < 1e-9, "{a} {:?}", l[0].0);
+}
+
+// Coasts that do not reach the edge of the box. A regional extract can hold coastline ways far
+// from its own area (members of a relation it completes), broken into pieces where ways are
+// missing. Closing every piece out to the nearest edge crossed land and other pieces, and gave
+// rings over themselves: land along Hudson Bay lost, and rings over a tile twice at the corner of
+// faces 2, 3 and 7, in an extract around Lake Superior.
+
+/// Times each sample point of the box is covered by the land polygons (winding number summed).
+fn covered(l: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)], b: &Rect, n: usize) -> Vec<i32> {
+    let wind = |r: &[[f64; 2]], x: f64, y: f64| -> i32 {
+        let mut w = 0;
+        for s in r.windows(2) {
+            let (a, c) = (s[0], s[1]);
+            let side = (c[0] - a[0]) * (y - a[1]) - (x - a[0]) * (c[1] - a[1]);
+            if a[1] <= y && c[1] > y && side > 0.0 {
+                w += 1;
+            } else if a[1] > y && c[1] <= y && side < 0.0 {
+                w -= 1;
+            }
+        }
+        w
+    };
+    let mut out = vec![];
+    for i in 0..n {
+        for j in 0..n {
+            let x = b.x0 + (b.x1 - b.x0) * (i as f64 + 0.37) / n as f64;
+            let y = b.y0 + (b.y1 - b.y0) * (j as f64 + 0.61) / n as f64;
+            out.push(l.iter().map(|(o, hs)| wind(o, x, y) + hs.iter().map(|h| wind(h, x, y)).sum::<i32>()).sum());
+        }
+    }
+    out
+}
+
+#[test]
+fn a_small_gap_between_coast_ways_is_closed() {
+    // An island whose coast is two ways with a gap of 1/1000 of the box between them, as where a
+    // way is missing: the island, not the island run out to the edges.
+    let a = vec![[2.0, 2.0], [4.0, 2.0], [4.0, 4.0]];
+    let b = vec![[4.0, 4.01], [2.0, 4.0], [2.0, 2.01]];
+    let (l, inside) = land_counted(vec![a, b], &B, GAP);
+    assert_eq!(inside, 0);
+    let total: f64 = l.iter().map(|p| signed_area(&p.0)).sum();
+    assert!((total - 4.0).abs() < 0.05, "{total} {l:?}");
+}
+
+#[test]
+fn coast_beyond_the_box_is_cut_at_its_edge() {
+    // West to east across the box, out over its north edge and back on the way: the land is the
+    // part of the box north of the coast.
+    let coast = vec![[-5.0, 5.0], [3.0, 5.0], [3.0, 12.0], [6.0, 12.0], [6.0, 5.0], [15.0, 5.0]];
+    let l = land(vec![coast], &B);
+    let total: f64 = l.iter().map(|p| signed_area(&p.0)).sum();
+    assert!((total - (50.0 - 15.0)).abs() < 1e-9, "{total} {l:?}");
+    assert!(covered(&l, &B, 40).iter().all(|&w| w == 0 || w == 1));
+}
+
+#[test]
+fn coast_pieces_far_inside_the_box_never_cover_a_point_twice() {
+    // The pieces of Hudson Bay's coast in the Lake Superior extract (ends to 0.001 degree; straight
+    // between them, bent at the middle), in the box of the extract's data.
+    let b = Rect { x0: -95.9787, y0: 41.6089, x1: -52.3238, y1: 62.5825 };
+    let ends = [
+        ([-78.709, 52.017], [-88.987, 56.849]),
+        ([-77.794, 55.262], [-78.697, 52.023]),
+        ([-77.881, 60.760], [-77.879, 60.760]),
+        ([-69.505, 61.068], [-77.881, 60.761]),
+        ([-77.878, 60.761], [-77.573, 59.693]),
+        ([-76.660, 56.165], [-77.790, 55.269]),
+        ([-77.593, 59.662], [-77.149, 58.010]),
+        ([-77.592, 59.693], [-77.593, 59.663]),
+        ([-77.149, 58.009], [-76.655, 56.168]),
+    ];
+    let chains: Vec<Vec<[f64; 2]>> = ends
+        .iter()
+        .map(|&(s, e)| {
+            // bend to the right of the way along it (into the water, land on the left)
+            let m = [(s[0] + e[0]) / 2.0 + 0.1 * (e[1] - s[1]), (s[1] + e[1]) / 2.0 - 0.1 * (e[0] - s[0])];
+            vec![s, m, e]
+        })
+        .collect();
+    let (l, inside) = land_counted(chains, &b, GAP);
+    // The pieces join into one coast, whose two ends are still inside the box (and counted).
+    assert_eq!(inside, 2);
+    let c = covered(&l, &b, 200);
+    let bad = c.iter().filter(|&&w| w != 0 && w != 1).count();
+    assert_eq!(bad, 0, "{bad} of {} points covered other than once or not at all", c.len());
 }

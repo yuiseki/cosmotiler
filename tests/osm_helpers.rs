@@ -47,3 +47,19 @@ fn contains_handles_concave_polygon() {
     assert!(!contains(&ring, [2.5, 2.0])); // in the notch
     assert!(!contains(&ring, [5.0, 2.0])); // outside
 }
+
+// An extract's bounds (in its header, as `osmium extract --set-bounds` and Geofabrik write them)
+// are the box that land is made in: coastlines beyond them are cut away instead of being closed
+// across the land.
+
+#[test]
+fn header_bounds_are_read() {
+    let b = equaltiles_builder_rs::osm::header_bounds(std::path::Path::new("tests/fixtures/bounds-only.osm.pbf")).unwrap().unwrap();
+    assert!((b.x0 - -140.0).abs() < 1e-7 && (b.y0 - -10.0).abs() < 1e-7, "{b:?}");
+    assert!((b.x1 - -139.99).abs() < 1e-7 && (b.y1 - -9.99).abs() < 1e-7, "{b:?}");
+}
+
+#[test]
+fn no_header_bounds_is_none() {
+    assert!(equaltiles_builder_rs::osm::header_bounds(std::path::Path::new("tests/fixtures/no-bounds.osm.pbf")).unwrap().is_none());
+}

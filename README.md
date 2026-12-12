@@ -84,7 +84,11 @@ On 8 threads, `--min-order 4 --max-order 12`:
 ## Not yet
 
 - An area that covers a whole face with none of its rings running through that face.
-- In a regional extract, coastlines that stop at its edge are closed along the data's bounding box.
+- Coastlines that stop inside the box of land (when an extract has no bounds in its header, its
+  data's bounding box) are taken out to the nearest edge, a guess that can be wrong; the run warns
+  with their number. Extract with `osmium extract --set-bounds` (Geofabrik's files have bounds):
+  land is then made in the bounds, and coastlines beyond them are cut away. Gaps of up to 0.03
+  degree between coastline ends (a way missing) are joined.
 - Simplification may make rings touch or cross; tiles are not validated.
 - Non-WGS84 (projected CRS) GeoTIFFs and multi-file GeoTIFF mosaics / COGs.
 

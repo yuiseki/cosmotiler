@@ -1,21 +1,46 @@
 //! Land polygons from OpenStreetMap coastlines (natural=coastline: land on the left).
 //!
-//! Closed coastlines are islands (counter-clockwise) or water inside land (clockwise). In a regional
-//! extract, coastlines run out at its edge: those are closed by walking the data's bounding box
-//! counter-clockwise, which keeps the land on the left. Without any coastline the whole box is land.
+//! Closed coastlines are islands (counter-clockwise) or water inside land (clockwise). Coastlines
+//! are cut at the edge of the box (the extract's bounds, or its data's bounding box): those that
+//! run out at the edge are closed by walking the box counter-clockwise, which keeps the land on the
+//! left. Without any coastline the whole box is land.
+//!
+//! A coastline can also stop inside the box: where a way is missing (a small gap, joined here), or
+//! in an extract that holds pieces of a coast far from its own area, without the bounds that would
+//! cut them away. Those ends are taken out to the nearest edge, a guess that can cross land and
+//! other coasts; `land_counted` says how many there were.
 
-use crate::vector::geom::{Polygon, Pt, Rect, assemble_open, contains, signed_area};
+use crate::vector::geom::{Polygon, Pt, Rect, assemble_open, clip_line, contains, signed_area};
+
+/// Ends of coastlines inside the box closer than this (in the box's units: degrees for an extract)
+/// are joined, end to start, as a way left out between them. Gaps of up to 0.02 degree were seen
+/// in the pieces of Hudson Bay's coast in an extract around Lake Superior.
+pub const GAP: f64 = 0.03;
 
 pub fn land(chains: Vec<Vec<Pt>>, b: &Rect) -> Vec<Polygon> {
+    land_counted(chains, b, 0.0).0
+}
+
+/// Land from coastlines in the box, joining ends inside the box closer than `gap`; with the number
+/// of ends left inside the box (taken out to its edge, which can be wrong).
+pub fn land_counted(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, usize) {
     let box_ring = vec![[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0]];
     if chains.is_empty() {
-        return vec![(box_ring, vec![])];
+        return (vec![(box_ring, vec![])], 0);
     }
     let (closed, open) = assemble_open(chains);
+    let (mut closed, open) = cut_to_box(closed, open, b);
+    let (joined, open) = join_gaps(open, b, gap);
+    closed.extend(joined);
+    let inside_ends = open.iter().map(|c| !on_edge(c[0], b) as usize + !on_edge(c[c.len() - 1], b) as usize).sum();
     let mut outers: Vec<Vec<Pt>> = vec![];
     let mut holes: Vec<Vec<Pt>> = vec![];
     for r in closed {
         if signed_area(&r) > 0.0 { outers.push(r) } else { holes.push(r) }
+    }
+    if open.is_empty() && outers.is_empty() {
+        // No coast crosses the box and no island is in it: land, but for any water inside it.
+        outers.push(box_ring);
     }
     outers.extend(close_along_box(open, b));
     let mut polys: Vec<(Polygon, Rect)> = outers
@@ -37,7 +62,102 @@ pub fn land(chains: Vec<Vec<Pt>>, b: &Rect) -> Vec<Polygon> {
             p.1.push(h);
         }
     }
-    polys.into_iter().map(|(p, _)| p).collect()
+    (polys.into_iter().map(|(p, _)| p).collect(), inside_ends)
+}
+
+fn on_edge(p: Pt, b: &Rect) -> bool {
+    p[0] == b.x0 || p[0] == b.x1 || p[1] == b.y0 || p[1] == b.y1
+}
+
+/// A point the clipping put next to the edge, put onto it.
+fn snap(mut p: Pt, b: &Rect) -> Pt {
+    let e = 1e-9 * (b.x1 - b.x0).max(b.y1 - b.y0);
+    for (v, lo, hi) in [(0, b.x0, b.x1), (1, b.y0, b.y1)] {
+        if (p[v] - lo).abs() <= e {
+            p[v] = lo;
+        }
+        if (p[v] - hi).abs() <= e {
+            p[v] = hi;
+        }
+    }
+    p
+}
+
+/// Rings and chains cut to the box: the rings inside it whole, and the pieces inside of the rest,
+/// as chains from edge to edge (or from an end inside the box).
+fn cut_to_box(closed: Vec<Vec<Pt>>, open: Vec<Vec<Pt>>, b: &Rect) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
+    let inside = |p: &Pt| p[0] > b.x0 && p[0] < b.x1 && p[1] > b.y0 && p[1] < b.y1;
+    let mut rings = vec![];
+    let mut chains = vec![];
+    let cut = |line: &[Pt], chains: &mut Vec<Vec<Pt>>| {
+        for mut piece in clip_line(line, b) {
+            let n = piece.len();
+            piece[0] = snap(piece[0], b);
+            piece[n - 1] = snap(piece[n - 1], b);
+            if piece.len() >= 2 && !(piece.len() == 2 && piece[0] == piece[1]) {
+                chains.push(piece);
+            }
+        }
+    };
+    for r in closed {
+        if r.iter().all(inside) {
+            rings.push(r);
+            continue;
+        }
+        // Start the ring at a point not inside, so that no piece runs over its start.
+        let k = r.iter().position(|p| !inside(p)).unwrap();
+        let mut line: Vec<Pt> = r[k..r.len() - 1].to_vec();
+        line.extend_from_slice(&r[..=k]);
+        cut(&line, &mut chains);
+    }
+    for c in open {
+        if c.iter().all(inside) {
+            chains.push(c);
+        } else {
+            cut(&c, &mut chains);
+        }
+    }
+    (rings, chains)
+}
+
+/// Chains whose end lies inside the box joined to the chain that starts nearest to it inside the
+/// box, within `gap` (its own start too: then it closes). Returns the rings so closed, and the
+/// chains left open.
+fn join_gaps(mut open: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
+    let mut rings = vec![];
+    if gap <= 0.0 {
+        return (rings, open);
+    }
+    loop {
+        // The nearest pair (end of i, start of j) inside the box, j == i closing i on itself.
+        let mut best: Option<(usize, usize, f64)> = None;
+        for (i, c) in open.iter().enumerate() {
+            let e = c[c.len() - 1];
+            if on_edge(e, b) {
+                continue;
+            }
+            for (j, o) in open.iter().enumerate() {
+                if on_edge(o[0], b) {
+                    continue;
+                }
+                let d = (o[0][0] - e[0]).hypot(o[0][1] - e[1]);
+                if d <= gap && best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((i, j, d));
+                }
+            }
+        }
+        let Some((i, j, _)) = best else { break };
+        if i == j {
+            let mut c = open.swap_remove(i);
+            c.push(c[0]);
+            rings.push(c);
+        } else {
+            let next = std::mem::take(&mut open[j]);
+            open[i].extend(next);
+            open.swap_remove(j);
+        }
+    }
+    (rings, open)
 }
 
 /// The point of the box's edge nearest to p.
