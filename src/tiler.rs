@@ -466,13 +466,24 @@ pub fn encode(features: &[TileFeature], props: &[Props]) -> Result<Vec<u8>> {
             continue;
         }
         let mut w = LayerWriter::new(name, EXTENT as u32)?;
+        let (mut has_detail, mut has_name, mut has_ref, mut has_layer, mut has_bridge, mut has_tunnel) =
+            (false, false, false, false, false, false);
+        for f in &fs {
+            let p = &props[f.props as usize];
+            has_detail |= p.kind_detail.is_some();
+            has_name |= p.name.is_some();
+            has_ref |= p.r#ref.is_some();
+            has_layer |= p.layer.is_some();
+            has_bridge |= p.is_bridge;
+            has_tunnel |= p.is_tunnel;
+        }
         let k_kind = w.add_property("kind", PropKind::Str)?;
-        let k_detail = w.add_property("kind_detail", PropKind::Str)?;
-        let k_name = w.add_property("name", PropKind::Str)?;
-        let k_ref = w.add_property("ref", PropKind::Str)?;
-        let k_layer = w.add_property("layer", PropKind::I32)?;
-        let k_bridge = w.add_property("is_bridge", PropKind::Bool)?;
-        let k_tunnel = w.add_property("is_tunnel", PropKind::Bool)?;
+        let k_detail = if has_detail { Some(w.add_property("kind_detail", PropKind::Str)?) } else { None };
+        let k_name = if has_name { Some(w.add_property("name", PropKind::Str)?) } else { None };
+        let k_ref = if has_ref { Some(w.add_property("ref", PropKind::Str)?) } else { None };
+        let k_layer = if has_layer { Some(w.add_property("layer", PropKind::I32)?) } else { None };
+        let k_bridge = if has_bridge { Some(w.add_property("is_bridge", PropKind::Bool)?) } else { None };
+        let k_tunnel = if has_tunnel { Some(w.add_property("is_tunnel", PropKind::Bool)?) } else { None };
         for f in fs {
             let p = &props[f.props as usize];
             let gt = match &f.geom {
@@ -503,23 +514,23 @@ pub fn encode(features: &[TileFeature], props: &[Props]) -> Result<Vec<u8>> {
                 }
             }
             fw.property(k_kind, p.kind.as_str())?;
-            if let Some(v) = &p.kind_detail {
-                fw.property(k_detail, v.as_str())?;
+            if let (Some(k), Some(v)) = (k_detail, &p.kind_detail) {
+                fw.property(k, v.as_str())?;
             }
-            if let Some(v) = &p.name {
-                fw.property(k_name, v.as_str())?;
+            if let (Some(k), Some(v)) = (k_name, &p.name) {
+                fw.property(k, v.as_str())?;
             }
-            if let Some(v) = &p.r#ref {
-                fw.property(k_ref, v.as_str())?;
+            if let (Some(k), Some(v)) = (k_ref, &p.r#ref) {
+                fw.property(k, v.as_str())?;
             }
-            if let Some(v) = p.layer {
-                fw.property(k_layer, v)?;
+            if let (Some(k), Some(v)) = (k_layer, p.layer) {
+                fw.property(k, v)?;
             }
-            if p.is_bridge {
-                fw.property(k_bridge, true)?;
+            if let (Some(k), true) = (k_bridge, p.is_bridge) {
+                fw.property(k, true)?;
             }
-            if p.is_tunnel {
-                fw.property(k_tunnel, true)?;
+            if let (Some(k), true) = (k_tunnel, p.is_tunnel) {
+                fw.property(k, true)?;
             }
             fw.finish()?;
         }

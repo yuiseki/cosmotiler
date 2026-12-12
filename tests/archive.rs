@@ -5,13 +5,19 @@ use flate2::read::GzDecoder;
 
 #[test]
 fn gzip_roundtrips() {
-    let raw = b"hello equaltiles ".repeat(100);
-    let gz = archive::gzip(&raw).unwrap();
-    assert!(gz.len() < raw.len());
-    let mut dec = GzDecoder::new(gz.as_slice());
-    let mut back = vec![];
-    dec.read_to_end(&mut back).unwrap();
-    assert_eq!(back, raw);
+    let cases: Vec<Vec<u8>> = vec![
+        vec![],
+        b"short".to_vec(),
+        b"hello equaltiles ".repeat(100),
+        (0u32..50_000).flat_map(|i| i.to_le_bytes()).collect(),
+    ];
+    for raw in &cases {
+        let gz = archive::gzip(raw).unwrap();
+        let mut dec = GzDecoder::new(gz.as_slice());
+        let mut back = vec![];
+        dec.read_to_end(&mut back).unwrap();
+        assert_eq!(&back, raw);
+    }
 }
 
 #[test]

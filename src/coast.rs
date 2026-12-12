@@ -19,13 +19,26 @@ pub fn land(chains: Vec<Vec<Pt>>, b: &Rect) -> Vec<Polygon> {
         if signed_area(&r) > 0.0 { outers.push(r) } else { holes.push(r) }
     }
     outers.extend(close_along_box(open, b));
-    let mut polys: Vec<Polygon> = outers.into_iter().map(|o| (o, vec![])).collect();
+    let mut polys: Vec<(Polygon, Rect)> = outers
+        .into_iter()
+        .map(|o| {
+            let mut bb = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+            for p in &o {
+                bb.x0 = bb.x0.min(p[0]);
+                bb.y0 = bb.y0.min(p[1]);
+                bb.x1 = bb.x1.max(p[0]);
+                bb.y1 = bb.y1.max(p[1]);
+            }
+            ((o, vec![]), bb)
+        })
+        .collect();
     for h in holes {
-        if let Some(p) = polys.iter_mut().find(|(o, _)| contains(o, h[0])) {
+        let p0 = h[0];
+        if let Some((p, _)) = polys.iter_mut().find(|((o, _), bb)| p0[0] >= bb.x0 && p0[0] <= bb.x1 && p0[1] >= bb.y0 && p0[1] <= bb.y1 && contains(o, p0)) {
             p.1.push(h);
         }
     }
-    polys
+    polys.into_iter().map(|(p, _)| p).collect()
 }
 
 /// The point of the box's edge nearest to p.

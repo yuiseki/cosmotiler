@@ -1,12 +1,15 @@
 //! One PMTiles archive per face and the bundle's index.json (SPEC.md sections 6 and 7).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
 use anyhow::Result;
+use flate2::{Compress, Compression as FlateCompression, Crc, FlushCompress, Status};
 use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId, TileType};
+use rayon::prelude::*;
 use serde_json::json;
 
 use crate::schema::LAYERS;
@@ -18,12 +21,56 @@ pub struct FaceSummary {
     pub bytes: u64,
 }
 
-/// A tile compressed as the archives store it.
+/// Reusable gzip compressor that keeps its deflate window/hash tables across tiles.
+pub struct GzipCompressor {
+    comp: Compress,
+}
+
+impl Default for GzipCompressor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GzipCompressor {
+    pub fn new() -> Self {
+        Self { comp: Compress::new(FlateCompression::default(), false) }
+    }
+
+    pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>> {
+        // RFC 1952 10-byte header: ID1, ID2, CM=deflate, FLG=0, MTIME=0, XFL=0, OS=unknown.
+        let mut out = Vec::with_capacity((data.len() / 2).max(64) + 18);
+        out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+        self.comp.reset();
+        let mut read = 0usize;
+        loop {
+            let before_in = self.comp.total_in() as usize;
+            let status = self.comp.compress_vec(&data[read..], &mut out, FlushCompress::Finish)?;
+            read += self.comp.total_in() as usize - before_in;
+            match status {
+                Status::StreamEnd => break,
+                Status::Ok | Status::BufError => {
+                    if out.len() == out.capacity() {
+                        out.reserve(data.len().saturating_sub(read).max(256));
+                    }
+                }
+            }
+        }
+        let mut crc = Crc::new();
+        crc.update(data);
+        out.extend_from_slice(&crc.sum().to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        Ok(out)
+    }
+}
+
+thread_local! {
+    static TLS_GZIP: RefCell<GzipCompressor> = RefCell::new(GzipCompressor::new());
+}
+
+/// A tile compressed as the archives store it (reuses per-thread deflate state).
 pub fn gzip(data: &[u8]) -> Result<Vec<u8>> {
-    use std::io::Write;
-    let mut e = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 2), flate2::Compression::default());
-    e.write_all(data)?;
-    Ok(e.finish()?)
+    TLS_GZIP.with(|c| c.borrow_mut().compress(data))
 }
 
 /// The archives of a bundle, written as tiles come in any order (already gzip-compressed, see
@@ -94,26 +141,29 @@ impl FaceWriters {
     }
 
     pub fn finish(mut self) -> Result<Vec<FaceSummary>> {
-        let mut out = vec![];
-        for (face, mut s) in std::mem::take(&mut self.open) {
-            use std::io::Write;
-            s.out.flush()?;
-            drop(s.out);
-            let path = self.scratch_path(face);
-            // Safety: our own scratch file, complete and not changed while mapped.
-            let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
-            s.tiles.sort_unstable_by_key(|t| t.0);
-            let mut w = self.create(face)?;
-            for &(_, z, x, y, off, len) in &s.tiles {
-                w.add_tile(TileCoord::new(z, x, y)?, &map[off as usize..off as usize + len as usize])?;
-            }
-            w.finalize()?;
-            drop(map);
-            std::fs::remove_file(&path)?;
-            let file = format!("face{face}.pmtiles");
-            let bytes = std::fs::metadata(self.dir.join(&file))?.len();
-            out.push(FaceSummary { face, file, tiles: s.tiles.len() as u64, bytes });
-        }
+        let items: Vec<(u8, Scratch)> = std::mem::take(&mut self.open).into_iter().collect();
+        let out: Vec<FaceSummary> = items
+            .into_par_iter()
+            .map(|(face, mut s)| -> Result<FaceSummary> {
+                use std::io::Write;
+                s.out.flush()?;
+                drop(s.out);
+                let path = self.scratch_path(face);
+                // Safety: our own scratch file, complete and not changed while mapped.
+                let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
+                s.tiles.sort_unstable_by_key(|t| t.0);
+                let mut w = self.create(face)?;
+                for &(_, z, x, y, off, len) in &s.tiles {
+                    w.add_tile(TileCoord::new(z, x, y)?, &map[off as usize..off as usize + len as usize])?;
+                }
+                w.finalize()?;
+                drop(map);
+                std::fs::remove_file(&path)?;
+                let file = format!("face{face}.pmtiles");
+                let bytes = std::fs::metadata(self.dir.join(&file))?.len();
+                Ok(FaceSummary { face, file, tiles: s.tiles.len() as u64, bytes })
+            })
+            .collect::<Result<_>>()?;
         Ok(out)
     }
 }
