@@ -171,3 +171,116 @@ fn encode_handles_all_geometry_types_and_properties_deterministically() {
         assert_eq!(b1, b2, "MLT encoding must be deterministic for tile {key:?}");
     }
 }
+
+mod split_matches_direct {
+    // Splitting an area in halves along tile edges first is only a speed-up: every tile must cover
+    // what it covers when each tile is cut from the whole area. Rings that cross themselves are
+    // where it went wrong (a half with a net area of nothing or less was left out, and a half with
+    // the rectangle's area taken for the full rectangle): land along Hudson Bay was lost in a
+    // regional extract whose coastline ends were joined across the land. With such rings the pieces
+    // can come out joined differently (two overlapping polygons, or one ring over itself), so what is
+    // compared is the winding number, summed over a tile's rings, at points inside the tile.
+    use equaltiles_builder_rs::tiler::{EXTENT, cut_area};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type Per = BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>;
+
+    fn per(o: &[[f64; 2]], hs: &[Vec<[f64; 2]>], subdivide_from: u64) -> Per {
+        let mut p = Per::new();
+        cut_area(9, o, hs, subdivide_from, &mut p);
+        p
+    }
+
+    fn winding(ring: &[[i32; 2]], x: f64, y: f64) -> i32 {
+        let mut w = 0;
+        for s in ring.windows(2) {
+            let (a, b) = ([s[0][0] as f64, s[0][1] as f64], [s[1][0] as f64, s[1][1] as f64]);
+            let side = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
+            if a[1] <= y && b[1] > y && side > 0.0 {
+                w += 1;
+            } else if a[1] > y && b[1] <= y && side < 0.0 {
+                w -= 1;
+            }
+        }
+        w
+    }
+
+    /// Tiles where the two differ, with the first point that differs.
+    fn differ(a: &Per, b: &Per) -> Vec<((u32, u32), [f64; 2], i32, i32)> {
+        let keys: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        let total = |p: &Per, k: &(u32, u32), x: f64, y: f64| -> i32 {
+            p.get(k).map_or(0, |ps| ps.iter().flatten().map(|r| winding(r, x, y)).sum())
+        };
+        let mut out = vec![];
+        for k in keys {
+            'tile: for i in 0..32 {
+                for j in 0..32 {
+                    let (x, y) = ((i as f64 + 0.37) * 128.0, (j as f64 + 0.61) * 128.0);
+                    let (wa, wb) = (total(a, k, x, y), total(b, k, x, y));
+                    if wa != wb {
+                        out.push((*k, [x, y], wa, wb));
+                        break 'tile;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A star of n points around (cx, cy) tiles, radii from a small generator; `step` > 1 makes it
+    /// cross itself.
+    fn star(seed: u64, n: usize, step: usize, cx: f64, cy: f64, r: f64) -> Vec<[f64; 2]> {
+        let mut x = seed;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % 10_000) as f64 / 10_000.0
+        };
+        let pts: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                let rr = r * (0.4 + 0.6 * rnd());
+                [(cx + rr * a.cos()) * EXTENT, (cy + rr * a.sin()) * EXTENT]
+            })
+            .collect();
+        let mut ring: Vec<[f64; 2]> = (0..n).map(|i| pts[(i * step) % n]).collect();
+        ring.push(ring[0]);
+        ring
+    }
+
+    #[test]
+    fn on_rings_that_cross_themselves() {
+        for seed in 1..40u64 {
+            for (n, step) in [(7, 2), (9, 4), (11, 3), (40, 1), (41, 7)] {
+                let o = star(seed * 7919 + n as u64, n, step, 20.0, 30.0, 9.0);
+                let d = differ(&per(&o, &[], u64::MAX), &per(&o, &[], 5));
+                assert!(d.is_empty(), "seed {seed} n {n} step {step}: {} tiles, first {:?}", d.len(), d[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn with_holes() {
+        for seed in 1..40u64 {
+            let o = star(seed, 30, 1, 20.0, 30.0, 9.0);
+            let mut h = star(seed + 1000, 9, 2, 20.0, 30.0, 4.0);
+            h.reverse();
+            let d = differ(&per(&o, &[h.clone()], u64::MAX), &per(&o, &[h], 5));
+            assert!(d.is_empty(), "seed {seed}: {} tiles, first {:?}", d.len(), d[0]);
+        }
+    }
+
+    #[test]
+    fn a_bow_tie_whose_one_half_winds_clockwise() {
+        // Crosses itself once: one loop counter-clockwise, the other clockwise and larger, so a half
+        // of the split has a net area below nothing. Land along Hudson Bay was lost that way, in a
+        // regional extract whose coastline ends were joined across the land.
+        let t = EXTENT;
+        let o = vec![[0.0, 0.0], [16.3 * t, 6.2 * t], [16.3 * t, 0.1 * t], [0.0, 4.1 * t], [0.0, 0.0]];
+        let (a, b) = (per(&o, &[], u64::MAX), per(&o, &[], 5));
+        assert!(a.len() >= 40, "{}", a.len());
+        let d = differ(&a, &b);
+        assert!(d.is_empty(), "{} tiles, first {:?}", d.len(), d[0]);
+    }
+}

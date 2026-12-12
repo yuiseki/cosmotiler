@@ -268,23 +268,7 @@ pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
                     .map(|h| simplify_ring(&h.iter().map(px).collect::<Vec<_>>()))
                     .filter(|h| h.len() >= 4 && signed_area(h).abs() >= MIN_AREA_PX)
                     .collect();
-                let own = signed_area(&o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
-                let b = bbox(&o).unwrap();
-                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
-                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
-                let tiles = (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
-                if tiles <= 4 {
-                    for iy in iy0..=iy1 {
-                        for ix in ix0..=ix1 {
-                            let r = tile_rect(ix, iy);
-                            for (po, phs) in clip_polygon_of_area(&o, &hs, own, &r) {
-                                push_tile_poly(&mut per, ix, iy, &po, &phs);
-                            }
-                        }
-                    }
-                } else {
-                    cut_polygon_subdivide(&o, &hs, own, ix0, ix1, iy0, iy1, &mut per);
-                }
+                cut_area(k, &o, &hs, SUBDIVIDE_FROM, &mut per);
             }
             for ((ix, iy), ps) in per {
                 out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
@@ -292,6 +276,34 @@ pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
         }
     }
     out
+}
+
+/// Polygons over this many tiles or more are first split in halves along tile edges.
+pub const SUBDIVIDE_FROM: u64 = 5;
+
+/// One area (simplified, in pixels of Norder `k`'s grid; counter-clockwise outer, clockwise holes)
+/// cut into tiles and rounded, added to `per` by tile. Areas over `subdivide_from` tiles or more
+/// are split in halves along tile edges first, which must not change the result (tests compare).
+pub fn cut_area(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
+    let last = (1u32 << k) - 1;
+    let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
+    let own = signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
+    let Some(b) = bbox(o) else { return };
+    let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
+    let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+    let tiles = (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
+    if tiles < subdivide_from {
+        for iy in iy0..=iy1 {
+            for ix in ix0..=ix1 {
+                let r = tile_rect(ix, iy);
+                for (po, phs) in clip_polygon_of_area(o, hs, own, &r) {
+                    push_tile_poly(per, ix, iy, &po, &phs);
+                }
+            }
+        }
+    } else {
+        cut_polygon_subdivide(o, hs, own, ix0, ix1, iy0, iy1, per);
+    }
 }
 
 fn round(v: f64) -> i32 {
@@ -314,6 +326,17 @@ fn push_tile_poly(per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>, ix: u
     let mut rings = vec![co];
     rings.extend(phs.iter().map(|h| quantize_ring(h, ix, iy)).filter(|h| !h.is_empty()));
     per.entry((ix, iy)).or_default().push(rings);
+}
+
+/// Whether a ring is the rectangle itself, once round either way: its area is the rectangle's and
+/// every segment runs along the rectangle's edge (so it encloses every point inside once). Area
+/// alone is not enough: a ring that crosses itself can have the rectangle's area and cover less.
+fn is_rect(ring: &[Pt], area: f64, r: &Rect) -> bool {
+    is_full_rect_area(area.abs(), r)
+        && ring.windows(2).all(|w| {
+            let (a, b) = (w[0], w[1]);
+            (a[0] == b[0] && (a[0] == r.x0 || a[0] == r.x1)) || (a[1] == b[1] && (a[1] == r.y0 || a[1] == r.y1))
+        })
 }
 
 fn is_full_rect_area(area: f64, r: &Rect) -> bool {
@@ -339,7 +362,8 @@ fn cut_polygon_subdivide(
     let ny = iy1 - iy0 + 1;
     if nx == 1 && ny == 1 {
         let r = tile_rect(ix0, iy0);
-        for (po, phs) in clip_polygon_of_area(outer, holes, own, &r) {
+        let res = clip_polygon_of_area(outer, holes, own, &r);
+        for (po, phs) in res {
             push_tile_poly(per, ix0, iy0, &po, &phs);
         }
         return;
@@ -366,7 +390,6 @@ fn cut_polygon_subdivide(
         }
         let hr = span_rect(hx0, hx1, hy0, hy1);
         let mut phs = Vec::new();
-        let mut h_area = 0.0;
         for h in holes {
             let ch = clip_ring_halfplane(h, axis, split, above);
             if ch.is_empty() {
@@ -376,18 +399,13 @@ fn cut_polygon_subdivide(
             if a.abs() < MIN_AREA_PX {
                 continue;
             }
-            if is_full_rect_area(a.abs(), &hr) {
+            if is_rect(&ch, a, &hr) {
                 // This hole covers the entire sub-rectangle: nothing of the polygon survives here.
                 return;
             }
-            h_area += a;
             phs.push(ch);
         }
-        let p_own = o_area + h_area;
-        if p_own <= 0.0 {
-            return;
-        }
-        if phs.is_empty() && is_full_rect_area(o_area, &hr) {
+        if phs.is_empty() && o_area > 0.0 && is_rect(&po, o_area, &hr) {
             let full = vec![[0, 0], [EXTENT as i32, 0], [EXTENT as i32, EXTENT as i32], [0, EXTENT as i32], [0, 0]];
             for iy in hy0..=hy1 {
                 for ix in hx0..=hx1 {
@@ -401,7 +419,10 @@ fn cut_polygon_subdivide(
         let px1 = ((pb.x1 / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
         let py0 = ((pb.y0 / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
         let py1 = ((pb.y1 / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
-        cut_polygon_subdivide(&po, &phs, p_own, px0, px1, py0, py1, out);
+        // The whole polygon's area, not this half's: the tile clipper's check (a piece no larger than
+        // the polygon) must not depend on how the polygon was split. A ring that crosses itself can
+        // leave a half with a net area of nothing or less, and area the tile clipper keeps.
+        cut_polygon_subdivide(&po, &phs, own, px0, px1, py0, py1, out);
     };
 
     if (nx as u64) * (ny as u64) >= 64 {
