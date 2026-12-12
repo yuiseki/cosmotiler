@@ -14,8 +14,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use serde_json::Value;
 
-use crate::geom::{Pt, signed_area};
-use crate::osm::{Feature, Geom, Polygon};
+use crate::vector::geom::{Feature, Geom, Polygon, Pt, signed_area};
 use crate::schema::{self, Class, LAYERS, Props};
 use crate::spill::Spill;
 use crate::tiler::{self, Piece};

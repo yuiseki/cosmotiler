@@ -13,27 +13,12 @@ use anyhow::{Result, bail};
 use osmpbf::{Blob, BlobReader, BlobType, PrimitiveBlock, RelMemberType};
 use rayon::prelude::*;
 
-use crate::geom::{Pt, Rect, signed_area};
+pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_open, contains};
+use crate::vector::geom::{Pt, Rect, signed_area};
 use crate::nodes::NodeStore;
 use crate::spill::Spill;
 use crate::schema::{self, Class, Props, Tags};
 use crate::tiler::{Piece, pieces_of, project_one};
-
-/// A polygon: exterior ring and holes, closed, in longitude/latitude.
-pub type Polygon = (Vec<Pt>, Vec<Vec<Pt>>);
-
-#[derive(Debug, Clone)]
-pub enum Geom {
-    Point(Pt),
-    Line(Vec<Pt>),
-    Area(Vec<Polygon>),
-}
-
-#[derive(Debug, Clone)]
-pub struct Feature {
-    pub class: Class,
-    pub geom: Geom,
-}
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -436,96 +421,4 @@ fn ring_bbox(ring: &[Pt]) -> Rect {
         r.y1 = r.y1.max(p[1]);
     }
     r
-}
-
-/// Join way pieces end to end into closed rings. None if a ring cannot be closed.
-pub fn assemble(parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
-    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
-    let mut parts: Vec<Option<Vec<Pt>>> = parts.into_iter().map(Some).collect();
-    let mut by_end: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len() * 2);
-    for (i, p) in parts.iter().enumerate() {
-        let p = p.as_ref().unwrap();
-        if let (Some(a), Some(b)) = (p.first(), p.last()) {
-            by_end.entry(key(a)).or_default().push(i);
-            let kb = key(b);
-            if kb != key(a) {
-                by_end.entry(kb).or_default().push(i);
-            }
-        }
-    }
-    let mut rings = vec![];
-    for i in (0..parts.len()).rev() {
-        let Some(mut ring) = parts[i].take() else { continue };
-        while ring.first() != ring.last() {
-            let end = *ring.last()?;
-            let j = by_end
-                .get(&key(&end))
-                .and_then(|v| v.iter().copied().find(|&j| parts[j].is_some()))?;
-            let mut next = parts[j].take().unwrap();
-            if next.first() != Some(&end) {
-                next.reverse();
-            }
-            ring.extend_from_slice(&next[1..]);
-        }
-        if ring.len() >= 4 {
-            rings.push(ring);
-        }
-    }
-    Some(rings)
-}
-
-/// Join line pieces end to end where they meet: the closed rings, and the chains left open.
-pub fn assemble_open(parts: Vec<Vec<Pt>>) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
-    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
-    let mut parts: Vec<Option<Vec<Pt>>> = parts.into_iter().filter(|p| p.len() >= 2).map(Some).collect();
-    let mut by_start: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len());
-    let mut by_end: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len());
-    for (i, p) in parts.iter().enumerate() {
-        let p = p.as_ref().unwrap();
-        by_start.entry(key(&p[0])).or_default().push(i);
-        by_end.entry(key(p.last().unwrap())).or_default().push(i);
-    }
-    let (mut closed, mut open) = (vec![], vec![]);
-    for i in 0..parts.len() {
-        let Some(mut chain) = parts[i].take() else { continue };
-        // Extend forwards.
-        loop {
-            if chain.first() == chain.last() && chain.len() >= 4 {
-                break;
-            }
-            let end = key(chain.last().unwrap());
-            let Some(j) = by_start.get(&end).and_then(|v| v.iter().copied().find(|&j| parts[j].is_some())) else { break };
-            let next = parts[j].take().unwrap();
-            chain.extend_from_slice(&next[1..]);
-        }
-        if chain.first() == chain.last() && chain.len() >= 4 {
-            closed.push(chain);
-            continue;
-        }
-        // Extend backwards: a piece that ends where this one starts.
-        loop {
-            let start = key(&chain[0]);
-            let Some(j) = by_end.get(&start).and_then(|v| v.iter().copied().find(|&j| parts[j].is_some())) else { break };
-            let mut prev = parts[j].take().unwrap();
-            prev.extend_from_slice(&chain[1..]);
-            chain = prev;
-            if chain.first() == chain.last() {
-                break;
-            }
-        }
-        if chain.first() == chain.last() && chain.len() >= 4 { closed.push(chain) } else { open.push(chain) }
-    }
-    (closed, open)
-}
-
-/// Even-odd point in ring.
-pub fn contains(ring: &[Pt], p: Pt) -> bool {
-    let mut inside = false;
-    for w in ring.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
-            inside = !inside;
-        }
-    }
-    inside
 }

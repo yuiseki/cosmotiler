@@ -9,8 +9,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{GeometryType, LayerWriter, PropKind};
 
-use crate::geom::{Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify};
-use crate::osm::{Feature, Geom};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify};
 use crate::project::{TOL, project_line, project_polygon};
 use crate::schema::{LAYERS, Props};
 

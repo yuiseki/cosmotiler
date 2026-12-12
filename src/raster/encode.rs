@@ -1,0 +1,89 @@
+//! Imagery (PNG / JPEG / WebP) and DEM (Terrarium / Mapbox Terrain-RGB PNG) tile encoders.
+
+use std::io::Cursor;
+
+use anyhow::Result;
+use image::{ColorType, ImageEncoder, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder, codecs::webp::WebPEncoder};
+
+use crate::core::bundle::{DemEncoding, ImageFormat};
+
+/// Encode an RGBA8 tile (`size * size * 4` bytes) into PNG, JPEG, or WebP.
+pub fn encode_imagery(rgba: &[u8], size: u32, format: ImageFormat) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity((size * size) as usize);
+    match format {
+        ImageFormat::Png => {
+            PngEncoder::new(&mut out).write_image(rgba, size, size, ColorType::Rgba8.into())?;
+        }
+        ImageFormat::Webp => {
+            WebPEncoder::new_lossless(&mut out).write_image(rgba, size, size, ColorType::Rgba8.into())?;
+        }
+        ImageFormat::Jpeg => {
+            let mut rgb = Vec::with_capacity((size * size * 3) as usize);
+            for p in rgba.chunks_exact(4) {
+                rgb.extend_from_slice(&p[..3]);
+            }
+            JpegEncoder::new_with_quality(Cursor::new(&mut out), 85).write_image(&rgb, size, size, ColorType::Rgb8.into())?;
+        }
+    }
+    Ok(out)
+}
+
+/// Encode an elevation in meters into RGB using Terrarium or Mapbox Terrain-RGB.
+pub fn encode_dem_pixel(elev_m: f32, encoding: DemEncoding) -> [u8; 3] {
+    match encoding {
+        DemEncoding::Terrarium => {
+            // elev = (R * 256 + G + B / 256) - 32768
+            let v = ((elev_m as f64 + 32768.0).clamp(0.0, 65535.99609375) * 256.0).round() as u32;
+            let r = ((v >> 16) & 0xff) as u8;
+            let g = ((v >> 8) & 0xff) as u8;
+            let b = (v & 0xff) as u8;
+            [r, g, b]
+        }
+        DemEncoding::Mapbox => {
+            // elev = -10000 + ((R * 65536 + G * 256 + B) * 0.1)
+            let v = (((elev_m as f64 + 10000.0) * 10.0).round().clamp(0.0, 16_777_215.0)) as u32;
+            let r = ((v >> 16) & 0xff) as u8;
+            let g = ((v >> 8) & 0xff) as u8;
+            let b = (v & 0xff) as u8;
+            [r, g, b]
+        }
+    }
+}
+
+/// Decode an RGB pixel back to elevation in meters.
+pub fn decode_dem_pixel(rgb: [u8; 3], encoding: DemEncoding) -> f32 {
+    let (r, g, b) = (rgb[0] as f64, rgb[1] as f64, rgb[2] as f64);
+    match encoding {
+        DemEncoding::Terrarium => (r * 256.0 + g + b / 256.0 - 32768.0) as f32,
+        DemEncoding::Mapbox => (-10000.0 + (r * 65536.0 + g * 256.0 + b) * 0.1) as f32,
+    }
+}
+
+/// Encode a DEM tile (`size * size` optional elevations) as a lossless PNG.
+/// Missing (`None`) pixels are encoded as transparent (`alpha = 0`, 0m RGB); if all pixels are
+/// valid, writes compact RGB8 PNG.
+pub fn encode_dem(elevs: &[Option<f32>], size: u32, encoding: DemEncoding) -> Result<Vec<u8>> {
+    let has_nodata = elevs.iter().any(Option::is_none);
+    let mut out = Vec::with_capacity((size * size) as usize);
+    if has_nodata {
+        let mut rgba = Vec::with_capacity(elevs.len() * 4);
+        let zero = encode_dem_pixel(0.0, encoding);
+        for &e in elevs {
+            match e {
+                Some(v) => {
+                    let rgb = encode_dem_pixel(v, encoding);
+                    rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+                None => rgba.extend_from_slice(&[zero[0], zero[1], zero[2], 0]),
+            }
+        }
+        PngEncoder::new(&mut out).write_image(&rgba, size, size, ColorType::Rgba8.into())?;
+    } else {
+        let mut rgb = Vec::with_capacity(elevs.len() * 3);
+        for &e in elevs {
+            rgb.extend_from_slice(&encode_dem_pixel(e.unwrap(), encoding));
+        }
+        PngEncoder::new(&mut out).write_image(&rgb, size, size, ColorType::Rgb8.into())?;
+    }
+    Ok(out)
+}

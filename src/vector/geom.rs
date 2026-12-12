@@ -1,6 +1,29 @@
-//! Plane geometry on face coordinates: cutting at a tile's edge and simplifying.
+//! Plane geometry on face coordinates: cutting at a tile's edge, simplifying, and generic
+//! vector feature types.
+
+use std::collections::HashMap;
+
+use crate::vector::schema::Class;
 
 pub type Pt = [f64; 2];
+
+/// A polygon: exterior ring and holes, closed.
+pub type Polygon = (Vec<Pt>, Vec<Vec<Pt>>);
+
+/// Generic vector geometry in longitude/latitude.
+#[derive(Debug, Clone)]
+pub enum Geom {
+    Point(Pt),
+    Line(Vec<Pt>),
+    Area(Vec<Polygon>),
+}
+
+/// A classified vector feature ready for projection and tiling.
+#[derive(Debug, Clone)]
+pub struct Feature {
+    pub class: Class,
+    pub geom: Geom,
+}
 
 /// An axis-aligned rectangle.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -210,21 +233,21 @@ fn seg_dist2(p: Pt, a: Pt, b: Pt) -> f64 {
 /// its edge; stretches along the edge are dropped. The chains are then closed along the edge
 /// counter-clockwise (coast::land), so a polygon that leaves through an edge and comes back through
 /// it becomes separate pieces, never a ring that runs along the edge and back (a zero-width bridge).
-pub fn clip_polygon(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<crate::osm::Polygon> {
+pub fn clip_polygon(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<Polygon> {
     let own = signed_area(outer) + holes.iter().map(|h| signed_area(h)).sum::<f64>();
     clip_polygon_of_area(outer, holes, own, r)
 }
 
 /// clip_polygon, for a polygon whose area (signed_area of the outer ring plus those of the holes)
 /// is known: cutting one polygon into many tiles computes it once.
-pub fn clip_polygon_of_area(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect) -> Vec<crate::osm::Polygon> {
+pub fn clip_polygon_of_area(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect) -> Vec<Polygon> {
     let small = (r.x1 - r.x0).max(r.y1 - r.y0) / 1024.0;
     clip_polygon_with_tol(outer, holes, own, r, small)
 }
 
 /// Same as [`clip_polygon_of_area`], with an explicit needle-filter threshold `small`.
 /// Used by recursive subdivision so intermediate multi-tile strips keep single-tile precision.
-pub fn clip_polygon_with_tol(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect, small: f64) -> Vec<crate::osm::Polygon> {
+pub fn clip_polygon_with_tol(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect, small: f64) -> Vec<Polygon> {
     let out = clip_polygon_chains(outer, holes, r, small);
     // Rings that cross themselves can still fool the closing (it then fills the rectangle the wrong
     // way). A piece cannot be larger than the polygon: when it is, cut ring by ring as before
@@ -260,7 +283,7 @@ fn point_in_rect(p: Pt, r: &Rect) -> bool {
     p[0] >= r.x0 && p[0] <= r.x1 && p[1] >= r.y0 && p[1] <= r.y1
 }
 
-fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect, small: f64) -> Vec<crate::osm::Polygon> {
+fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect, small: f64) -> Vec<Polygon> {
     let mut open: Vec<Vec<Pt>> = vec![];
     let mut closed: Vec<Vec<Pt>> = vec![];
     let (o, c) = inside_chains(outer, r);
@@ -295,8 +318,8 @@ fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect, small: f64) ->
         // No ring crosses the edge: the rectangle is all inside the polygon or all outside it, but
         // for the rings that lie in it.
         let probe = [r.x0 + 0.3137 * (r.x1 - r.x0), r.y0 + 1e-6 * (r.y1 - r.y0)];
-        let covered = crate::osm::contains(outer, probe)
-            && !holes.iter().zip(&hole_bboxes).any(|(h, hb)| hb.as_ref().is_some_and(|b| point_in_rect(probe, b)) && crate::osm::contains(h, probe));
+        let covered = contains(outer, probe)
+            && !holes.iter().zip(&hole_bboxes).any(|(h, hb)| hb.as_ref().is_some_and(|b| point_in_rect(probe, b)) && contains(h, probe));
         if covered {
             let box_ring = vec![[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1], [r.x0, r.y0]];
             // A ring of the polygon inside a covered rectangle can only be a hole.
@@ -416,4 +439,96 @@ fn clip_segment_closed(a: Pt, b: Pt, r: &Rect) -> Option<(Pt, Pt)> {
         p
     };
     Some((at(t0), at(t1)))
+}
+
+/// Join way pieces end to end into closed rings. None if a ring cannot be closed.
+pub fn assemble(parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
+    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
+    let mut parts: Vec<Option<Vec<Pt>>> = parts.into_iter().map(Some).collect();
+    let mut by_end: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len() * 2);
+    for (i, p) in parts.iter().enumerate() {
+        let p = p.as_ref().unwrap();
+        if let (Some(a), Some(b)) = (p.first(), p.last()) {
+            by_end.entry(key(a)).or_default().push(i);
+            let kb = key(b);
+            if kb != key(a) {
+                by_end.entry(kb).or_default().push(i);
+            }
+        }
+    }
+    let mut rings = vec![];
+    for i in (0..parts.len()).rev() {
+        let Some(mut ring) = parts[i].take() else { continue };
+        while ring.first() != ring.last() {
+            let end = *ring.last()?;
+            let j = by_end
+                .get(&key(&end))
+                .and_then(|v| v.iter().copied().find(|&j| parts[j].is_some()))?;
+            let mut next = parts[j].take().unwrap();
+            if next.first() != Some(&end) {
+                next.reverse();
+            }
+            ring.extend_from_slice(&next[1..]);
+        }
+        if ring.len() >= 4 {
+            rings.push(ring);
+        }
+    }
+    Some(rings)
+}
+
+/// Join line pieces end to end where they meet: the closed rings, and the chains left open.
+pub fn assemble_open(parts: Vec<Vec<Pt>>) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
+    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
+    let mut parts: Vec<Option<Vec<Pt>>> = parts.into_iter().filter(|p| p.len() >= 2).map(Some).collect();
+    let mut by_start: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len());
+    let mut by_end: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len());
+    for (i, p) in parts.iter().enumerate() {
+        let p = p.as_ref().unwrap();
+        by_start.entry(key(&p[0])).or_default().push(i);
+        by_end.entry(key(p.last().unwrap())).or_default().push(i);
+    }
+    let (mut closed, mut open) = (vec![], vec![]);
+    for i in 0..parts.len() {
+        let Some(mut chain) = parts[i].take() else { continue };
+        // Extend forwards.
+        loop {
+            if chain.first() == chain.last() && chain.len() >= 4 {
+                break;
+            }
+            let end = key(chain.last().unwrap());
+            let Some(j) = by_start.get(&end).and_then(|v| v.iter().copied().find(|&j| parts[j].is_some())) else { break };
+            let next = parts[j].take().unwrap();
+            chain.extend_from_slice(&next[1..]);
+        }
+        if chain.first() == chain.last() && chain.len() >= 4 {
+            closed.push(chain);
+            continue;
+        }
+        // Extend backwards: a piece that ends where this one starts.
+        loop {
+            let start = key(&chain[0]);
+            let Some(j) = by_end.get(&start).and_then(|v| v.iter().copied().find(|&j| parts[j].is_some())) else { break };
+            let mut prev = parts[j].take().unwrap();
+            prev.extend_from_slice(&chain[1..]);
+            chain = prev;
+            if chain.first() == chain.last() {
+                break;
+            }
+        }
+        if chain.first() == chain.last() && chain.len() >= 4 { closed.push(chain) } else { open.push(chain) }
+    }
+    (closed, open)
+}
+
+/// Even-odd point in ring.
+pub fn contains(ring: &[Pt], p: Pt) -> bool {
+    let mut inside = false;
+    for w in ring.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            inside = !inside;
+        }
+    }
+    inside
 }

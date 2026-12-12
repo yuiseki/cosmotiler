@@ -1,11 +1,22 @@
-//! equaltiles-builder-rs <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR]
+//! equaltiles-builder-rs: build EqualTiles bundles from Vector (OSM PBF / GeoJSON), Imagery (GeoTIFF), or DEM (GeoTIFF).
+//!
+//! Usage:
+//!   equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [options]
+//!   equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
+//!   equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use equaltiles_builder_rs::spill::Spill;
-use equaltiles_builder_rs::{archive, geojson, osm, tiler};
+use equaltiles_builder_rs::core::bundle::{self, DemEncoding, ImageFormat};
+use equaltiles_builder_rs::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
+use equaltiles_builder_rs::raster::grid::Resampling;
+use equaltiles_builder_rs::raster::tiler::{RasterOptions, build_dem, build_imagery};
+use equaltiles_builder_rs::vector::spill::Spill;
+use equaltiles_builder_rs::vector::sources::{geojson, osm};
+use equaltiles_builder_rs::vector::tiler;
 use rayon::prelude::*;
 
 // glibc's malloc kept gigabytes of freed memory in its per-thread arenas after the read.
@@ -14,20 +25,42 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const OSM_ATTRIBUTION: &str = "OpenStreetMap・© OpenStreetMap contributors・ODbL";
 
+fn default_cache() -> Result<PathBuf> {
+    Ok(std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .context("no cache directory: give --cache DIR")?
+        .join("equaltiles-builder-rs"))
+}
+
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    match raw_args.first().map(String::as_str) {
+        Some("vector") => run_vector(&raw_args[1..]),
+        Some("imagery") => run_imagery(&raw_args[1..]),
+        Some("dem") => run_dem(&raw_args[1..]),
+        Some("-h" | "--help") | None => {
+            eprintln!(
+                "usage:\n  \
+                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]\n  \
+                 equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
+                 equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
+            );
+            Ok(())
+        }
+        // Backwards-compatible default: treat positional input directly as vector mode.
+        _ => run_vector(&raw_args),
+    }
+}
+
+fn run_vector(args: &[String]) -> Result<()> {
     let mut pos = vec![];
     let (mut min, mut max) = (4u8, 12u8);
     let mut layer_opt: Option<String> = None;
     let mut kind_opt: Option<String> = None;
     let mut attribution_opt: Option<String> = None;
     let mut profile = false;
-    // Node locations go here: a fast disk (SSD). Default: $XDG_CACHE_HOME or ~/.cache.
-    let mut cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .context("no cache directory: give --cache DIR")?
-        .join("equaltiles-builder-rs");
+    let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -43,12 +76,12 @@ fn main() -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]")
     };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     std::fs::create_dir_all(&out)?;
 
-    let swept = equaltiles_builder_rs::spill::sweep(&cache)?;
+    let swept = equaltiles_builder_rs::vector::spill::sweep(&cache)?;
     if swept > 0 {
         eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
     }
@@ -61,8 +94,10 @@ fn main() -> Result<()> {
     let mut osm_timings: Option<osm::Timings> = None;
     let props = if is_geojson {
         let layer = match layer_opt.as_deref() {
-            Some(name) => geojson::layer_id(name).with_context(|| format!("unknown --layer {name:?} (expected one of: {})", equaltiles_builder_rs::schema::LAYERS.join(", ")))?,
-            None => equaltiles_builder_rs::schema::LANDUSE,
+            Some(name) => geojson::layer_id(name).with_context(|| {
+                format!("unknown --layer {name:?} (expected one of: {})", equaltiles_builder_rs::vector::schema::LAYERS.join(", "))
+            })?,
+            None => equaltiles_builder_rs::vector::schema::LANDUSE,
         };
         let opts = geojson::Options { layer, kind: kind_opt };
         let (props, st) = geojson::read(&input, min, max, &opts, &mut spill)?;
@@ -88,7 +123,7 @@ fn main() -> Result<()> {
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
-    let mut writers = archive::FaceWriters::new(&out, &cache, min, max, &attribution)?;
+    let mut writers = bundle::FaceWriters::new(&out, &cache, min, max, &attribution)?;
     let (mut tiles, mut features) = (0usize, 0usize);
     let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let mut d_par_stage = Duration::ZERO;
@@ -112,7 +147,7 @@ fn main() -> Result<()> {
                     let mlt = tiler::encode(fs, &tiled.props)?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
-                    let gz = archive::gzip(&mlt)?;
+                    let gz = bundle::gzip(&mlt)?;
                     ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     enc.push((*key, gz));
                 }
@@ -137,9 +172,16 @@ fn main() -> Result<()> {
     let n_buckets = list.len();
     drop(list);
     drop(buckets);
-    eprintln!("group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}", n_buckets, tiles, features, summary.iter().map(|f| f.bytes).sum::<u64>(), t.elapsed());
+    eprintln!(
+        "group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}",
+        n_buckets,
+        tiles,
+        features,
+        summary.iter().map(|f| f.bytes).sum::<u64>(),
+        t.elapsed()
+    );
     let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
-    archive::write_index(&out, &summary, min, max, &source, &attribution)?;
+    bundle::write_index(&out, &summary, min, max, &source, &attribution)?;
     let d_total = t_total.elapsed();
     if profile {
         let pct = |d: Duration| 100.0 * d.as_secs_f64() / d_total.as_secs_f64().max(1e-9);
@@ -176,5 +218,110 @@ fn main() -> Result<()> {
         }
     }
     eprintln!("done {}", equaltiles_builder_rs::mem());
+    Ok(())
+}
+
+fn parse_resampling(s: &str) -> Result<Resampling> {
+    match s {
+        "bilinear" => Ok(Resampling::Bilinear),
+        "nearest" => Ok(Resampling::Nearest),
+        other => bail!("unknown --resampling {other:?} (expected bilinear or nearest)"),
+    }
+}
+
+fn run_imagery(args: &[String]) -> Result<()> {
+    let mut pos = vec![];
+    let mut opts = RasterOptions::default();
+    let mut format = ImageFormat::Png;
+    let mut cache = default_cache()?;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--min-order" => { opts.min_order = args.get(i + 1).context("--min-order N")?.parse()?; i += 1; }
+            "--max-order" => { opts.max_order = args.get(i + 1).context("--max-order N")?.parse()?; i += 1; }
+            "--tile-size" => { opts.tile_size = args.get(i + 1).context("--tile-size N")?.parse()?; i += 1; }
+            "--format" => {
+                format = match args.get(i + 1).context("--format png|webp|jpg")?.as_str() {
+                    "png" => ImageFormat::Png,
+                    "webp" => ImageFormat::Webp,
+                    "jpg" | "jpeg" => ImageFormat::Jpeg,
+                    other => bail!("unknown --format {other:?} (expected png, webp, or jpg)"),
+                };
+                i += 1;
+            }
+            "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
+            "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
+            "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
+            a => pos.push(a.to_string()),
+        }
+        i += 1;
+    }
+    let [input, out] = pos.as_slice() else {
+        bail!("usage: equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+    };
+    let (input, out) = (PathBuf::from(input), PathBuf::from(out));
+    opts.source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    let t = Instant::now();
+    let grid = read_imagery_geotiff(&input)?;
+    eprintln!("read imagery {}x{} in {:.2?}", grid.width, grid.height, t.elapsed());
+    let t2 = Instant::now();
+    let st = build_imagery(&grid, format, &opts, &out, &cache)?;
+    eprintln!(
+        "imagery ({}): {} faces, {} tiles, {} bytes in {:.2?} {}",
+        format.as_str(),
+        st.faces.len(),
+        st.tiles,
+        st.bytes,
+        t2.elapsed(),
+        equaltiles_builder_rs::mem()
+    );
+    Ok(())
+}
+
+fn run_dem(args: &[String]) -> Result<()> {
+    let mut pos = vec![];
+    let mut opts = RasterOptions::default();
+    let mut encoding = DemEncoding::Terrarium;
+    let mut cache = default_cache()?;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--min-order" => { opts.min_order = args.get(i + 1).context("--min-order N")?.parse()?; i += 1; }
+            "--max-order" => { opts.max_order = args.get(i + 1).context("--max-order N")?.parse()?; i += 1; }
+            "--tile-size" => { opts.tile_size = args.get(i + 1).context("--tile-size N")?.parse()?; i += 1; }
+            "--encoding" => {
+                encoding = match args.get(i + 1).context("--encoding terrarium|mapbox")?.as_str() {
+                    "terrarium" => DemEncoding::Terrarium,
+                    "mapbox" => DemEncoding::Mapbox,
+                    other => bail!("unknown --encoding {other:?} (expected terrarium or mapbox)"),
+                };
+                i += 1;
+            }
+            "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
+            "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
+            "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
+            a => pos.push(a.to_string()),
+        }
+        i += 1;
+    }
+    let [input, out] = pos.as_slice() else {
+        bail!("usage: equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+    };
+    let (input, out) = (PathBuf::from(input), PathBuf::from(out));
+    opts.source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    let t = Instant::now();
+    let grid = read_dem_geotiff(&input)?;
+    eprintln!("read DEM {}x{} in {:.2?}", grid.width, grid.height, t.elapsed());
+    let t2 = Instant::now();
+    let st = build_dem(&grid, encoding, &opts, &out, &cache)?;
+    eprintln!(
+        "dem ({}): {} faces, {} tiles, {} bytes in {:.2?} {}",
+        encoding.as_str(),
+        st.faces.len(),
+        st.tiles,
+        st.bytes,
+        t2.elapsed(),
+        equaltiles_builder_rs::mem()
+    );
     Ok(())
 }

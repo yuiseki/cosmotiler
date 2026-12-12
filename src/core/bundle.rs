@@ -1,0 +1,374 @@
+//! One PMTiles archive per face and the bundle's index.json (SPEC.md sections 6 and 7).
+//!
+//! Supports vector (MLT + gzip), imagery (PNG / JPEG / WebP), and DEM (Terrarium / Mapbox RGB PNG).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
+
+use anyhow::Result;
+use flate2::{Compress, Compression as FlateCompression, Crc, FlushCompress, Status};
+use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId, TileType};
+use rayon::prelude::*;
+use serde_json::{Map, Value, json};
+
+use crate::vector::schema::LAYERS;
+
+/// Encoded image format for imagery tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+}
+
+impl ImageFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg => "jpg",
+            ImageFormat::Webp => "webp",
+        }
+    }
+
+    pub fn tile_type(self) -> TileType {
+        match self {
+            ImageFormat::Png => TileType::Png,
+            ImageFormat::Jpeg => TileType::Jpeg,
+            ImageFormat::Webp => TileType::Webp,
+        }
+    }
+}
+
+/// Elevation RGB encoding for DEM tiles (stored as lossless PNG).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DemEncoding {
+    /// Terrarium: elevation (m) = (R * 256 + G + B / 256) - 32768.
+    Terrarium,
+    /// Mapbox Terrain-RGB: elevation (m) = -10000 + ((R * 65536 + G * 256 + B) * 0.1).
+    Mapbox,
+}
+
+impl DemEncoding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DemEncoding::Terrarium => "terrarium",
+            DemEncoding::Mapbox => "mapbox",
+        }
+    }
+}
+
+/// Tile payload kind stored in an EqualTiles bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TileKind {
+    VectorMlt { layers: Vec<String>, extent: u32 },
+    Imagery { format: ImageFormat, tile_size: u32 },
+    Dem { encoding: DemEncoding, tile_size: u32 },
+}
+
+impl TileKind {
+    pub fn format_str(&self) -> &'static str {
+        match self {
+            TileKind::VectorMlt { .. } => "mlt",
+            TileKind::Imagery { format, .. } => format.as_str(),
+            TileKind::Dem { .. } => "png",
+        }
+    }
+
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            TileKind::VectorMlt { .. } => "vector",
+            TileKind::Imagery { .. } => "imagery",
+            TileKind::Dem { .. } => "dem",
+        }
+    }
+
+    pub fn tile_type(&self) -> TileType {
+        match self {
+            TileKind::VectorMlt { .. } => TileType::Mlt,
+            TileKind::Imagery { format, .. } => format.tile_type(),
+            TileKind::Dem { .. } => TileType::Png,
+        }
+    }
+
+    pub fn compression(&self) -> Compression {
+        match self {
+            TileKind::VectorMlt { .. } => Compression::Gzip,
+            TileKind::Imagery { .. } | TileKind::Dem { .. } => Compression::None,
+        }
+    }
+}
+
+/// Metadata specification for an EqualTiles bundle.
+#[derive(Debug, Clone)]
+pub struct BundleSpec {
+    pub name: String,
+    pub kind: TileKind,
+    pub min_order: u8,
+    pub max_order: u8,
+    pub attribution: String,
+}
+
+impl BundleSpec {
+    pub fn vector_mlt(min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
+        Self {
+            name: "EqualTiles Vector".to_string(),
+            kind: TileKind::VectorMlt {
+                layers: LAYERS.iter().map(|s| (*s).to_string()).collect(),
+                extent: 4096,
+            },
+            min_order,
+            max_order,
+            attribution: attribution.into(),
+        }
+    }
+
+    pub fn imagery(format: ImageFormat, tile_size: u32, min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
+        Self {
+            name: "EqualTiles Imagery".to_string(),
+            kind: TileKind::Imagery { format, tile_size },
+            min_order,
+            max_order,
+            attribution: attribution.into(),
+        }
+    }
+
+    pub fn dem(encoding: DemEncoding, tile_size: u32, min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
+        Self {
+            name: "EqualTiles DEM".to_string(),
+            kind: TileKind::Dem { encoding, tile_size },
+            min_order,
+            max_order,
+            attribution: attribution.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FaceSummary {
+    pub face: u8,
+    pub file: String,
+    pub tiles: u64,
+    pub bytes: u64,
+}
+
+/// Reusable gzip compressor that keeps its deflate window/hash tables across tiles.
+pub struct GzipCompressor {
+    comp: Compress,
+}
+
+impl Default for GzipCompressor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GzipCompressor {
+    pub fn new() -> Self {
+        Self { comp: Compress::new(FlateCompression::default(), false) }
+    }
+
+    pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>> {
+        // RFC 1952 10-byte header: ID1, ID2, CM=deflate, FLG=0, MTIME=0, XFL=0, OS=unknown.
+        let mut out = Vec::with_capacity((data.len() / 2).max(64) + 18);
+        out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+        self.comp.reset();
+        let mut read = 0usize;
+        loop {
+            let before_in = self.comp.total_in() as usize;
+            let status = self.comp.compress_vec(&data[read..], &mut out, FlushCompress::Finish)?;
+            read += self.comp.total_in() as usize - before_in;
+            match status {
+                Status::StreamEnd => break,
+                Status::Ok | Status::BufError => {
+                    if out.len() == out.capacity() {
+                        out.reserve(data.len().saturating_sub(read).max(256));
+                    }
+                }
+            }
+        }
+        let mut crc = Crc::new();
+        crc.update(data);
+        out.extend_from_slice(&crc.sum().to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        Ok(out)
+    }
+}
+
+thread_local! {
+    static TLS_GZIP: RefCell<GzipCompressor> = RefCell::new(GzipCompressor::new());
+}
+
+/// A tile compressed as the archives store it (reuses per-thread deflate state).
+pub fn gzip(data: &[u8]) -> Result<Vec<u8>> {
+    TLS_GZIP.with(|c| c.borrow_mut().compress(data))
+}
+
+/// The archives of a bundle, written as tiles come in any order: each tile goes to a scratch file
+/// of its face, and at the end the tiles are copied into the archive in tile ID order (a clustered
+/// archive, which readers fetch with fewer requests).
+pub struct FaceWriters {
+    dir: std::path::PathBuf,
+    scratch: std::path::PathBuf,
+    spec: BundleSpec,
+    open: BTreeMap<u8, Scratch>,
+}
+
+struct Scratch {
+    out: BufWriter<File>,
+    len: u64,
+    /// (tile ID, z, x, y, offset, length)
+    tiles: Vec<(u64, u8, u32, u32, u64, u32)>,
+}
+
+impl FaceWriters {
+    /// Backwards-compatible constructor for vector MLT bundles.
+    pub fn new(dir: &Path, scratch: &Path, min: u8, max: u8, attribution: &str) -> Result<FaceWriters> {
+        Self::with_spec(dir, scratch, BundleSpec::vector_mlt(min, max, attribution))
+    }
+
+    /// Create face writers for any EqualTiles bundle specification (vector, imagery, or DEM).
+    pub fn with_spec(dir: &Path, scratch: &Path, spec: BundleSpec) -> Result<FaceWriters> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(scratch)?;
+        Ok(FaceWriters {
+            dir: dir.to_path_buf(),
+            scratch: scratch.to_path_buf(),
+            spec,
+            open: BTreeMap::new(),
+        })
+    }
+
+    fn scratch_path(&self, face: u8) -> std::path::PathBuf {
+        self.scratch.join(format!("face{face}-{}.tiles", std::process::id()))
+    }
+
+    /// Add a tile of a face: z = Norder, x = ix, y = iy.
+    pub fn add(&mut self, face: u8, z: u8, x: u32, y: u32, data: &[u8]) -> Result<()> {
+        use std::io::Write;
+        if !self.open.contains_key(&face) {
+            let out = BufWriter::with_capacity(1 << 20, File::create(self.scratch_path(face))?);
+            self.open.insert(face, Scratch { out, len: 0, tiles: vec![] });
+        }
+        let s = self.open.get_mut(&face).unwrap();
+        let id = TileId::from(TileCoord::new(z, x, y)?).value();
+        s.out.write_all(data)?;
+        s.tiles.push((id, z, x, y, s.len, data.len() as u32));
+        s.len += data.len() as u64;
+        Ok(())
+    }
+
+    fn create(&self, face: u8) -> Result<PmTilesStreamWriter<BufWriter<File>>> {
+        let (min, max) = (self.spec.min_order, self.spec.max_order);
+        let mut meta = Map::new();
+        meta.insert("name".into(), json!(format!("{} face {face}", self.spec.name)));
+        meta.insert("format".into(), json!(self.spec.kind.format_str()));
+        meta.insert("attribution".into(), json!(self.spec.attribution));
+        meta.insert("minzoom".into(), json!(min));
+        meta.insert("maxzoom".into(), json!(max));
+        match &self.spec.kind {
+            TileKind::VectorMlt { layers, extent } => {
+                let vlayers: Vec<_> = layers.iter().map(|l| json!({"id": l, "fields": {}, "minzoom": min, "maxzoom": max})).collect();
+                meta.insert("type".into(), json!("overlay"));
+                meta.insert("vector_layers".into(), Value::Array(vlayers));
+                meta.insert("compression".into(), json!("gzip"));
+                meta.insert("healpix".into(), json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "extent": extent, "tileY": "up"}));
+            }
+            TileKind::Imagery { tile_size, .. } => {
+                meta.insert("type".into(), json!("baselayer"));
+                meta.insert("healpix".into(), json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "tileSize": tile_size, "tileY": "up"}));
+            }
+            TileKind::Dem { encoding, tile_size } => {
+                meta.insert("type".into(), json!("baselayer"));
+                meta.insert("encoding".into(), json!(encoding.as_str()));
+                meta.insert("healpix".into(), json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "tileSize": tile_size, "tileY": "up"}));
+            }
+        }
+        let path = self.dir.join(format!("face{face}.pmtiles"));
+        let mut writer = PmTilesWriter::new(self.spec.kind.tile_type())
+            .min_zoom(min)
+            .max_zoom(max)
+            .metadata(Value::Object(meta).to_string());
+        if self.spec.kind.compression() != Compression::None {
+            writer = writer.precompressed(self.spec.kind.compression());
+        }
+        Ok(writer.create(BufWriter::new(File::create(path)?))?)
+    }
+
+    pub fn finish(mut self) -> Result<Vec<FaceSummary>> {
+        let items: Vec<(u8, Scratch)> = std::mem::take(&mut self.open).into_iter().collect();
+        let out: Vec<FaceSummary> = items
+            .into_par_iter()
+            .map(|(face, mut s)| -> Result<FaceSummary> {
+                use std::io::Write;
+                s.out.flush()?;
+                drop(s.out);
+                let path = self.scratch_path(face);
+                // Safety: our own scratch file, complete and not changed while mapped.
+                let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
+                s.tiles.sort_unstable_by_key(|t| t.0);
+                let mut w = self.create(face)?;
+                for &(_, z, x, y, off, len) in &s.tiles {
+                    w.add_tile(TileCoord::new(z, x, y)?, &map[off as usize..off as usize + len as usize])?;
+                }
+                w.finalize()?;
+                drop(map);
+                std::fs::remove_file(&path)?;
+                let file = format!("face{face}.pmtiles");
+                let bytes = std::fs::metadata(self.dir.join(&file))?.len();
+                Ok(FaceSummary { face, file, tiles: s.tiles.len() as u64, bytes })
+            })
+            .collect::<Result<_>>()?;
+        Ok(out)
+    }
+}
+
+impl Drop for FaceWriters {
+    fn drop(&mut self) {
+        // Left unfinished (on an error): take the scratch files away.
+        for face in self.open.keys().copied().collect::<Vec<_>>() {
+            let _ = std::fs::remove_file(self.scratch_path(face));
+        }
+    }
+}
+
+/// The catalog next to the archives (vector MLT shorthand).
+pub fn write_index(dir: &Path, faces: &[FaceSummary], min: u8, max: u8, source: &str, attribution: &str) -> Result<()> {
+    write_index_with_spec(dir, faces, &BundleSpec::vector_mlt(min, max, attribution), source)
+}
+
+/// The catalog next to the archives for any EqualTiles bundle specification.
+pub fn write_index_with_spec(dir: &Path, faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<()> {
+    let made = std::process::Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%S.000Z"]).output()?.stdout;
+    let mut index = Map::new();
+    index.insert("made".into(), json!(String::from_utf8_lossy(&made).trim()));
+    index.insert("source".into(), json!(source));
+    index.insert("attribution".into(), json!(spec.attribution));
+    index.insert("kind".into(), json!(spec.kind.kind_str()));
+    index.insert("format".into(), json!(spec.kind.format_str()));
+    index.insert("minOrder".into(), json!(spec.min_order));
+    index.insert("maxOrder".into(), json!(spec.max_order));
+    match &spec.kind {
+        TileKind::VectorMlt { layers, extent } => {
+            index.insert("layers".into(), json!(layers));
+            index.insert("extent".into(), json!(extent));
+        }
+        TileKind::Imagery { tile_size, .. } => {
+            index.insert("tileSize".into(), json!(tile_size));
+        }
+        TileKind::Dem { encoding, tile_size } => {
+            index.insert("tileSize".into(), json!(tile_size));
+            index.insert("encoding".into(), json!(encoding.as_str()));
+        }
+    }
+    index.insert(
+        "faces".into(),
+        json!(faces.iter().map(|f| json!({"face": f.face, "file": f.file, "tiles": f.tiles, "bytes": f.bytes})).collect::<Vec<_>>()),
+    );
+    index.insert("tiles".into(), json!(faces.iter().map(|f| f.tiles).sum::<u64>()));
+    index.insert("bytes".into(), json!(faces.iter().map(|f| f.bytes).sum::<u64>()));
+    std::fs::write(dir.join("index.json"), Value::Object(index).to_string())?;
+    Ok(())
+}

@@ -4,8 +4,7 @@
 //! extract, coastlines run out at its edge: those are closed by walking the data's bounding box
 //! counter-clockwise, which keeps the land on the left. Without any coastline the whole box is land.
 
-use crate::geom::{Pt, Rect, signed_area};
-use crate::osm::{Polygon, assemble_open, contains};
+use crate::vector::geom::{Polygon, Pt, Rect, assemble_open, contains, signed_area};
 
 pub fn land(chains: Vec<Vec<Pt>>, b: &Rect) -> Vec<Polygon> {
     let box_ring = vec![[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0]];

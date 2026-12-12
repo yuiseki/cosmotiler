@@ -109,7 +109,7 @@ fn snap(p: FaceXY) -> Pt {
 /// so the inside stays on the left (as coastlines are closed along a box in coast::land).
 ///
 /// Not handled: a face that the polygon covers whole, with no ring running through it.
-pub fn project_polygon(outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<crate::osm::Polygon>)> {
+pub fn project_polygon(outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<crate::vector::geom::Polygon>)> {
     if let Some((face, o)) = project_ring(outer, tol) {
         let hs: Vec<Option<(u8, Vec<Pt>)>> = holes.iter().map(|h| project_ring(h, tol)).collect();
         if hs.iter().all(|h| h.as_ref().is_some_and(|(f, _)| *f == face)) {
