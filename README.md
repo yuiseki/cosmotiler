@@ -73,7 +73,11 @@ closing areas along face edges, simplifying, spilling and encoding are shared.
    bridges, round, and leave out areas under 4 px². Pieces are spilled in compact `i16` binary
    bucket files on disk (a bucket holds whole tiles), read back a few buckets at a time, and
    features of a tile with the same properties are merged (lines joined).
-5. Encode MLT with [mlt-core](https://crates.io/crates/mlt-core) (skipping empty property columns),
+5. Encode MLT with [mlt-core](https://crates.io/crates/mlt-core) (skipping empty property columns;
+   its quickest profile, FastEncoding, unless `--mlt-profile web`: the tiles are gzipped after,
+   and on Japan (MacBook Pro M4 Max, 8 threads, three runs each) the gzipped tiles came out
+   0.016% smaller than with the web profile and the encoding took 9.0 s of thread time instead of
+   10.5 s),
    compress with reusable per-thread `zlib-rs` deflate state, and write clustered PMTiles per face
    in parallel with [pmtiles](https://crates.io/crates/pmtiles).
 

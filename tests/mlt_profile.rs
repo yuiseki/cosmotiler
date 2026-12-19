@@ -51,7 +51,7 @@ fn fast_and_web_tiles_hold_the_same_features() {
         let (fs, ps) = features(n);
         let web = tiler::encode_with(&fs, &ps, MltProfile::Web).unwrap();
         let fast = tiler::encode_with(&fs, &ps, MltProfile::Fast).unwrap();
-        assert_eq!(tiler::encode(&fs, &ps).unwrap(), web, "encode is the web profile");
+        assert_eq!(tiler::encode(&fs, &ps).unwrap(), fast, "encode is the fast profile");
         let (a, b) = (decode(&web), decode(&fast));
         assert_eq!(a.features.len(), n);
         assert!(a.equals(&b).unwrap(), "n = {n}");
