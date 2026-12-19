@@ -1,9 +1,10 @@
 //! Tile pieces spilled to disk in buckets, so that only one bucket at a time is in memory.
 //!
-//! A bucket holds whole tiles: Norder, face and a block of 64 x 64 tiles (the whole face below
-//! Norder 6) pick it. Pieces are kept in a buffer per bucket, in a compact binary form; when the
-//! buffers together pass a limit, they are appended to the buckets' files (opened, written,
-//! closed: a planet has tens of thousands of buckets). They are read back by bucket.
+//! A bucket holds whole tiles: Norder, face and a block of `2^block_bits x 2^block_bits` tiles
+//! (the whole face below `block_bits`; default `block_bits = 5`, i.e. 32 x 32 tiles) pick it.
+//! Pieces are kept in a buffer per bucket, in a compact binary form; when the buffers together
+//! pass a limit, they are appended to the buckets' files (opened, written, closed: a planet has
+//! tens of thousands of buckets). They are read back by bucket.
 //!
 //! In memory ([`Spill::in_memory`]) the buffers may grow to a budget instead, and what is
 //! buffered at the end is read back from memory: a run whose pieces fit writes none to disk. Over
@@ -19,13 +20,16 @@ use rayon::prelude::*;
 
 use crate::tiler::{Piece, TileFeature, TileGeom};
 
-/// A bucket is a block of 2^BLOCK_BITS x 2^BLOCK_BITS tiles.
-const BLOCK_BITS: u8 = 6;
+/// Default bucket granularity: a bucket is a block of `2^block_bits x 2^block_bits` tiles (32x32).
+pub const DEFAULT_BLOCK_BITS: u8 = 5;
+/// Maximum supported `block_bits` (tile offsets inside a bucket are stored as `u8`).
+pub const MAX_BLOCK_BITS: u8 = 8;
 /// Buffered bytes, over all buckets, before they are written out.
 const BUFFER_LIMIT: usize = 512 << 20;
 
 pub struct Spill {
     dir: PathBuf,
+    block_bits: u8,
     buffers: HashMap<(u8, u8, u32), Vec<u8>>,
     buffered: usize,
     /// Buffered bytes before they are written out.
@@ -40,6 +44,7 @@ pub struct Spill {
 
 pub struct Bucket {
     pub key: (u8, u8, u32),
+    block_bits: u8,
     /// The bucket's file, if part of it went to disk.
     path: Option<PathBuf>,
     /// What was still buffered at the end, after the file's bytes.
@@ -52,8 +57,8 @@ pub struct Buckets {
     list: Vec<Bucket>,
 }
 
-fn bucket_of(k: u8, face: u8, ix: u32, iy: u32) -> (u8, u8, u32) {
-    let shift = BLOCK_BITS.min(k);
+fn bucket_of(block_bits: u8, k: u8, face: u8, ix: u32, iy: u32) -> (u8, u8, u32) {
+    let shift = block_bits.min(k);
     let bits = k - shift;
     (k, face, ((ix >> shift) << bits) | (iy >> shift))
 }
@@ -65,6 +70,7 @@ impl Spill {
         let dir = cache.join(format!("pieces-{}-{n}", std::process::id()));
         Ok(Spill {
             dir,
+            block_bits: DEFAULT_BLOCK_BITS,
             buffers: HashMap::new(),
             buffered: 0,
             limit: BUFFER_LIMIT,
@@ -85,12 +91,28 @@ impl Spill {
         Ok(s)
     }
 
+    /// Override the bucket block granularity (`2^block_bits x 2^block_bits` tiles, `0..=8`).
+    pub fn with_block_bits(mut self, block_bits: u8) -> Result<Self> {
+        if block_bits > MAX_BLOCK_BITS {
+            bail!("block_bits must be 0..={MAX_BLOCK_BITS}, got {block_bits}");
+        }
+        if self.pieces > 0 {
+            bail!("block_bits cannot be changed after pieces have been added");
+        }
+        self.block_bits = block_bits;
+        Ok(self)
+    }
+
+    pub fn block_bits(&self) -> u8 {
+        self.block_bits
+    }
+
     pub fn add(&mut self, pieces: Vec<Piece>) -> Result<()> {
         for ((k, face, ix, iy), f) in pieces {
-            let bkey = bucket_of(k, face, ix, iy);
+            let bkey = bucket_of(self.block_bits, k, face, ix, iy);
             let buf = self.buffers.entry(bkey).or_default();
             let before = buf.len();
-            encode(buf, (k, face, ix, iy), &f);
+            encode(buf, self.block_bits, (k, face, ix, iy), &f);
             let n = buf.len() - before;
             self.buffered += n;
             self.pieces += 1;
@@ -133,10 +155,12 @@ impl Spill {
         let mut mem = std::mem::take(&mut self.buffers);
         let mut keys: std::collections::BTreeSet<(u8, u8, u32)> = self.on_disk.clone();
         keys.extend(mem.keys().copied());
+        let block_bits = self.block_bits;
         let list = keys
             .into_iter()
             .map(|key| Bucket {
                 key,
+                block_bits,
                 path: self.on_disk.contains(&key).then(|| self.path(key)),
                 mem: mem.remove(&key).unwrap_or_default(),
             })
@@ -197,9 +221,13 @@ impl Bucket {
         Ok(out)
     }
 
+    pub fn block_bits(&self) -> u8 {
+        self.block_bits
+    }
+
     fn decode_all(&self, data: &[u8]) -> Result<Vec<Piece>> {
         let (k, face, block) = self.key;
-        let shift = BLOCK_BITS.min(k);
+        let shift = self.block_bits.min(k);
         let bits = k - shift;
         let bx = (block >> bits) << shift;
         let by = (block & ((1u32 << bits) - 1)) << shift;
@@ -249,8 +277,8 @@ fn put_pts(b: &mut Vec<u8>, pts: &[[i32; 2]]) {
     }
 }
 
-fn encode(b: &mut Vec<u8>, key: (u8, u8, u32, u32), f: &TileFeature) {
-    let shift = BLOCK_BITS.min(key.0);
+fn encode(b: &mut Vec<u8>, block_bits: u8, key: (u8, u8, u32, u32), f: &TileFeature) {
+    let shift = block_bits.min(key.0);
     let mask = (1u32 << shift) - 1;
     b.push((key.2 & mask) as u8);
     b.push((key.3 & mask) as u8);

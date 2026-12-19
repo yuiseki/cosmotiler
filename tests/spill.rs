@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::spill::Spill;
+use equaltiles_builder_rs::spill::{DEFAULT_BLOCK_BITS, Spill};
 use equaltiles_builder_rs::tiler::{TileFeature, TileGeom};
 
 fn piece(k: u8, face: u8, ix: u32, iy: u32, g: TileGeom) -> ((u8, u8, u32, u32), TileFeature) {
@@ -61,18 +61,26 @@ fn scratch_files_of_dead_runs_are_swept() {
 fn multiple_add_calls_and_boundary_coords_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Spill::create(dir.path()).unwrap();
+    assert_eq!(s.block_bits(), DEFAULT_BLOCK_BITS);
+    assert_eq!(DEFAULT_BLOCK_BITS, 5);
+    let edge = (1u32 << s.block_bits()) - 1;
+    let next = 1u32 << s.block_bits();
     let batch1 = vec![
         piece(12, 1, 0, 0, TileGeom::Point([0, 4096])),
-        piece(12, 1, 63, 63, TileGeom::Lines(vec![vec![[0, 0], [4096, 4096], [2048, 0]]])),
+        piece(12, 1, edge, edge, TileGeom::Lines(vec![vec![[0, 0], [4096, 4096], [2048, 0]]])),
     ];
     let batch2 = vec![
         piece(12, 1, 0, 0, TileGeom::Polygons(vec![vec![vec![[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]]]])),
-        piece(12, 1, 64, 0, TileGeom::Point([123, 456])),
+        piece(12, 1, next, 0, TileGeom::Point([123, 456])),
     ];
     s.add(batch1.clone()).unwrap();
     s.add(batch2.clone()).unwrap();
     let buckets = s.finish().unwrap();
-    assert_eq!(buckets.len(), 2, "tiles (0,0)/(63,63) share bucket 0, (64,0) is bucket 1");
+    assert_eq!(
+        buckets.len(),
+        2,
+        "tiles (0,0)/({edge},{edge}) share bucket 0, ({next},0) is bucket 1"
+    );
 
     let mut got: Vec<_> = buckets.iter().flat_map(|b| b.read().unwrap()).collect();
     let mut exp = [batch1, batch2].concat();
@@ -84,4 +92,31 @@ fn multiple_add_calls_and_boundary_coords_roundtrip() {
     got.sort_by_key(|p| p.0);
     exp.sort_by_key(|p| p.0);
     assert_eq!(fmt(&got), fmt(&exp));
+}
+
+#[test]
+fn runtime_block_bits_controls_bucket_granularity_and_roundtrips() {
+    for bits in [0u8, 4, 5, 6, 8] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Spill::create(dir.path()).unwrap().with_block_bits(bits).unwrap();
+        assert_eq!(s.block_bits(), bits);
+        let edge = (1u32 << bits) - 1;
+        let next = 1u32 << bits;
+        let batch = vec![
+            piece(12, 2, 0, 0, TileGeom::Point([1, 2])),
+            piece(12, 2, edge, edge, TileGeom::Point([3, 4])),
+            piece(12, 2, next, 0, TileGeom::Point([5, 6])),
+        ];
+        s.add(batch.clone()).unwrap();
+        let buckets = s.finish().unwrap();
+        assert_eq!(buckets.len(), 2, "bits={bits}: (0,0) and ({edge},{edge}) in bucket 0, ({next},0) in bucket 1");
+        let mut got: Vec<_> = buckets.iter().flat_map(|b| b.read().unwrap()).collect();
+        got.sort_by_key(|p| p.0);
+        let mut exp = batch;
+        exp.sort_by_key(|p| p.0);
+        assert_eq!(format!("{got:?}"), format!("{exp:?}"), "roundtrip mismatch for bits={bits}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Spill::create(dir.path()).unwrap().with_block_bits(9).is_err());
 }
