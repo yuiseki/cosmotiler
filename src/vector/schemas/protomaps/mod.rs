@@ -1,0 +1,193 @@
+//! The Protomaps basemap schema (<https://docs.protomaps.com/basemaps/layers>, version 4.15.2 of
+//! `protomaps/basemaps`): 10 layers.
+//!
+//! Written in Rust from the Protomaps basemap's Planetiler profile (`tiles/src/main/java`,
+//! BSD-3-Clause, Copyright 2019-2023 Protomaps LLC, Kelso Cartography; its tile schema adapted
+//! from Tilezen, MIT, Copyright (c) 2015-2018 Mapzen, (c) 2019 Linux Foundation), and measured
+//! against the tiles that profile makes of the same extract (`examples/layer_stats.rs`). One
+//! module per layer.
+//!
+//! Sources besides OpenStreetMap: Natural Earth below zoom 6, Daylight land cover below zoom 8,
+//! and Wikidata's QRank to bring some POIs forward. Land and sea at zoom 6 and above are made
+//! from coastlines (the Protomaps basemap reads them from osmdata.openstreetmap.de).
+//!
+//! Not here: Overture Maps as a source, the `pgf:` encodings of Devanagari names, `ref:*`
+//! attributes of places, and the post-processing of whole tiles that merges nearby polygons and
+//! simplifies motorway links.
+
+mod boundaries;
+mod buildings;
+pub mod country;
+mod earth;
+mod landcover;
+mod landuse;
+pub mod names;
+pub mod natural_earth;
+mod places;
+mod pois;
+mod roads;
+mod scripts;
+mod water;
+
+use std::sync::OnceLock;
+
+use crate::vector::props::{Props, TileProps};
+use crate::vector::schema::{Class, Made, Member, Schema, Shape};
+use crate::vector::sources::qrank::QRank;
+use crate::vector::tiler::TileFeature;
+
+/// The Protomaps basemap's layers, in the order of its profile.
+pub const LAYERS: [&str; 10] = ["boundaries", "buildings", "landuse", "landcover", "places", "pois", "roads", "transit", "water", "earth"];
+
+/// The number of a layer in [`LAYERS`].
+pub fn layer(name: &str) -> u8 {
+    LAYERS.iter().position(|l| *l == name).unwrap_or_else(|| panic!("no Protomaps layer {name:?}")) as u8
+}
+
+/// The value of a tag, an empty one counting as none (Planetiler's `hasTag`).
+pub fn v<'a>(t: &[(&'a str, &'a str)], k: &str) -> Option<&'a str> {
+    t.iter().find(|(key, _)| *key == k).map(|(_, x)| *x).filter(|s| !s.is_empty())
+}
+
+/// Whether the tag is one of `vals`.
+pub fn is(t: &[(&str, &str)], k: &str, vals: &[&str]) -> bool {
+    v(t, k).is_some_and(|x| vals.contains(&x))
+}
+
+/// Planetiler's `Parse.parseIntOrNull`: an integer, or a number with a fraction truncated.
+pub fn parse_int(s: Option<&str>) -> Option<i64> {
+    let s = s?.trim();
+    s.parse::<i64>().ok().or_else(|| s.parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f as i64))
+}
+
+/// Planetiler's `Parse.parseDoubleOrNull`.
+pub fn parse_double(s: Option<&str>) -> Option<f64> {
+    s?.trim().parse::<f64>().ok().filter(|f| !f.is_nan())
+}
+
+/// Polygons at every size (Planetiler's `setMinPixelSize(0)`).
+pub static ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
+/// Planetiler's default: one pixel.
+pub static ONE_PX: [(u8, f64); 1] = [(u8::MAX, 1.0)];
+/// Two pixels.
+pub static TWO_PX: [(u8, f64); 1] = [(u8::MAX, 2.0)];
+
+/// A class of the layer, `max` 15 standing for the run's highest zoom (Protomaps' tiles end at 15).
+pub fn class(layer_name: &str, props: Props, min: u8, max: u8, min_px: &'static [(u8, f64)]) -> Class {
+    Class { layer: layer(layer_name), props, min, max: if max >= 15 { u8::MAX } else { max }, min_px: Some(min_px) }
+}
+
+/// What the layers read besides the object.
+pub(crate) struct Ctx<'a> {
+    pub qrank: Option<&'a QRank>,
+}
+
+/// Every layer adds what it makes of an object: once for it, with what it can be (`s.point`,
+/// `s.line`, `s.polygon`: Planetiler's `isPoint`, `canBeLine`, `canBePolygon`; a closed way may be
+/// both of the last two).
+fn each(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], cx: &Ctx<'_>, out: &mut Made) {
+    boundaries::make(t, s, rels, out);
+    buildings::make(t, s, out);
+    landuse::make(t, s, out);
+    places::make(t, s, out);
+    pois::make(t, s, cx, out);
+    roads::make(t, s, rels, out);
+    water::make(t, s, out);
+    earth::make(t, s, out);
+}
+
+/// The Protomaps basemap schema. It keeps QRank, read before the OpenStreetMap data.
+pub struct Protomaps {
+    qrank: OnceLock<QRank>,
+}
+
+impl Protomaps {
+    pub const fn new() -> Protomaps {
+        Protomaps { qrank: OnceLock::new() }
+    }
+    fn cx(&self) -> Ctx<'_> {
+        Ctx { qrank: self.qrank.get() }
+    }
+}
+
+impl Default for Protomaps {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Schema for Protomaps {
+    fn name(&self) -> &'static str {
+        "protomaps"
+    }
+    fn layers(&self) -> &'static [&'static str] {
+        &LAYERS
+    }
+    fn node(&self, t: &[(&str, &str)]) -> Made {
+        let mut out = vec![];
+        each(t, Shape::point(), &[], &self.cx(), &mut out);
+        out
+    }
+    fn node_at(&self, t: &[(&str, &str)], at: [f64; 2]) -> Made {
+        let mut out = vec![];
+        each(t, Shape { at: Some(at), ..Shape::point() }, &[], &self.cx(), &mut out);
+        out
+    }
+    fn way(&self, t: &[(&str, &str)], shape: Shape) -> Made {
+        self.way_in(t, shape, &[])
+    }
+    fn reads_members(&self, t: &[(&str, &str)]) -> bool {
+        boundaries::reads(t) || roads::reads(t)
+    }
+    fn way_in(&self, t: &[(&str, &str)], shape: Shape, rels: &[Member<'_>]) -> Made {
+        let mut out = vec![];
+        if shape.line || shape.polygon {
+            each(t, shape, rels, &self.cx(), &mut out);
+        }
+        out
+    }
+    fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
+        let mut out = vec![];
+        if v(t, "type") == Some("multipolygon") {
+            each(t, Shape { line: false, point: false, ..shape }, &[], &self.cx(), &mut out);
+        }
+        out
+    }
+    fn natural_earth_tables(&self) -> &'static [&'static str] {
+        &natural_earth::TABLES
+    }
+    fn natural_earth(&self, table: &str, t: &[(&str, &str)], geom: &[crate::vector::geom::Geom]) -> Made {
+        natural_earth::draw(table, t, geom)
+    }
+    fn reads_landcover(&self) -> bool {
+        true
+    }
+    fn landcover(&self, t: &[(&str, &str)]) -> Made {
+        landcover::daylight(t)
+    }
+    fn reads_qrank(&self) -> bool {
+        true
+    }
+    fn keep_qrank(&self, q: QRank) {
+        let _ = self.qrank.set(q);
+    }
+    fn land(&self) -> Option<Class> {
+        Some(earth::land())
+    }
+    fn ocean(&self) -> Option<Class> {
+        Some(water::ocean())
+    }
+    fn measures_area(&self) -> bool {
+        true
+    }
+    fn geojson_layer(&self) -> &'static str {
+        "landuse"
+    }
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
+        let _ = max_zoom;
+        let mut fs = buildings::tile(zoom, features, props);
+        fs = pois::tile(zoom, fs, props);
+        fs = places::tile(zoom, fs, props);
+        fs
+    }
+}

@@ -656,13 +656,25 @@ pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
     area_m2_with_radius(polys, 6_371_008.8)
 }
 
+/// Longitude/latitude to Web Mercator, the world being 1 by 1.
+fn merc(p: &[f64; 2]) -> [f64; 2] {
+    let lat = p[1].clamp(-85.051_128_78, 85.051_128_78).to_radians();
+    [p[0] / 360.0 + 0.5, 0.5 - (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln() / (2.0 * std::f64::consts::PI)]
+}
+
+/// The area of the box of polygons' outer rings in Web Mercator, the world being 1 by 1.
+pub fn bbox_area_world(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
+    let pts = polys.iter().flat_map(|(o, _)| o.iter()).map(merc);
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for [x, y] in pts {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    if x0 > x1 { 0.0 } else { (x1 - x0) * (y1 - y0) }
+}
+
 /// A polygon's area in Web Mercator with the world a 1 by 1 square (as Planetiler's
 /// `SourceFeature.area()`), from rings of longitude/latitude in degrees, holes subtracted.
 pub fn area_world(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
-    let merc = |p: &[f64; 2]| {
-        let lat = p[1].clamp(-85.051_128_78, 85.051_128_78).to_radians();
-        [p[0] / 360.0 + 0.5, 0.5 - (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln() / (2.0 * std::f64::consts::PI)]
-    };
     let ring = |r: &[[f64; 2]]| -> f64 {
         let pts: Vec<[f64; 2]> = r.iter().map(merc).collect();
         (pts.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>() / 2.0).abs()

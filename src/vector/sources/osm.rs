@@ -20,7 +20,7 @@ use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::NodeStore;
 use crate::spill::Spill;
 use crate::schema::{Draw, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
-use crate::vector::geom::{area_m2, area_world, centroid, centroid_if_convex, point_on_surface};
+use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
 use crate::tiler::{Piece, pieces_of_sized, project_one_with};
 
 #[derive(Debug, Default)]
@@ -546,8 +546,8 @@ pub fn read_schema_with(
                                 let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
                                 // Again with the area of a polygon and where the way starts.
                                 let made = if schema.measures_area() {
-                                    let (m2, world) = if polys.is_empty() { (0.0, 0.0) } else { (area_m2(&polys), area_world(&polys)) };
-                                    schema.way_in(&t, Shape { area_world: world, at: pts.first().copied(), ..shape(m2) }, &rel_members)
+                                    let (m2, world, bbox) = if polys.is_empty() { (0.0, 0.0, 0.0) } else { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) };
+                                    schema.way_in(&t, Shape { area_world: world, bbox_world: bbox, at: pts.first().copied(), ..shape(m2) }, &rel_members)
                                 } else {
                                     made
                                 };
@@ -648,8 +648,8 @@ pub fn read_schema_with(
                     return None;
                 }
                 let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
-                let (area, world) = if schema.measures_area() { (area_m2(&polys), area_world(&polys)) } else { (0.0, 0.0) };
-                let made = schema.relation(&t, Shape { area_world: world, ..Shape::polygon(area) });
+                let (area, world, bbox) = if schema.measures_area() { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) } else { (0.0, 0.0, 0.0) };
+                let made = schema.relation(&t, Shape { area_world: world, bbox_world: bbox, at: polys[0].0.first().copied(), ..Shape::polygon(area) });
                 Some(made.into_iter().map(|(class, draw)| Feature { geom: drawn(draw, &polys[0].0, &polys), class }).collect())
             })
             .collect();

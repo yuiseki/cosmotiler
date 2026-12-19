@@ -22,6 +22,7 @@
 pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, TileProps, Val};
 pub use crate::vector::schemas::equaltiles::EqualTiles;
 pub use crate::vector::schemas::openmaptiles::OpenMapTiles;
+pub use crate::vector::schemas::protomaps::Protomaps;
 pub use crate::vector::schemas::shortbread::Shortbread;
 use crate::vector::tiler::TileFeature;
 
@@ -61,6 +62,9 @@ pub struct Shape {
     pub area_m2: f64,
     /// For a polygon, its area in Web Mercator, the world being 1 by 1 (Planetiler's area).
     pub area_world: f64,
+    /// For a polygon, the area of its box in Web Mercator, the world being 1 by 1 (Protomaps
+    /// grades POIs by it).
+    pub bbox_world: f64,
     /// Where it is (longitude, latitude): a node's location, a way's first node; when known.
     pub at: Option<[f64; 2]>,
 }
@@ -83,6 +87,7 @@ impl Shape {
             polygon: closed && area_tag != Some("no") && points >= 4,
             area_m2,
             area_world: 0.0,
+            bbox_world: 0.0,
             at: None,
         }
     }
@@ -163,6 +168,25 @@ pub trait Schema: Sync {
         let _ = (table, tags, geom);
         vec![]
     }
+    /// Whether the schema draws land cover polygons (Daylight's, by their `class`): they are then
+    /// read from a GeoPackage before the OpenStreetMap data and given to [`Schema::landcover`].
+    fn reads_landcover(&self) -> bool {
+        false
+    }
+    /// What a land cover polygon gives, from its attributes.
+    fn landcover(&self, tags: &[(&str, &str)]) -> Made {
+        let _ = tags;
+        vec![]
+    }
+    /// Whether the schema ranks features by Wikidata's QRank: it is then read before the
+    /// OpenStreetMap data and given to [`Schema::keep_qrank`].
+    fn reads_qrank(&self) -> bool {
+        false
+    }
+    /// Keeps QRank for the objects read after.
+    fn keep_qrank(&self, qrank: crate::vector::sources::qrank::QRank) {
+        let _ = qrank;
+    }
     /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
     /// read as areas (which are then not assembled).
     fn relation(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
@@ -189,10 +213,11 @@ pub trait Schema: Sync {
 }
 
 /// The schemas there are, Shortbread first.
-pub fn all() -> [&'static dyn Schema; 3] {
-    // OpenMapTiles keeps what it reads from Natural Earth: one for the process.
+pub fn all() -> [&'static dyn Schema; 4] {
+    // OpenMapTiles keeps what it reads from Natural Earth, Protomaps QRank: one for the process.
     static OPENMAPTILES: OpenMapTiles = OpenMapTiles::new();
-    [&Shortbread, &OPENMAPTILES, &EqualTiles]
+    static PROTOMAPS: Protomaps = Protomaps::new();
+    [&Shortbread, &OPENMAPTILES, &PROTOMAPS, &EqualTiles]
 }
 
 /// The schema of that name.

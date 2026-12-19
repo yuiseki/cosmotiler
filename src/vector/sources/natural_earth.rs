@@ -211,41 +211,108 @@ fn bbox_of(gs: &[Geom]) -> Option<Rect> {
     (r.x0 <= r.x1).then_some(r)
 }
 
-/// Read the schema's Natural Earth tables from `dir` (`<table>.zip` each): the schema keeps
-/// what it joins with OpenStreetMap, and the features it draws are returned. With `within`
-/// (longitude/latitude: an extract's bounds), only records whose box overlaps it are read, as
-/// Planetiler does: a record whole, all parts of a line for one.
-pub fn read_for(schema: &dyn Schema, dir: &Path, within: Option<Rect>) -> Result<(Vec<Feature>, usize)> {
+/// Whether a record's box is outside `within`.
+fn outside(geom: &[Geom], within: Option<Rect>) -> bool {
+    matches!((within, bbox_of(geom)), (Some(w), Some(b)) if b.x1 < w.x0 || b.x0 > w.x1 || b.y1 < w.y0 || b.y0 > w.y1)
+}
+
+/// The features drawn from records, each with what `made` gives for its attributes; with
+/// `within`, only records whose box overlaps it.
+pub fn draw_records(records: Vec<Record>, within: Option<Rect>, made: &dyn Fn(&[(&str, &str)], &[Geom]) -> crate::vector::schema::Made) -> Vec<Feature> {
     let mut out = vec![];
-    let mut records = 0;
-    for table in schema.natural_earth_tables() {
-        let path = dir.join(format!("{table}.zip"));
-        let zip = std::fs::read(&path).with_context(|| format!("reading Natural Earth {}", path.display()))?;
-        let recs = read_zip(&zip).with_context(|| format!("in {}", path.display()))?;
-        records += recs.len();
-        for r in recs {
-            if r.geom.is_empty() {
-                continue;
-            }
-            let geom = r.geom;
-            if let (Some(w), Some(b)) = (within, bbox_of(&geom))
-                && (b.x1 < w.x0 || b.x0 > w.x1 || b.y1 < w.y0 || b.y0 > w.y1)
-            {
-                continue;
-            }
-            let tags: Vec<(&str, &str)> = r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let made = schema.natural_earth(table, &tags, &geom);
-            if made.is_empty() {
-                continue;
-            }
-            for (class, draw) in made {
-                for g in &geom {
-                    if matches!((draw, g), (Draw::Polygon, Geom::Area(_)) | (Draw::Line, Geom::Line(_)) | (Draw::Point, Geom::Point(_))) {
-                        out.push(Feature { class: class.clone(), geom: g.clone() });
-                    }
+    for r in records {
+        if r.geom.is_empty() || outside(&r.geom, within) {
+            continue;
+        }
+        let tags: Vec<(&str, &str)> = r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        for (class, draw) in made(&tags, &r.geom) {
+            for g in &r.geom {
+                if matches!((draw, g), (Draw::Polygon, Geom::Area(_)) | (Draw::Line, Geom::Line(_)) | (Draw::Point, Geom::Point(_))) {
+                    out.push(Feature { class: class.clone(), geom: g.clone() });
                 }
             }
         }
     }
+    out
+}
+
+/// Whether a path names a GeoPackage (`.gpkg`) rather than a folder of zipped shapefiles.
+pub fn is_gpkg(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gpkg"))
+}
+
+/// Read the schema's Natural Earth tables from `path`: a folder of `<table>.zip` shapefiles, or
+/// a GeoPackage of them all (`natural_earth_vector.gpkg`). The schema keeps what it joins with
+/// OpenStreetMap, and the features it draws are returned. With `within` (longitude/latitude: an
+/// extract's bounds), only records whose box overlaps it are read, as Planetiler does: a record
+/// whole, all parts of a line for one.
+pub fn read_for(schema: &dyn Schema, path: &Path, within: Option<Rect>) -> Result<(Vec<Feature>, usize)> {
+    let map;
+    let db = if is_gpkg(path) {
+        let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        // SAFETY: read only, and the file is not expected to change while it is read.
+        map = unsafe { memmap2::Mmap::map(&file)? };
+        Some(crate::vector::sources::gpkg::Db::new(&map).with_context(|| format!("in {}", path.display()))?)
+    } else {
+        None
+    };
+    let mut out = vec![];
+    let mut records = 0;
+    for table in schema.natural_earth_tables() {
+        let recs = match &db {
+            Some(db) => crate::vector::sources::gpkg::records(db, table).with_context(|| format!("reading {table} in {}", path.display()))?,
+            None => {
+                let zip_path = path.join(format!("{table}.zip"));
+                let zip = std::fs::read(&zip_path).with_context(|| format!("reading Natural Earth {}", zip_path.display()))?;
+                read_zip(&zip).with_context(|| format!("in {}", zip_path.display()))?
+            }
+        };
+        records += recs.len();
+        out.extend(draw_records(recs, within, &|tags, geom| schema.natural_earth(table, tags, geom)));
+    }
     Ok((out, records))
+}
+
+/// Read land cover polygons (every feature table of a GeoPackage, such as Daylight's) for the
+/// schema: the features it draws, and how many records were read.
+pub fn read_landcover(schema: &dyn Schema, path: &Path, within: Option<Rect>) -> Result<(Vec<Feature>, usize)> {
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    // SAFETY: read only, and the file is not expected to change while it is read.
+    let map = unsafe { memmap2::Mmap::map(&file)? };
+    let db = crate::vector::sources::gpkg::Db::new(&map).with_context(|| format!("in {}", path.display()))?;
+    let mut out = vec![];
+    let mut records = 0;
+    for (table, _) in db.feature_tables()? {
+        let recs = crate::vector::sources::gpkg::records(&db, &table).with_context(|| format!("reading {table} in {}", path.display()))?;
+        records += recs.len();
+        out.extend(draw_records(recs, within, &|tags, _| schema.landcover(tags)));
+    }
+    Ok((out, records))
+}
+
+/// A GeoPackage given zipped (`natural_earth_vector.gpkg.zip`), unzipped into `dir` once (again
+/// when the zip is newer); a `.gpkg` or a folder is returned as it is.
+pub fn unzipped_gpkg(path: &Path, dir: &Path) -> Result<std::path::PathBuf> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(stem) = name.strip_suffix(".zip").filter(|s| s.to_ascii_lowercase().ends_with(".gpkg")) else {
+        return Ok(path.to_path_buf());
+    };
+    let target = dir.join(stem);
+    let newer = |a: &Path, b: &Path| -> bool {
+        match (std::fs::metadata(a).and_then(|m| m.modified()), std::fs::metadata(b).and_then(|m| m.modified())) {
+            (Ok(x), Ok(y)) => x > y,
+            _ => true,
+        }
+    };
+    if target.exists() && !newer(path, &target) {
+        return Ok(target);
+    }
+    let zip = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let files = unzip(&zip).with_context(|| format!("in {}", path.display()))?;
+    let (_, bytes) = files.into_iter().find(|(n, _)| n.to_ascii_lowercase().ends_with(".gpkg")).with_context(|| format!("no .gpkg in {}", path.display()))?;
+    std::fs::create_dir_all(dir)?;
+    let part = dir.join(format!("{stem}.part"));
+    std::fs::write(&part, &bytes)?;
+    std::fs::rename(&part, &target)?;
+    Ok(target)
 }

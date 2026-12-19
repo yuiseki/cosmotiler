@@ -45,7 +45,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -72,6 +72,8 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut schema_opt: Option<&'static dyn Schema> = None;
     let mut spill_memory = 0usize;
     let mut natural_earth: Option<String> = None;
+    let mut landcover: Option<String> = None;
+    let mut qrank: Option<String> = None;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -83,7 +85,9 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             "--profile" => { profile = true; }
-            "--natural-earth" => { natural_earth = Some(args.get(i + 1).context("--natural-earth DIR|none")?.clone()); i += 1; }
+            "--natural-earth" => { natural_earth = Some(args.get(i + 1).context("--natural-earth DIR|FILE.gpkg|none")?.clone()); i += 1; }
+            "--landcover" => { landcover = Some(args.get(i + 1).context("--landcover FILE.gpkg|none")?.clone()); i += 1; }
+            "--qrank" => { qrank = Some(args.get(i + 1).context("--qrank qrank.csv.gz|none")?.clone()); i += 1; }
             "--schema" => {
                 let name = args.get(i + 1).context("--schema NAME")?;
                 let known = || schemas::all().iter().map(|s| s.name()).collect::<Vec<_>>().join(", ");
@@ -112,7 +116,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -167,23 +171,45 @@ fn run_vector(args: &[String]) -> Result<()> {
         props
     } else {
         let t_read = Instant::now();
+        // Within the extract's bounds, as Planetiler reads other sources.
+        let within = osm::header_bounds(&input)?;
         // Natural Earth first: the schema joins some of it with OpenStreetMap.
-        let ne = match (schema.natural_earth_tables().is_empty(), natural_earth.as_deref()) {
+        let mut ne = match (schema.natural_earth_tables().is_empty(), natural_earth.as_deref()) {
             (true, _) | (false, Some("none")) => vec![],
             (false, None) => bail!(
-                "the {} schema draws low zooms from Natural Earth and ranks places by it: give --natural-earth DIR (the folder of its ne_*.zip files: {}), or --natural-earth none to go without",
+                "the {} schema draws low zooms from Natural Earth: give --natural-earth DIR (the folder of its ne_*.zip files: {}) or --natural-earth natural_earth_vector.gpkg (or .gpkg.zip), or --natural-earth none to go without",
                 schema.name(),
                 schema.natural_earth_tables().join(", ")
             ),
-            (false, Some(dir)) => {
+            (false, Some(path)) => {
                 let t_ne = Instant::now();
-                // Within the extract's bounds, as Planetiler reads it.
-                let within = osm::header_bounds(&input)?;
-                let (fs, records) = cosmotiler::natural_earth::read_for(schema, std::path::Path::new(dir), within)?;
+                let path = cosmotiler::natural_earth::unzipped_gpkg(std::path::Path::new(path), &cache.join("natural-earth"))?;
+                let (fs, records) = cosmotiler::natural_earth::read_for(schema, &path, within)?;
                 eprintln!("natural earth: {} tables, {records} records -> {} features in {:.2?}", schema.natural_earth_tables().len(), fs.len(), t_ne.elapsed());
                 fs
             }
         };
+        match (schema.reads_landcover(), landcover.as_deref()) {
+            (false, _) | (true, Some("none")) => {}
+            (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, or --landcover none to go without", schema.name()),
+            (true, Some(path)) => {
+                let t_lc = Instant::now();
+                let (fs, records) = cosmotiler::natural_earth::read_landcover(schema, std::path::Path::new(path), within)?;
+                eprintln!("land cover: {records} records -> {} features in {:.2?}", fs.len(), t_lc.elapsed());
+                ne.extend(fs);
+            }
+        }
+        match (schema.reads_qrank(), qrank.as_deref()) {
+            (false, _) | (true, Some("none")) => {}
+            (true, None) => bail!("the {} schema ranks POIs by Wikidata's QRank: give --qrank qrank.csv.gz, or --qrank none to go without", schema.name()),
+            (true, Some(path)) => {
+                let t_q = Instant::now();
+                // The lowest rank the schemas grade by.
+                let q = cosmotiler::qrank::QRank::read(std::path::Path::new(path), 2500)?;
+                eprintln!("qrank: {} items ranked 2500 or more in {:.2?}", q.len(), t_q.elapsed());
+                schema.keep_qrank(q);
+            }
+        }
         let (props, st) = osm::read_schema_with(schema, proj, &input, &cache, min, max, ne, &mut spill)?;
         d_read = t_read.elapsed();
         eprintln!(

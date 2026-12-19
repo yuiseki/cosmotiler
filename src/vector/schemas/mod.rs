@@ -2,4 +2,5 @@
 
 pub mod equaltiles;
 pub mod openmaptiles;
+pub mod protomaps;
 pub mod shortbread;
