@@ -325,6 +325,20 @@ fn a_line_shorter_than_its_classes_min_size_is_dropped_below_max_order() {
 }
 
 #[test]
+fn a_tiny_line_of_a_class_with_no_minimum_is_kept_where_it_rounds_to_two_points() {
+    // Under a sixteenth of a pixel, across a rounding boundary of the 4096 grid: kept with an
+    // explicit minimum of 0 (Planetiler keeps it, and merging then joins the lines it links),
+    // dropped with none given, as before.
+    let unit = 1.0 / ((1u64 << 10) as f64 * EXTENT);
+    let line = vec![[0.5 + 0.3 * unit, 0.5], [0.5 + 0.9 * unit, 0.5]];
+    let ff = FaceFeature { face: 0, layer: ROADS, props: 0, min: 10, max: 14, geom: FaceGeom::Lines(vec![line]) };
+    static ZERO: [(u8, f64); 1] = [(u8::MAX, 0.0)];
+    let at10 = |min_px: Option<&'static [(u8, f64)]>| tiler::pieces_of_sized(&ff, 10, 14, min_px).filter(|(k, _)| k.0 == 10).count();
+    assert_eq!(at10(Some(&ZERO)), 1);
+    assert_eq!(at10(None), 0);
+}
+
+#[test]
 fn thin_point_labels_keeps_highest_population_per_grid_cell() {
     use cosmotiler::props::Props;
 

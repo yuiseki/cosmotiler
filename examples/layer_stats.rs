@@ -236,15 +236,52 @@ fn zoom_of(id: u64) -> u8 {
     z
 }
 
+/// A PMTiles tile id's (z, x, y): Hilbert order within each zoom.
+fn zxy(id: u64) -> (u8, u64, u64) {
+    let z = zoom_of(id);
+    let base: u64 = (0..z).map(|k| 1u64 << (2 * k)).sum();
+    let (n, mut t) = (1u64 << z, id - base);
+    let (mut x, mut y) = (0u64, 0u64);
+    let mut s = 1u64;
+    while s < n {
+        let rx = 1 & (t / 2);
+        let ry = 1 & (t ^ rx);
+        if ry == 0 {
+            if rx == 1 {
+                x = s - 1 - x;
+                y = s - 1 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        x += s * rx;
+        y += s * ry;
+        t /= 4;
+        s *= 2;
+    }
+    (z, x, y)
+}
+
+/// Every tile of the archive: (tile id, offset, length).
+fn tile_ids(b: &[u8]) -> Result<Vec<(u64, u64, u64)>> {
+    let mut out = vec![];
+    walk(b, &mut |id, off, len| out.push((id, off, len)))?;
+    Ok(out)
+}
+
 /// Every tile of the archive: (zoom, offset, length), one per tile id.
 fn tiles(b: &[u8]) -> Result<(Vec<(u8, u64, u64)>, u8, u64, bool)> {
+    let mut out = vec![];
+    walk(b, &mut |id, off, len| out.push((zoom_of(id), off, len)))?;
+    Ok((out, b[98], u64::from_le_bytes(b[56..64].try_into().unwrap()), b[99] == 1))
+}
+
+fn walk(b: &[u8], each: &mut dyn FnMut(u64, u64, u64)) -> Result<()> {
     if &b[..7] != b"PMTiles" || b[7] != 3 {
         bail!("not a PMTiles v3 archive");
     }
     let u = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
-    let (root, root_len, leaf, data) = (u(8), u(16), u(40), u(56));
-    let (internal, tile_c, mvt) = (b[97], b[98], b[99] == 1);
-    let mut out = vec![];
+    let (root, root_len, leaf) = (u(8), u(16), u(40));
+    let internal = b[97];
     let mut stack = vec![(root, root_len)];
     let mut first = true;
     while let Some((off, len)) = stack.pop() {
@@ -271,12 +308,12 @@ fn tiles(b: &[u8]) -> Result<(Vec<(u8, u64, u64)>, u8, u64, bool)> {
                 stack.push((offs[k], lens[k]));
             } else {
                 for r in 0..runs[k] {
-                    out.push((zoom_of(ids[k] + r), offs[k], lens[k]));
+                    each(ids[k] + r, offs[k], lens[k]);
                 }
             }
         }
     }
-    Ok((out, tile_c, data, mvt))
+    Ok(())
 }
 
 #[derive(Default)]
@@ -366,6 +403,40 @@ fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8
     Ok(s)
 }
 
+/// Print a tile's features of a layer: the attributes asked for, and each part's points, ends
+/// and length in pixels.
+fn dump(path: &str, z: u8, x: u64, y: u64, layer: &str, keys: &[String]) -> Result<()> {
+    let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
+    let data = u64::from_le_bytes(b[56..64].try_into().unwrap());
+    let (comp, mvt) = (b[98], b[99] == 1);
+    let Some((_, off, len)) = tile_ids(&b)?.into_iter().find(|t| zxy(t.0) == (z, x, y)) else {
+        println!("{path}: no tile {z}/{x}/{y}");
+        return Ok(());
+    };
+    let raw = inflate(&b[(data + off) as usize..(data + off + len) as usize], comp)?;
+    let fs = if mvt { read_mvt(&raw)? } else { read_mlt(&raw)? };
+    println!("== {path} {z}/{x}/{y}");
+    for f in fs.iter().filter(|f| f.properties.get("_layer").and_then(|v| v.as_str()) == Some(layer)) {
+        let attrs: Vec<String> = keys.iter().filter_map(|k| f.properties.get(k.as_str()).map(|v| format!("{k}={v}"))).collect();
+        let extent = f.properties.get("_extent").and_then(|v| v.as_f64()).unwrap_or(4096.0);
+        let parts: Vec<Vec<geo_types::Coord<i32>>> = match &f.geometry {
+            geo_types::Geometry::LineString(l) => vec![l.0.clone()],
+            geo_types::Geometry::MultiLineString(m) => m.0.iter().map(|l| l.0.clone()).collect(),
+            geo_types::Geometry::Polygon(p) => vec![p.exterior().0.clone()],
+            geo_types::Geometry::MultiPolygon(m) => m.0.iter().map(|p| p.exterior().0.clone()).collect(),
+            _ => vec![],
+        };
+        println!("{} ({} parts)", attrs.join(" "), parts.len());
+        for p in parts {
+            let s = 4096.0 / extent;
+            let px: f64 = p.windows(2).map(|w| (((w[1].x - w[0].x) as f64).powi(2) + ((w[1].y - w[0].y) as f64).powi(2)).sqrt()).sum::<f64>() * 256.0 / extent;
+            let (a, e) = (p[0], p[p.len() - 1]);
+            println!("   {} pts, {:.1} px, ({:.0},{:.0}) .. ({:.0},{:.0})", p.len(), px, a.x as f64 * s, a.y as f64 * s, e.x as f64 * s, e.y as f64 * s);
+        }
+    }
+    Ok(())
+}
+
 fn ratio(a: u64, b: u64) -> String {
     if b == 0 { if a == 0 { "".into() } else { "new".into() } } else { format!("{:.2}", a as f64 / b as f64) }
 }
@@ -378,6 +449,7 @@ fn main() -> Result<()> {
     let mut buffer = false;
     let mut zoom: Option<u8> = None;
     let mut length = false;
+    let mut dump_at: Option<(u8, u64, u64, String)> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--parts" {
@@ -389,6 +461,12 @@ fn main() -> Result<()> {
         } else if args[i] == "--zoom" {
             zoom = Some(args.get(i + 1).context("--zoom z")?.parse()?);
             i += 1;
+        } else if args[i] == "--dump" {
+            // --dump z/x/y/layer: print that tile's features of the layer.
+            let v: Vec<String> = args.get(i + 1).context("--dump z/x/y/layer")?.split('/').map(str::to_string).collect();
+            let [z, x, y, l] = v.as_slice() else { bail!("--dump z/x/y/layer") };
+            dump_at = Some((z.parse()?, x.parse()?, y.parse()?, l.clone()));
+            i += 1;
         } else if args[i] == "--keys" {
             keys = args.get(i + 1).context("--keys a,b")?.split(',').map(str::to_string).collect();
             i += 1;
@@ -396,6 +474,12 @@ fn main() -> Result<()> {
             files.push(args[i].clone());
         }
         i += 1;
+    }
+    if let Some((z, x, y, l)) = dump_at {
+        for f in &files {
+            dump(f, z, x, y, &l, &keys)?;
+        }
+        return Ok(());
     }
     let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer] [--zoom z] [--length]")?, &keys, parts, buffer, zoom, length)?;
     let b = match files.get(1) {
