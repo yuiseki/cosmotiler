@@ -120,7 +120,9 @@ fn run_vector(args: &[String]) -> Result<()> {
     let t_total = Instant::now();
     let t = Instant::now();
     let mut spill = Spill::create(&cache)?;
+    let d_spill_create = t.elapsed();
     let mut osm_timings: Option<osm::Timings> = None;
+    let d_read: Duration;
     let props = if is_geojson {
         let layer = match layer_opt.as_deref() {
             Some(name) => geojson::layer_id(name).with_context(|| {
@@ -129,14 +131,18 @@ fn run_vector(args: &[String]) -> Result<()> {
             None => equaltiles_builder_rs::vector::schema::LANDUSE,
         };
         let opts = geojson::Options { layer, kind: kind_opt };
+        let t_read = Instant::now();
         let (props, st) = geojson::read_with(proj, &input, min, max, &opts, &mut spill)?;
+        d_read = t_read.elapsed();
         eprintln!(
             "read and cut (geojson): {} features ({} skipped) -> {} pieces ({} MB spilled), {} property sets ({} polygons cut at face edges) in {:.2?}",
             st.features_in, st.skipped, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed()
         );
         props
     } else {
+        let t_read = Instant::now();
         let (props, st) = osm::read_with(proj, &input, &cache, min, max, &mut spill)?;
+        d_read = t_read.elapsed();
         eprintln!(
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",
             st.nodes, st.ways, st.relations, spill.pieces, spill.bytes >> 20, st.features, st.broken_relations, st.missing_nodes, st.coastlines, st.across_faces, t.elapsed()
@@ -160,6 +166,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let t = Instant::now();
     let spec = bundle::BundleSpec::vector_mlt(min, max, attribution.clone());
     let mut writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
+    let d_writers_create = t.elapsed();
     let (mut tiles, mut features) = (0usize, 0usize);
     let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let mut d_par_stage = Duration::ZERO;
@@ -212,8 +219,10 @@ fn run_vector(args: &[String]) -> Result<()> {
     let summary = writers.finish()?;
     let d_writers_finish = t_wf.elapsed();
     let n_buckets = list.len();
+    let t_bf = Instant::now();
     drop(list);
     drop(buckets);
+    let d_buckets_free = t_bf.elapsed();
     eprintln!(
         "group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}",
         n_buckets,
@@ -223,14 +232,16 @@ fn run_vector(args: &[String]) -> Result<()> {
         t.elapsed()
     );
     let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    let t_wi = Instant::now();
     if !mercator {
         bundle::write_index(&out, &summary, min, max, &source, &attribution)?;
     }
+    let d_write_index = t_wi.elapsed();
     let d_total = t_total.elapsed();
     if profile {
         let pct = |d: Duration| 100.0 * d.as_secs_f64() / d_total.as_secs_f64().max(1e-9);
         eprintln!("=== PROFILE (wall total: {:.3}s) ===", d_total.as_secs_f64());
-        if let Some(ot) = osm_timings {
+        if let Some(ot) = &osm_timings {
             for (name, d) in [
                 ("osm.pass1_relations", ot.pass1_relations),
                 ("osm.pass2_read_decode", ot.pass2_read_decode),
@@ -241,17 +252,42 @@ fn run_vector(args: &[String]) -> Result<()> {
                 ("osm.late_assemble", ot.late_assemble),
                 ("osm.late_cut", ot.late_cut),
                 ("osm.late_spill", ot.late_spill),
+                ("osm.pass2_setup", ot.pass2_setup),
+                ("osm.pass2_free", ot.pass2_free),
+                ("osm.pass2_finish", ot.pass2_finish),
+                ("osm.late_free", ot.late_free),
+                ("osm.props_table", ot.props_table),
             ] {
                 eprintln!("  {name:<26} {:7.3}s ({:5.1}%)", d.as_secs_f64(), pct(d));
             }
         }
+        let osm_sum = osm_timings.as_ref().map_or(Duration::ZERO, |ot| {
+            ot.pass1_relations + ot.pass2_read_decode + ot.pass2_nodes_extract + ot.pass2_nodes_write + ot.pass2_ways_cut
+                + ot.pass2_ways_spill + ot.late_assemble + ot.late_cut + ot.late_spill + ot.pass2_setup + ot.pass2_free
+                + ot.pass2_finish + ot.late_free + ot.props_table
+        });
+        if osm_timings.is_some() {
+            let d = d_read.saturating_sub(osm_sum);
+            eprintln!("  {:<26} {:7.3}s ({:5.1}%)", "osm.(unaccounted)", d.as_secs_f64(), pct(d));
+        }
+        let named = d_spill_create + d_read + d_spill_finish + d_writers_create
+            + d_par_stage + d_writers_add + d_writers_finish + d_buckets_free + d_write_index;
         for (name, d) in [
+            ("read (whole)", d_read),
+            ("spill.create", d_spill_create),
             ("spill.finish", d_spill_finish),
+            ("writers.create", d_writers_create),
             ("buckets.par_stage (wall)", d_par_stage),
             ("writers.add", d_writers_add),
             ("writers.finish", d_writers_finish),
+            ("buckets.free", d_buckets_free),
+            ("write_index", d_write_index),
         ] {
             eprintln!("  {name:<26} {:7.3}s ({:5.1}%)", d.as_secs_f64(), pct(d));
+        }
+        {
+            let d = d_total.saturating_sub(named);
+            eprintln!("  {:<26} {:7.3}s ({:5.1}%)", "(unaccounted)", d.as_secs_f64(), pct(d));
         }
         let cpu_sum = |ns: &AtomicU64| Duration::from_nanos(ns.load(Ordering::Relaxed));
         let (cb, cg, ce, cz) = (cpu_sum(&ns_bread), cpu_sum(&ns_group), cpu_sum(&ns_encode), cpu_sum(&ns_gzip));

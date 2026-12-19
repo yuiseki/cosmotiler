@@ -32,6 +32,16 @@ pub struct Timings {
     pub late_assemble: Duration,
     pub late_cut: Duration,
     pub late_spill: Duration,
+    /// Opening the node, coastline and member stores before pass 2.
+    pub pass2_setup: Duration,
+    /// Freeing each batch's decoded blocks and node lists at the end of a pass-2 step.
+    pub pass2_free: Duration,
+    /// After pass 2: closing the node store and writing the member ways' index.
+    pub pass2_finish: Duration,
+    /// Freeing the relations and member ways after they are cut.
+    pub late_free: Duration,
+    /// Turning the interned properties into the table the tiles refer to.
+    pub props_table: Duration,
 }
 
 #[derive(Debug, Default)]
@@ -231,6 +241,7 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
     );
 
     // Pass 2: nodes to the store, then ways straight to pieces.
+    let t_setup = Instant::now();
     let mut writer = Some(NodeStore::create(cache)?);
     let mut store: Option<NodeStore> = None;
     let mut interner = PropsInterner::default();
@@ -238,6 +249,7 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
     let mut member_writer = MemberStore::create(cache)?;
     let mut b = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
     let mut reader = BlobReader::from_path(path)?;
+    stats.timings.pass2_setup = t_setup.elapsed();
     let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
     let mut last_log = Instant::now();
     const LOG_EVERY: Duration = Duration::from_secs(30);
@@ -310,6 +322,9 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
         stats.timings.pass2_nodes_write += t_nw.elapsed();
         let has_ways = decoded.iter().any(|blk| blk.groups().any(|g| g.ways().next().is_some()));
         if !has_ways {
+            let t_free = Instant::now();
+            drop(decoded);
+            stats.timings.pass2_free += t_free.elapsed();
             continue;
         }
         if let Some(w) = writer.take() {
@@ -395,6 +410,9 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
             intern_and_spill(&mut interner, o.pieces, o.props, out)?;
         }
         stats.timings.pass2_ways_spill += t_ws.elapsed();
+        let t_free = Instant::now();
+        drop(decoded);
+        stats.timings.pass2_free += t_free.elapsed();
         if last_log.elapsed() >= LOG_EVERY {
             eprintln!(
                 "pass 2 progress: {} ways, {} pieces ({} MB spilled), {} member ways ({} pts), {} coastlines ({} pts), {} props {}",
@@ -414,11 +432,13 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
             break;
         }
     }
+    let t_pf = Instant::now();
     if let Some(w) = writer.take() {
         store = Some(w.finish()?);
     }
     drop(store);
     let members = member_writer.finish()?;
+    stats.timings.pass2_finish = t_pf.elapsed();
     eprintln!(
         "pass 2 done: kept {} relation member ways ({} points), {} coastline ways ({} points) {}",
         members.len(),
@@ -487,8 +507,10 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
         }
         stats.timings.late_spill += t_ls.elapsed();
     }
+    let t_lf = Instant::now();
     drop(rels);
     drop(members);
+    stats.timings.late_free = t_lf.elapsed();
 
     // Land is made in the extract's bounds when the header has them: coastlines beyond are cut
     // away. Else in the box of the data.
@@ -516,7 +538,9 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
         intern_and_spill(&mut interner, o.pieces, o.props, out)?;
         stats.timings.late_spill += t_ls.elapsed();
     }
+    let t_pt = Instant::now();
     let table = interner.into_table();
+    stats.timings.props_table = t_pt.elapsed();
     stats.features = table.len() as u64;
     Ok((table, stats))
 }
