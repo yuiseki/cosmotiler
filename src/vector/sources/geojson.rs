@@ -255,22 +255,23 @@ pub fn classify(props: Option<&serde_json::Map<String, Value>>, min: u8, max: u8
     let feat_min = get_u8("min_order").map(|v| v.clamp(min, max)).unwrap_or(min);
     let feat_max = get_u8("max_order").map(|v| v.clamp(feat_min, max)).unwrap_or(max);
 
-    let name = get_str("name").or_else(|| get_str("NAME")).map(str::to_string);
-    let r#ref = get_str("ref").map(str::to_string);
-    let z_layer = props.and_then(|m| m.get("layer")).and_then(Value::as_i64).map(|v| v as i32);
+    let mut p = Props::new().with("kind", kind);
+    if let Some(d) = kind_detail {
+        p.set("kind_detail", d, 0);
+    }
+    if let Some(n) = get_str("name").or_else(|| get_str("NAME")) {
+        p.set("name", n, feat_min);
+    }
+    if let Some(r) = get_str("ref") {
+        p.set("ref", r, feat_min);
+    }
+    if let Some(l) = props.and_then(|m| m.get("layer")).and_then(Value::as_i64) {
+        p.set("layer", l, 0);
+    }
 
     Class {
         layer,
-        props: Props {
-            kind,
-            kind_detail,
-            name,
-            name_min: feat_min,
-            r#ref,
-            layer: z_layer,
-            is_bridge: false,
-            is_tunnel: false,
-        },
+        props: p,
         min: feat_min,
         max: feat_max,
     }

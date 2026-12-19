@@ -15,16 +15,29 @@ fn decode(bytes: &[u8]) -> FeatureCollection {
 }
 
 fn props(i: usize) -> Props {
-    Props {
-        kind: ["primary", "residential", "water", "forest"][i % 4].into(),
-        kind_detail: (i % 3 == 0).then(|| format!("detail{}", i % 5)),
-        name: (i % 2 == 0).then(|| format!("通り {i}")),
-        name_min: 0,
-        r#ref: (i % 7 == 0).then(|| format!("R{i}")),
-        layer: (i % 5 == 0).then_some(i as i32 % 3 - 1),
-        is_bridge: i % 11 == 0,
-        is_tunnel: i % 13 == 0,
+    let mut p = Props::new().with("kind", ["primary", "residential", "water", "forest"][i % 4]);
+    if i % 3 == 0 {
+        p.set("kind_detail", format!("detail{}", i % 5), 0);
     }
+    if i % 2 == 0 {
+        p.set("name", format!("通り {i}"), 0);
+    }
+    if i % 7 == 0 {
+        p.set("ref", format!("R{i}"), 0);
+    }
+    if i % 5 == 0 {
+        p.set("layer", i as i64 % 3 - 1, 0);
+    }
+    if i % 11 == 0 {
+        p.set("is_bridge", true, 0);
+    }
+    if i % 13 == 0 {
+        p.set("is_tunnel", true, 0);
+    }
+    if i % 17 == 0 {
+        p.set("way_area", i as f64 * 1.5, 0);
+    }
+    p
 }
 
 fn features(n: usize) -> (Vec<TileFeature>, Vec<Props>) {
