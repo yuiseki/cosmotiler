@@ -1,5 +1,5 @@
-use equaltiles_builder_rs::spill::{DEFAULT_BLOCK_BITS, Spill};
-use equaltiles_builder_rs::tiler::{TileFeature, TileGeom};
+use cosmotiler::spill::{DEFAULT_BLOCK_BITS, Spill};
+use cosmotiler::tiler::{TileFeature, TileGeom};
 
 fn piece(k: u8, face: u8, ix: u32, iy: u32, g: TileGeom) -> ((u8, u8, u32, u32), TileFeature) {
     ((k, face, ix, iy), TileFeature { layer: 3, props: 42, geom: g })
@@ -51,7 +51,7 @@ fn scratch_files_of_dead_runs_are_swept() {
     std::fs::write(dir.path().join("face3-999999999.tiles"), b"x").unwrap();
     std::fs::write(dir.path().join(format!("nodes-{}-0.bin", std::process::id())), b"x").unwrap();
     std::fs::write(dir.path().join("unrelated.txt"), b"x").unwrap();
-    assert_eq!(equaltiles_builder_rs::spill::sweep(dir.path()).unwrap(), 5);
+    assert_eq!(cosmotiler::spill::sweep(dir.path()).unwrap(), 5);
     let mut left: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
     left.sort();
     assert_eq!(left, vec![format!("nodes-{}-0.bin", std::process::id()), "unrelated.txt".to_string()]);

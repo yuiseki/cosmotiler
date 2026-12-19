@@ -6,7 +6,7 @@
 // (seen across the Keweenaw peninsula, Lake Superior, in the official bundle). Here the pieces
 // inside the tile are closed along the tile's edge instead.
 
-use equaltiles_builder_rs::geom::{Rect, clip_polygon, signed_area};
+use cosmotiler::geom::{Rect, clip_polygon, signed_area};
 
 const R: Rect = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
 

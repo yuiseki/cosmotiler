@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::project::*;
+use cosmotiler::project::*;
 
 #[test]
 fn short_segment_stays_two_points() {
@@ -42,8 +42,8 @@ fn ring_in_one_face() {
 
 // Polygons across face edges: cut per face, each piece closed along the face's edge.
 
-use equaltiles_builder_rs::hpx::to_face;
-use equaltiles_builder_rs::osm::contains;
+use cosmotiler::hpx::to_face;
+use cosmotiler::osm::contains;
 
 /// A lon/lat rectangle as a counter-clockwise ring, with points every `step` degrees (edges are
 /// straight in lon/lat; short steps keep it a plain rectangle).

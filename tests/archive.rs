@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use equaltiles_builder_rs::archive::{self, FaceWriters};
+use cosmotiler::archive::{self, FaceWriters};
 use flate2::read::GzDecoder;
 
 #[test]

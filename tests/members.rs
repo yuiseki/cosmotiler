@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::members::{CoastStore, MemberStore};
+use cosmotiler::members::{CoastStore, MemberStore};
 
 #[test]
 fn member_store_roundtrips_out_of_order_ids_and_cleans_up() {

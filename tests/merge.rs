@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::tiler::join_lines;
+use cosmotiler::tiler::join_lines;
 
 #[test]
 fn lines_that_meet_end_to_start_are_joined() {

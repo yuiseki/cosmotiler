@@ -1,8 +1,8 @@
 // Pieces kept in memory up to a budget: nothing on disk when they fit, the rest on disk when not,
 // every piece back once either way.
 
-use equaltiles_builder_rs::spill::{Spill, parse_size};
-use equaltiles_builder_rs::tiler::{Piece, TileFeature, TileGeom};
+use cosmotiler::spill::{Spill, parse_size};
+use cosmotiler::tiler::{Piece, TileFeature, TileGeom};
 
 fn pieces(n: u32) -> Vec<Piece> {
     let mut all = vec![];

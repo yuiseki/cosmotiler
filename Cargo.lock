@@ -224,6 +224,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "cosmotiler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cdshealpix",
+ "flate2",
+ "image",
+ "libdeflater",
+ "memmap2 0.9.12",
+ "mimalloc",
+ "mlt-core",
+ "osmpbf",
+ "pmtiles",
+ "rayon",
+ "serde_json",
+ "tempfile",
+ "tiff",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -293,26 +313,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "equaltiles-builder-rs"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cdshealpix",
- "flate2",
- "image",
- "libdeflater",
- "memmap2 0.9.12",
- "mimalloc",
- "mlt-core",
- "osmpbf",
- "pmtiles",
- "rayon",
- "serde_json",
- "tempfile",
- "tiff",
 ]
 
 [[package]]

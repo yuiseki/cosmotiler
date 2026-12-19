@@ -1,8 +1,8 @@
 // The fast MLT encoding writes the same features as the default (web) one: only how the streams
 // are coded differs.
 
-use equaltiles_builder_rs::schema::Props;
-use equaltiles_builder_rs::tiler::{self, MltProfile, TileFeature, TileGeom};
+use cosmotiler::schema::Props;
+use cosmotiler::tiler::{self, MltProfile, TileFeature, TileGeom};
 use mlt_core::geojson::FeatureCollection;
 use mlt_core::{Decoder, Parser};
 

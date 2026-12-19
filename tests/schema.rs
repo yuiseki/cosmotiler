@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::schema::{self, EARTH, LANDUSE, PLACES, ROADS, WATER};
+use cosmotiler::schema::{self, EARTH, LANDUSE, PLACES, ROADS, WATER};
 
 #[test]
 fn line_classifies_roads_rail_and_waterways() {
@@ -105,7 +105,7 @@ fn props_at_strips_name_and_ref_below_name_min() {
 
 #[test]
 fn props_interner_deduplicates_roundtrips_and_grows() {
-    use equaltiles_builder_rs::schema::{Props, PropsInterner};
+    use cosmotiler::schema::{Props, PropsInterner};
 
     let mut interner = PropsInterner::default();
     let p1 = Props {

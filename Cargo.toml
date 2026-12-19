@@ -1,10 +1,10 @@
 [package]
-name = "equaltiles-builder-rs"
+name = "cosmotiler"
 version = "0.1.0"
 edition = "2024"
-description = "Bake EqualTiles (equal-area HEALPix map tiles) from OpenStreetMap, GeoJSON and GeoTIFF"
+description = "Planet-scale vector (MLT) and raster map tile builder in Rust — projection-agnostic (HEALPix / Web Mercator) and performance-first"
 license = "Apache-2.0"
-repository = "https://github.com/yuiseki/equaltiles-builder-rs"
+repository = "https://github.com/yuiseki/cosmotiler"
 
 [dependencies]
 anyhow = "1.0.105"

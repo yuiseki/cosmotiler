@@ -19,7 +19,7 @@ fn geojson(path: &Path) {
 }
 
 fn run(input: &Path, out: &Path, cache: &Path, threads: usize, extra: &[&str]) {
-    let st = Command::new(env!("CARGO_BIN_EXE_equaltiles-builder-rs"))
+    let st = Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
         .arg("vector")
         .arg(input)
         .arg(out)

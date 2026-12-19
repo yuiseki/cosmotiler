@@ -1,5 +1,5 @@
 // Face coordinates must agree with the EqualTiles reference implementation (lib/healpix.ts).
-use equaltiles_builder_rs::hpx::{to_face, to_lon_lat};
+use cosmotiler::hpx::{to_face, to_lon_lat};
 
 #[test]
 fn face_coordinates_match_the_reference() {

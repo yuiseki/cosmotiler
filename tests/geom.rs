@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::geom::*;
+use cosmotiler::geom::*;
 
 const R: Rect = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
 
