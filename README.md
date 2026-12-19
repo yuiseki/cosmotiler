@@ -32,15 +32,19 @@ shows it (`?bundle=<URL of the directory>` in its example).
 ## Architecture
 
 - `src/core/`: shared EqualTiles primitives — HEALPix projection ([`hpx.rs`](src/core/hpx.rs)) and generic PMTiles bundle / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
-- `src/vector/`: vector tiling pipeline — geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema ([`schema.rs`](src/vector/schema.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, node store, coastline builder, GeoJSON).
+- `src/vector/`: vector tiling pipeline — geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema & compact property table ([`schema.rs`](src/vector/schema.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, compressed node store, disk-backed member/coastline stores, coastline builder, GeoJSON).
 - `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency) — georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), WGS84 GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Terrarium/Mapbox DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
 
 ## What it does
 
 ### Vector pipeline
-1. Read the PBF twice, decoding blocks in parallel: multipolygon relations first, then nodes and ways.
-   Node locations go to a file on disk (16 bytes each, in ID order, read through a memory map
-   with every 256th ID indexed in memory); ways are cut into tile pieces as soon as they are read.
+1. Read the PBF twice, decoding blocks in parallel: Pass 1 seeks directly to the relation blocks
+   via blob-header binary search to collect multipolygon relations; Pass 2 writes node locations to
+   a compact disk store (64-ID bitmap pages of `[i32; 2]` coordinates, ~8.2 bytes/node on dense data,
+   read through a memory map with a small page index in RAM) and cuts ways into tile pieces as they
+   are read. Relation member ways and coastlines are spilled as `[i32; 2]` to scratch files,
+   deduplicated properties are stored in a compact contiguous `PropsTable`, and multipolygons are
+   assembled and cut in bounded chunks.
 2. Classify (`src/vector/schema.rs`): `earth` (land from `natural=coastline`, Norder 4-9), `landuse`,
    `water`, `roads`, `places`, with `kind`, `kind_detail`, `name`, `ref`, `layer`, `is_bridge`, `is_tunnel`.
 3. Project to face coordinates with [cdshealpix](https://github.com/cds-astro/cds-healpix-rust)
@@ -79,7 +83,7 @@ On 8 threads, `--min-order 4 --max-order 12`:
 | Kentucky (extract) | 9.3 million / 0.74 million | 34,813 | 51 MB | 2.35 s | 1.4 GB |
 | Superior (extract, large lakes) | 24.6 million / 1.1 million | 222,896 | 168 MB | 7.64 s | 2.1 GB |
 | Kanto (Geofabrik, 2026-09-06) | 63 million / 10 million | 20,488 | 133 MB | 19 s | 3.2 GB |
-| Japan (Geofabrik, 2026-04-23) | 305 million / 44 million | 219,201 | 890 MB | 2 min 5 s | runs in 6 GB |
+| Japan (Geofabrik, 2026-04-23) | 305 million / 44 million | 219,199 | 890 MB | 1 min 21 s | 4.3 GB peak RSS (~1.0 GB anon) |
 
 ## Not yet
 
