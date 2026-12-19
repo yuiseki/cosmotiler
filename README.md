@@ -199,6 +199,9 @@ On 8 threads, `--min-order 4 --max-order 12`:
 | Japan (Geofabrik, 2026-04-23, Web Mercator, Shortbread z0-14) | 305 million / 44 million | 2,752,731 | 1.2 GB | 1 min 38 s | 5.7 GB peak RSS (~1.6 GB anon) |
 | US (2026-12-18, Web Mercator, EqualTiles z4-12, 16 threads) | 1.62 billion / 164 million | 281,475 | 2.8 GB | 5 min 34 s | 13.4 GB peak RSS (~2.6 GB anon, runs in 16 GB) |
 | Planet (2026-08-31, HEALPix, EqualTiles z4-12, 16 threads) | 10.8 billion / 1.21 billion | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (~7.5 GB anon, runs in 40 GB) |
+| Planet (2026-08-31, Web Mercator, Shortbread z0-14, 16 threads) | 10.8 billion / 1.21 billion | 138,207,407 (40.2M unique) | 60 GiB | 1 h 59 min 18 s | 45.7 GB peak RSS (runs in 48 GB) |
+
+On the same `planet-260831.osm.pbf` (89 GB, Shortbread, zoom 0-14, MLT, 16 threads, 48 GB memory limit): Cosmotiler finished in **1 h 59 min 18 s** (**10 h 31 min CPU**, 60 GiB, 40.2M unique tiles; tile encoding + archive writing took **17 min 27 s**) vs Planetiler 0.12.0 (`--tile-format=mlt --storage=mmap --nodemap-type=array -Xmx28g`) in **1 h 59 min 27 s** (**30 h 08 min CPU**, 58 GiB, 41.5M unique tiles; archive stage took **48 min 24 s**): matching wall time with **2.87x less CPU time** and **2.77x faster tile encoding/archiving**.
 
 On the same `japan-260423.osm.pbf` input with 8 threads and an 8 GB memory limit (Shortbread, zoom 0-14, MLT): Cosmotiler finished in **1 min 38 s** (8 min 32 s CPU, 1.2 GB, 5.7 GB peak RSS) vs Planetiler 0.12.0 (`--tile-format=mlt`) in **3 min 32 s** (26 min 14 s CPU, 1.2 GB): 2.17x faster wall time and 3.08x less CPU time. On Tokyo 23 wards (89 MB PBF, Shortbread z0-14, MLT): Cosmotiler finished in **2.89 s** (29 MB, 448 tiles) vs Planetiler MLT in **16 s** (30 MB, 449 tiles).
 
