@@ -13,6 +13,9 @@ cargo build --release
 ./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
 ./target/release/equaltiles-builder-rs vector landcover.geojsonl out/landcover --min-order 0 --max-order 5 --layer landuse [--kind forest] [--attribution "..."]
 
+# Vector as standard XYZ tiles in Web Mercator: one PMTiles archive (MLT, gzip)
+./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco.pmtiles --projection mercator [--min-order 4] [--max-order 12]
+
 # Imagery (GeoTIFF -> PNG / WebP / JPEG)
 ./target/release/equaltiles-builder-rs imagery earth.tif out/imagery [--min-order 0] [--max-order 4] [--format webp] [--tile-size 256] [--resampling bilinear]
 
@@ -29,6 +32,20 @@ The output follows `SPEC.md` of the EqualTiles repository: `face{f}.pmtiles` (z 
 y = iy) and `index.json`. [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles)
 shows it (`?bundle=<URL of the directory>` in its example).
 
+With `--projection mercator` (vector only) the same pipeline cuts Web Mercator tiles instead: one
+archive at the path given, z/x/y as web maps have them (the row from the top), y down in a tile
+and exterior rings clockwise on screen, as in MVT; no `index.json`. Latitude is clamped to
+±85.0511°, and edges are straight in the projection (no points added); lines and areas are cut
+where they cross the antimeridian. The levels are used as zooms as they are, so the layers keep
+their Norder ranges (see Not yet).
+
+## Projections
+
+`src/core/projection.rs` has the trait `TileProjection`: longitude/latitude to faces, unit squares
+cut into 2^k × 2^k tiles at level k, with y towards the north. `Healpix` (EqualTiles, 12 faces,
+level = Norder) and `WebMercator` (one face, level = zoom) implement it; cutting at tile edges,
+closing areas along face edges, simplifying, spilling and encoding are shared.
+
 ## Architecture
 
 - `src/core/`: shared EqualTiles primitives — HEALPix projection ([`hpx.rs`](src/core/hpx.rs)) and generic PMTiles bundle / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
@@ -44,7 +61,10 @@ shows it (`?bundle=<URL of the directory>` in its example).
    read through a memory map with a small page index in RAM) and cuts ways into tile pieces as they
    are read. Relation member ways and coastlines are spilled as `[i32; 2]` to scratch files,
    deduplicated properties are stored in a compact contiguous `PropsTable`, and multipolygons are
-   assembled and cut in bounded chunks.
+   assembled and cut in bounded chunks. The reading thread only cuts: blocks are read and decoded
+   a batch ahead on a thread of their own, node locations are written on another, pieces are
+   spilled on another in file order (which numbers the properties), and decoded blocks are freed
+   on another.
 2. Classify (`src/vector/schema.rs`): `earth` (land from `natural=coastline`, Norder 4-9), `landuse`,
    `water`, `roads`, `places`, with `kind`, `kind_detail`, `name`, `ref`, `layer`, `is_bridge`, `is_tunnel`.
 3. Project to face coordinates with [cdshealpix](https://github.com/cds-astro/cds-healpix-rust)
@@ -54,11 +74,19 @@ shows it (`?bundle=<URL of the directory>` in its example).
 4. For each Norder: simplify (0.5 px of the 4096 grid), subdivide multi-tile polygons along tile
    edges via half-plane Sutherland-Hodgman before cutting single-tile leaves without zero-width
    bridges, round, and leave out areas under 4 px². Pieces are spilled in compact `i16` binary
-   bucket files on disk (a bucket holds whole tiles), read back a few buckets at a time, and
-   features of a tile with the same properties are merged (lines joined).
-5. Encode MLT with [mlt-core](https://crates.io/crates/mlt-core) (skipping empty property columns),
-   compress with reusable per-thread `zlib-rs` deflate state, and write clustered PMTiles per face
-   in parallel with [pmtiles](https://crates.io/crates/pmtiles).
+   bucket files on disk (a bucket holds whole tiles), read back in parallel biggest first (and
+   the tiles of a bucket in parallel too), and features of a tile with the same properties are
+   merged (lines joined).
+5. Encode MLT with [mlt-core](https://crates.io/crates/mlt-core) (skipping empty property columns;
+   its quickest profile, FastEncoding, unless `--mlt-profile web`: the tiles are gzipped after,
+   and on Japan (MacBook Pro M4 Max, 8 threads, three runs each) the gzipped tiles came out
+   0.016% smaller than with the web profile and the encoding took 9.0 s of thread time instead of
+   10.5 s),
+   compress with reusable per-thread `zlib-rs` deflate state, hand them to a thread that adds them
+   to the archives as they come, and write clustered PMTiles per face in parallel with
+   [pmtiles](https://crates.io/crates/pmtiles). With these stages overlapped, Japan (MacBook Pro
+   M4 Max, 8 threads, three runs each) took 24.6 s instead of 39.4 s (medians), with the same
+   bytes out and a peak of 5.3 GB instead of 4.3 GB.
 
 ### Raster pipeline (Imagery / DEM)
 1. Read a WGS84 GeoTIFF (geotransform from `ModelPixelScale`/`ModelTiepoint` or `ModelTransformation`, plus `GDAL_NODATA` for DEMs).
@@ -96,6 +124,9 @@ On 8 threads, `--min-order 4 --max-order 12`:
   degree between coastline ends (a way missing) are joined.
 - Simplification may make rings touch or cross; tiles are not validated.
 - Non-WGS84 (projected CRS) GeoTIFFs and multi-file GeoTIFF mosaics / COGs.
+- Web Mercator: zooms are taken as Norders, so the layers keep their ranges (earth only up to
+  zoom 9, landuse 6-10) where web maps need data at every zoom up to the maximum; the PMTiles
+  header has the world as bounds and center; imagery and DEM are HEALPix only.
 
 ## License
 

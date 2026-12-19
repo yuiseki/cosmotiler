@@ -72,10 +72,10 @@ fn intern_and_spill(interner: &mut PropsInterner, mut pieces: Vec<Piece>, props:
     out.add(pieces)
 }
 
-fn cut_features(fs: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
+fn cut_features(proj: &dyn crate::core::projection::TileProjection, fs: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     for f in fs {
         let id = o.props.len() as u32;
-        let (projected, across) = tiler::project_one(f, id);
+        let (projected, across) = tiler::project_one_with(proj, f, id);
         o.across_faces += across;
         let before = o.pieces.len();
         for ff in &projected {
@@ -87,7 +87,7 @@ fn cut_features(fs: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     }
 }
 
-fn flush_batch(batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut PropsInterner, out: &mut Spill, stats: &mut Stats) -> Result<()> {
+fn flush_batch(proj: &dyn crate::core::projection::TileProjection, batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut PropsInterner, out: &mut Spill, stats: &mut Stats) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
@@ -95,7 +95,7 @@ fn flush_batch(batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut PropsI
         .par_chunks(64)
         .map(|fs| {
             let mut o = BlockOut::default();
-            cut_features(fs, min, max, &mut o);
+            cut_features(proj, fs, min, max, &mut o);
             o
         })
         .collect();
@@ -110,6 +110,11 @@ fn flush_batch(batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut PropsI
 /// Read a GeoJSON or GeoJSONSeq file and cut all features into tile pieces of Norder `min`..=`max`,
 /// spilled to `out`. Returns the interned property table and read statistics.
 pub fn read(path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> Result<(PropsTable, Stats)> {
+    read_with(&crate::core::projection::Healpix, path, min, max, opts, out)
+}
+
+/// [`read`] in the given tile projection.
+pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
     let mut interner = PropsInterner::default();
     let mut batch: Vec<Feature> = Vec::with_capacity(BATCH);
@@ -156,10 +161,10 @@ pub fn read(path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> R
             }
             process_line(&line, min, max, opts, &mut batch, &mut stats)?;
             if batch.len() >= BATCH {
-                flush_batch(&mut batch, min, max, &mut interner, out, &mut stats)?;
+                flush_batch(proj, &mut batch, min, max, &mut interner, out, &mut stats)?;
             }
         }
-        flush_batch(&mut batch, min, max, &mut interner, out, &mut stats)?;
+        flush_batch(proj, &mut batch, min, max, &mut interner, out, &mut stats)?;
     } else {
         // Re-open and parse as standard GeoJSON (FeatureCollection or single Feature).
         drop(reader);
@@ -175,14 +180,14 @@ pub fn read(path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> R
                 for feat in features {
                     ingest_feature(feat, min, max, opts, &mut batch, &mut stats);
                     if batch.len() >= BATCH {
-                        flush_batch(&mut batch, min, max, &mut interner, out, &mut stats)?;
+                        flush_batch(proj, &mut batch, min, max, &mut interner, out, &mut stats)?;
                     }
                 }
-                flush_batch(&mut batch, min, max, &mut interner, out, &mut stats)?;
+                flush_batch(proj, &mut batch, min, max, &mut interner, out, &mut stats)?;
             }
             Some("Feature") => {
                 ingest_feature(&root, min, max, opts, &mut batch, &mut stats);
-                flush_batch(&mut batch, min, max, &mut interner, out, &mut stats)?;
+                flush_batch(proj, &mut batch, min, max, &mut interner, out, &mut stats)?;
             }
             other => bail!("unsupported GeoJSON top-level type: {other:?}"),
         }

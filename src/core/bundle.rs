@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use flate2::{Compress, Compression as FlateCompression, Crc, FlushCompress, Status};
 use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId, TileType};
 use rayon::prelude::*;
@@ -214,6 +214,8 @@ pub struct FaceWriters {
     scratch: std::path::PathBuf,
     spec: BundleSpec,
     open: BTreeMap<u8, Scratch>,
+    /// One archive of XYZ tiles (Web Mercator) with this file name, instead of one per face.
+    xyz: Option<String>,
 }
 
 struct Scratch {
@@ -238,7 +240,73 @@ impl FaceWriters {
             scratch: scratch.to_path_buf(),
             spec,
             open: BTreeMap::new(),
+            xyz: None,
         })
+    }
+
+    /// One archive of XYZ tiles at `path` (z, x, y with the row from the top), for a projection of
+    /// one face: no index.json, no HEALPix metadata.
+    pub fn xyz(path: &Path, scratch: &Path, spec: BundleSpec) -> Result<FaceWriters> {
+        let file = path.file_name().context("an archive's path ends in its file name")?.to_string_lossy().into_owned();
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        let mut w = Self::with_spec(dir, scratch, spec)?;
+        w.xyz = Some(file);
+        Ok(w)
+    }
+
+    fn file_name(&self, face: u8) -> String {
+        match &self.xyz {
+            Some(f) => f.clone(),
+            None => format!("face{face}.pmtiles"),
+        }
+    }
+
+    /// The archive's metadata.
+    pub fn metadata(&self, face: u8) -> Value {
+        let (min, max) = (self.spec.min_order, self.spec.max_order);
+        let mut meta = Map::new();
+        let name = match &self.xyz {
+            Some(f) => f.strip_suffix(".pmtiles").unwrap_or(f).to_string(),
+            None => format!("{} face {face}", self.spec.name),
+        };
+        meta.insert("name".into(), json!(name));
+        meta.insert("format".into(), json!(self.spec.kind.format_str()));
+        meta.insert("attribution".into(), json!(self.spec.attribution));
+        meta.insert("minzoom".into(), json!(min));
+        meta.insert("maxzoom".into(), json!(max));
+        let healpix = |size: (&str, Value)| {
+            let mut h = json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "tileY": "up"});
+            h[size.0] = size.1;
+            h
+        };
+        match &self.spec.kind {
+            TileKind::VectorMlt { layers, extent } => {
+                let vlayers: Vec<_> = layers.iter().map(|l| json!({"id": l, "fields": {}, "minzoom": min, "maxzoom": max})).collect();
+                meta.insert("type".into(), json!("overlay"));
+                meta.insert("vector_layers".into(), Value::Array(vlayers));
+                meta.insert("compression".into(), json!("gzip"));
+                if self.xyz.is_none() {
+                    meta.insert("healpix".into(), healpix(("extent", json!(extent))));
+                }
+            }
+            TileKind::Imagery { tile_size, .. } => {
+                meta.insert("type".into(), json!("baselayer"));
+                if self.xyz.is_none() {
+                    meta.insert("healpix".into(), healpix(("tileSize", json!(tile_size))));
+                }
+            }
+            TileKind::Dem { encoding, tile_size } => {
+                meta.insert("type".into(), json!("baselayer"));
+                meta.insert("encoding".into(), json!(encoding.as_str()));
+                if self.xyz.is_none() {
+                    meta.insert("healpix".into(), healpix(("tileSize", json!(tile_size))));
+                }
+            }
+        }
+        Value::Object(meta)
     }
 
     fn scratch_path(&self, face: u8) -> std::path::PathBuf {
@@ -262,35 +330,11 @@ impl FaceWriters {
 
     fn create(&self, face: u8) -> Result<PmTilesStreamWriter<BufWriter<File>>> {
         let (min, max) = (self.spec.min_order, self.spec.max_order);
-        let mut meta = Map::new();
-        meta.insert("name".into(), json!(format!("{} face {face}", self.spec.name)));
-        meta.insert("format".into(), json!(self.spec.kind.format_str()));
-        meta.insert("attribution".into(), json!(self.spec.attribution));
-        meta.insert("minzoom".into(), json!(min));
-        meta.insert("maxzoom".into(), json!(max));
-        match &self.spec.kind {
-            TileKind::VectorMlt { layers, extent } => {
-                let vlayers: Vec<_> = layers.iter().map(|l| json!({"id": l, "fields": {}, "minzoom": min, "maxzoom": max})).collect();
-                meta.insert("type".into(), json!("overlay"));
-                meta.insert("vector_layers".into(), Value::Array(vlayers));
-                meta.insert("compression".into(), json!("gzip"));
-                meta.insert("healpix".into(), json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "extent": extent, "tileY": "up"}));
-            }
-            TileKind::Imagery { tile_size, .. } => {
-                meta.insert("type".into(), json!("baselayer"));
-                meta.insert("healpix".into(), json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "tileSize": tile_size, "tileY": "up"}));
-            }
-            TileKind::Dem { encoding, tile_size } => {
-                meta.insert("type".into(), json!("baselayer"));
-                meta.insert("encoding".into(), json!(encoding.as_str()));
-                meta.insert("healpix".into(), json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "tileSize": tile_size, "tileY": "up"}));
-            }
-        }
-        let path = self.dir.join(format!("face{face}.pmtiles"));
+        let path = self.dir.join(self.file_name(face));
         let mut writer = PmTilesWriter::new(self.spec.kind.tile_type())
             .min_zoom(min)
             .max_zoom(max)
-            .metadata(Value::Object(meta).to_string());
+            .metadata(self.metadata(face).to_string());
         if self.spec.kind.compression() != Compression::None {
             writer = writer.precompressed(self.spec.kind.compression());
         }
@@ -316,7 +360,7 @@ impl FaceWriters {
                 w.finalize()?;
                 drop(map);
                 std::fs::remove_file(&path)?;
-                let file = format!("face{face}.pmtiles");
+                let file = self.file_name(face);
                 let bytes = std::fs::metadata(self.dir.join(&file))?.len();
                 Ok(FaceSummary { face, file, tiles: s.tiles.len() as u64, bytes })
             })
