@@ -2,7 +2,7 @@
 name = "cosmotiler"
 version = "0.1.0"
 edition = "2024"
-description = "Planet-scale vector (MLT) and raster map tile builder in Rust, built for performance across arbitrary tile projections."
+description = "A cosmic-scale vector (MLT) and raster map tile builder in Rust, designed for high performance across arbitrary tile projections."
 license = "Apache-2.0"
 repository = "https://github.com/yuiseki/cosmotiler"
 
