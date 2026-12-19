@@ -165,27 +165,44 @@ fn run_vector(args: &[String]) -> Result<()> {
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
     let spec = bundle::BundleSpec::vector_mlt(min, max, attribution.clone());
-    let mut writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
+    let writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
     let d_writers_create = t.elapsed();
-    let (mut tiles, mut features) = (0usize, 0usize);
     let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let mut d_par_stage = Duration::ZERO;
-    let mut d_writers_add = Duration::ZERO;
-    let list: Vec<_> = buckets.iter().collect();
-    for chunk in list.chunks(rayon::current_num_threads().max(1)) {
-        let t_par = Instant::now();
-        let done: Vec<(Vec<(tiler::TileKey, Vec<u8>)>, usize)> = chunk
-            .par_iter()
-            .map(|b| {
-                let t0 = Instant::now();
-                let raw = b.read()?;
-                ns_bread.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                let t1 = Instant::now();
-                let tiled = tiler::group(raw, &props);
-                ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                let n = tiled.tiles.values().map(Vec::len).sum();
-                let mut enc = Vec::with_capacity(tiled.tiles.len());
-                for (key, mut fs) in tiled.tiles {
+    let mut list: Vec<_> = buckets.iter().collect();
+    // Biggest first, so that the last buckets to finish are small ones.
+    list.sort_by_cached_key(|b| std::cmp::Reverse(b.bytes()));
+    // Buckets in parallel, and the tiles of a bucket too; each bucket's tiles go to a thread that
+    // adds them to the archives as they come (the archives sort tiles when they are finished).
+    let t_par = Instant::now();
+    let (writers, tiles, features, d_writers_add) = std::thread::scope(|sc| -> Result<_> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<(tiler::TileKey, Vec<u8>)>, usize)>(2 * rayon::current_num_threads());
+        let writer = sc.spawn(move || -> Result<_> {
+            let mut writers = writers;
+            let (mut tiles, mut features, mut d_add) = (0usize, 0usize, Duration::ZERO);
+            for (enc, n) in rx {
+                let t_wa = Instant::now();
+                features += n;
+                tiles += enc.len();
+                for ((k, face, ix, iy), data) in enc {
+                    writers.add(face, k, ix, iy, &data)?;
+                }
+                d_add += t_wa.elapsed();
+            }
+            Ok((writers, tiles, features, d_add))
+        });
+        let made = list.par_iter().try_for_each_with(tx, |tx, b| -> Result<()> {
+            let t0 = Instant::now();
+            let raw = b.read()?;
+            ns_bread.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let t1 = Instant::now();
+            let tiler::Tiled { tiles, props: tprops } = tiler::group(raw, &props);
+            ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let n = tiles.values().map(Vec::len).sum();
+            let enc = tiles
+                .into_iter()
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .map(|(key, mut fs)| -> Result<_> {
                     let key = if mercator {
                         let (z, x, y) = tiler::to_xyz(key, &mut fs);
                         (z, 0, x, y)
@@ -193,27 +210,23 @@ fn run_vector(args: &[String]) -> Result<()> {
                         key
                     };
                     let t2 = Instant::now();
-                    let mlt = tiler::encode_with(&fs, &tiled.props, mlt_profile)?;
+                    let mlt = tiler::encode_with(&fs, &tprops, mlt_profile)?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
                     ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    enc.push((key, gz));
-                }
-                Ok((enc, n))
-            })
-            .collect::<Result<_>>()?;
-        d_par_stage += t_par.elapsed();
-        let t_wa = Instant::now();
-        for (enc, n) in done {
-            features += n;
-            tiles += enc.len();
-            for ((k, face, ix, iy), data) in enc {
-                writers.add(face, k, ix, iy, &data)?;
-            }
-        }
-        d_writers_add += t_wa.elapsed();
-    }
+                    Ok((key, gz))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))
+        });
+        let written = writer.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        // The writer's own error explains a send that failed.
+        let written = written?;
+        made?;
+        Ok(written)
+    })?;
+    let d_par_stage = t_par.elapsed();
     eprintln!("tiles encoded {}", equaltiles_builder_rs::mem());
     let t_wf = Instant::now();
     let summary = writers.finish()?;
@@ -271,14 +284,14 @@ fn run_vector(args: &[String]) -> Result<()> {
             eprintln!("  {:<26} {:7.3}s ({:5.1}%)", "osm.(unaccounted)", d.as_secs_f64(), pct(d));
         }
         let named = d_spill_create + d_read + d_spill_finish + d_writers_create
-            + d_par_stage + d_writers_add + d_writers_finish + d_buckets_free + d_write_index;
+            + d_par_stage + d_writers_finish + d_buckets_free + d_write_index;
         for (name, d) in [
             ("read (whole)", d_read),
             ("spill.create", d_spill_create),
             ("spill.finish", d_spill_finish),
             ("writers.create", d_writers_create),
-            ("buckets.par_stage (wall)", d_par_stage),
-            ("writers.add", d_writers_add),
+            ("tiles (wall)", d_par_stage),
+            ("writers.add (overlapped)", d_writers_add),
             ("writers.finish", d_writers_finish),
             ("buckets.free", d_buckets_free),
             ("write_index", d_write_index),
@@ -292,9 +305,9 @@ fn run_vector(args: &[String]) -> Result<()> {
         let cpu_sum = |ns: &AtomicU64| Duration::from_nanos(ns.load(Ordering::Relaxed));
         let (cb, cg, ce, cz) = (cpu_sum(&ns_bread), cpu_sum(&ns_group), cpu_sum(&ns_encode), cpu_sum(&ns_gzip));
         let ctot = (cb + cg + ce + cz).as_secs_f64().max(1e-9);
-        eprintln!("  --- buckets.par_stage thread-time breakdown ---");
+        eprintln!("  --- tiles: thread time ---");
         for (name, d) in [("bucket.read", cb), ("tiler.group", cg), ("tiler.encode (MLT)", ce), ("archive.gzip", cz)] {
-            eprintln!("    {name:<24} {:7.3}s ({:5.1}% of par_stage)", d.as_secs_f64(), 100.0 * d.as_secs_f64() / ctot);
+            eprintln!("    {name:<24} {:7.3}s ({:5.1}% of tiles)", d.as_secs_f64(), 100.0 * d.as_secs_f64() / ctot);
         }
     }
     eprintln!("done {}", equaltiles_builder_rs::mem());
