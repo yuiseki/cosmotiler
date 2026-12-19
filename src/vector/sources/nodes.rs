@@ -2,11 +2,11 @@
 //! and the SSD the rest.
 //!
 //! Nodes (appended in increasing ID order) are grouped into 64-ID bitmap chunks (`chunk = id / 64`,
-//! `bit = id % 64`) and packed into compact pages of up to 64 chunks (~8.3 bytes/node for dense
-//! planet data, ~40 MB RAM index for 10B+ nodes). Each page stores `count: u16`, `deltas: [u32]`,
-//! `masks: [u64]`, `coord_offsets: [u16]`, and packed `[lon, lat]` (`[i32; 2]`, 1e-7 degrees).
-//! Lookups binary-search the page index in RAM, binary-search at most 64 `u32` deltas in the page,
-//! and compute the coordinate slot in O(1) via `popcnt`.
+//! `bit = id % 64`) and packed into compact pages of up to 8 chunks (~1.5-2.5 KB, fitting inside a
+//! single 4 KB OS page). Within each chunk, the first node is stored as raw `[i32; 2]` (1e-7 deg)
+//! and subsequent nodes are delta-encoded with ZigZag varints (~3.5-4.5 bytes/node on planet data,
+//! cutting `nodes.bin` roughly in half compared to raw 8-byte coordinates so far more of the file
+//! fits in the OS page cache).
 //! The file is removed when the store is dropped.
 
 use std::fs::File;
@@ -18,7 +18,39 @@ use memmap2::{Advice, Mmap};
 
 use crate::geom::Pt;
 
-const MAX_CHUNKS_PER_PAGE: usize = 64;
+// Up to 8 x 64-ID chunks per page so header + delta-compressed coordinates stay within a single
+// 4 KB OS page under random mmap lookups.
+const MAX_CHUNKS_PER_PAGE: usize = 8;
+
+#[inline]
+fn encode_zigzag_varint(v: i32, out: &mut Vec<u8>) {
+    let mut z = ((v << 1) ^ (v >> 31)) as u32;
+    while z >= 0x80 {
+        out.push((z as u8) | 0x80);
+        z >>= 7;
+    }
+    out.push(z as u8);
+}
+
+#[inline]
+fn decode_zigzag_varint(buf: &[u8], pos: &mut usize) -> i32 {
+    let mut b = buf[*pos];
+    *pos += 1;
+    let mut z = (b & 0x7f) as u32;
+    if b >= 0x80 {
+        let mut shift = 7u32;
+        loop {
+            b = buf[*pos];
+            *pos += 1;
+            z |= ((b & 0x7f) as u32) << shift;
+            if b < 0x80 {
+                break;
+            }
+            shift += 7;
+        }
+    }
+    ((z >> 1) as i32) ^ -((z & 1) as i32)
+}
 
 pub struct NodeWriter {
     path: PathBuf,
@@ -32,8 +64,8 @@ pub struct NodeWriter {
     page_base_chunk: i64,
     page_deltas: Vec<u32>,
     page_masks: Vec<u64>,
-    page_coord_offsets: Vec<u16>,
-    page_coords: Vec<[i32; 2]>,
+    page_byte_offsets: Vec<u16>,
+    page_bytes: Vec<u8>,
     // Current 64-ID chunk accumulator.
     cur_chunk: Option<i64>,
     cur_mask: u64,
@@ -64,8 +96,8 @@ impl NodeStore {
             page_base_chunk: 0,
             page_deltas: Vec::with_capacity(MAX_CHUNKS_PER_PAGE),
             page_masks: Vec::with_capacity(MAX_CHUNKS_PER_PAGE),
-            page_coord_offsets: Vec::with_capacity(MAX_CHUNKS_PER_PAGE),
-            page_coords: Vec::with_capacity(MAX_CHUNKS_PER_PAGE * 64),
+            page_byte_offsets: Vec::with_capacity(MAX_CHUNKS_PER_PAGE),
+            page_bytes: Vec::with_capacity(MAX_CHUNKS_PER_PAGE * 320),
             cur_chunk: None,
             cur_mask: 0,
             cur_coords: Vec::with_capacity(64),
@@ -117,10 +149,15 @@ impl NodeStore {
             return None;
         }
         let rank = (mask & ((1u64 << bit) - 1)).count_ones() as usize;
-        let base_pt = u16::from_le_bytes([p[offsets_start + ci * 2], p[offsets_start + ci * 2 + 1]]) as usize;
-        let pt_off = coords_start + (base_pt + rank) * 8;
-        let lon = i32::from_le_bytes(p[pt_off..pt_off + 4].try_into().unwrap());
-        let lat = i32::from_le_bytes(p[pt_off + 4..pt_off + 8].try_into().unwrap());
+        let base_byte = u16::from_le_bytes([p[offsets_start + ci * 2], p[offsets_start + ci * 2 + 1]]) as usize;
+        let mut pos = coords_start + base_byte;
+        let mut lon = i32::from_le_bytes(p[pos..pos + 4].try_into().unwrap());
+        let mut lat = i32::from_le_bytes(p[pos + 4..pos + 8].try_into().unwrap());
+        pos += 8;
+        for _ in 0..rank {
+            lon = lon.wrapping_add(decode_zigzag_varint(p, &mut pos));
+            lat = lat.wrapping_add(decode_zigzag_varint(p, &mut pos));
+        }
         Some([lon, lat])
     }
 
@@ -145,8 +182,17 @@ impl NodeWriter {
         let delta = (chunk - self.page_base_chunk) as u32;
         self.page_deltas.push(delta);
         self.page_masks.push(self.cur_mask);
-        self.page_coord_offsets.push(self.page_coords.len() as u16);
-        self.page_coords.extend_from_slice(&self.cur_coords);
+        self.page_byte_offsets.push(self.page_bytes.len() as u16);
+        let first = self.cur_coords[0];
+        self.page_bytes.extend_from_slice(&first[0].to_le_bytes());
+        self.page_bytes.extend_from_slice(&first[1].to_le_bytes());
+        let (mut prev_lon, mut prev_lat) = (first[0], first[1]);
+        for &[lon, lat] in &self.cur_coords[1..] {
+            encode_zigzag_varint(lon.wrapping_sub(prev_lon), &mut self.page_bytes);
+            encode_zigzag_varint(lat.wrapping_sub(prev_lat), &mut self.page_bytes);
+            prev_lon = lon;
+            prev_lat = lat;
+        }
         self.cur_mask = 0;
         self.cur_coords.clear();
         Ok(())
@@ -166,19 +212,16 @@ impl NodeWriter {
         for &m in &self.page_masks {
             out.write_all(&m.to_le_bytes())?;
         }
-        for &o in &self.page_coord_offsets {
+        for &o in &self.page_byte_offsets {
             out.write_all(&o.to_le_bytes())?;
         }
-        for &[lon, lat] in &self.page_coords {
-            out.write_all(&lon.to_le_bytes())?;
-            out.write_all(&lat.to_le_bytes())?;
-        }
-        let written = 2 + count * 4 + count * 8 + count * 2 + self.page_coords.len() * 8;
+        out.write_all(&self.page_bytes)?;
+        let written = 2 + count * 4 + count * 8 + count * 2 + self.page_bytes.len();
         self.byte_offset += written as u64;
         self.page_deltas.clear();
         self.page_masks.clear();
-        self.page_coord_offsets.clear();
-        self.page_coords.clear();
+        self.page_byte_offsets.clear();
+        self.page_bytes.clear();
         Ok(())
     }
 

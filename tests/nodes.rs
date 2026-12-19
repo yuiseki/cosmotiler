@@ -83,3 +83,38 @@ fn dense_nodes_are_compact_and_handle_large_gaps_and_negative_ids() {
         assert_eq!(s.get_raw(missing), None, "unexpected hit for id {missing}");
     }
 }
+
+#[test]
+fn delta_zigzag_handles_extreme_i32_jumps_and_compresses_dense_coords() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = NodeStore::create(dir.path()).unwrap();
+    // Extreme wrapping deltas inside one 64-ID chunk.
+    let extreme = vec![
+        (0i64, i32::MIN, i32::MAX),
+        (1, i32::MAX, i32::MIN),
+        (2, -1_800_000_000, 900_000_000),
+        (3, 1_800_000_000, -900_000_000),
+        (4, 0, 0),
+        (63, 0, 0),
+    ];
+    w.append(&extreme).unwrap();
+    // Dense realistic urban coordinates (small ~10m steps = 1000 decimicro degrees) across 640 nodes.
+    let mut dense = Vec::with_capacity(640);
+    let (mut lon, mut lat) = (1_397_670_000i32, 356_810_000i32);
+    for i in 0..640i64 {
+        lon += if i % 2 == 0 { 120 } else { -85 };
+        lat += if i % 3 == 0 { 95 } else { -60 };
+        dense.push((1000 + i, lon, lat));
+    }
+    w.append(&dense).unwrap();
+    let s = w.finish().unwrap();
+
+    for &(id, lo, la) in extreme.iter().chain(dense.iter()) {
+        assert_eq!(s.get_raw(id), Some([lo, la]), "mismatch at id {id}");
+    }
+    let file_size = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().metadata().unwrap().len();
+    assert!(
+        file_size < (dense.len() as u64) * 5,
+        "expected <5 B/node for dense delta-compressed nodes, got {file_size} bytes"
+    );
+}

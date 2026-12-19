@@ -516,16 +516,18 @@ pub fn read_schema_with(
                 .map(|block| {
                     let mut o = BlockOut::default();
                     let mut fs = vec![];
+                    let mut refs: Vec<i64> = Vec::new();
                     for g in block.groups() {
                         for w in g.ways() {
                             o.ways += 1;
-                            let refs: Vec<i64> = w.refs().collect();
                             let member = member_ways.contains(&w.id());
                             let t = tags_of(w.tags());
                             let in_rels = way_rels.get(&w.id());
                             if t.is_empty() && !member && in_rels.is_none() {
                                 continue;
                             }
+                            refs.clear();
+                            refs.extend(w.refs());
                             // The relations the schema reads this way with.
                             let rel_tags: Vec<Vec<(&str, &str)>> = in_rels
                                 .map(|rs| rs.iter().map(|(i, _)| read_rels[*i as usize].1.iter().map(|(k, v)| (&**k, &**v)).collect()).collect())
