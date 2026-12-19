@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Bake EqualTiles (equal-area HEALPix map tiles) from OpenStreetMap, GeoJSON and GeoTIFF"
 license = "Apache-2.0"
+repository = "https://github.com/yuiseki/equaltiles-builder-rs"
 
 [dependencies]
 anyhow = "1.0.105"
