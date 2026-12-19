@@ -115,14 +115,14 @@ fn reads_a_natural_earth_zip() {
     point.extend(5.0f64.to_le_bytes());
     point.extend(6.0f64.to_le_bytes());
     let shp = shp(&[parts(5, &[outer, hole, lake]), parts(3, &[vec![[0.0, 0.0], [1.0, 1.0]], vec![[2.0, 2.0], [3.0, 3.0], [4.0, 2.0]]]), point, 0i32.to_le_bytes().to_vec()]);
-    let dbf = dbf(&[("NAME", b'C', 12), ("scalerank", b'N', 4)], &[vec!["Lac Léman", "2"], vec!["River", ""], vec!["Town", "10"], vec!["", ""]]);
+    let dbf = dbf(&[("NAME", b'C', 12), ("scalerank", b'N', 4)], &[vec!["Lac Léman", "2"], vec!["River\0\0", ""], vec!["Town", "10"], vec!["", ""]]);
     let z = zip(&[("ne_test.README.html", b"readme".to_vec()), ("ne_test.shp", shp), ("ne_test.dbf", dbf)]);
     assert_eq!(unzip(&z).unwrap()[0].1, b"readme");
 
     let rs = read_zip(&z).unwrap();
     assert_eq!(rs.len(), 4);
     assert_eq!(rs[0].attrs, vec![("name".to_string(), "Lac Léman".to_string()), ("scalerank".to_string(), "2".to_string())]);
-    // An empty value is no attribute.
+    // An empty value is no attribute; NUL bytes pad like spaces.
     assert_eq!(rs[1].attrs, vec![("name".to_string(), "River".to_string())]);
     let Geom::Area(ps) = &rs[0].geom[0] else { panic!("{:?}", rs[0].geom) };
     assert_eq!(ps.len(), 2);

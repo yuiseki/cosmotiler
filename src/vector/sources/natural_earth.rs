@@ -69,11 +69,13 @@ pub fn unzip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
-/// Text from a `.dbf` field: UTF-8 (Natural Earth's own encoding), else Latin-1.
+/// Text from a `.dbf` field: UTF-8 (Natural Earth's own encoding), else Latin-1; without the
+/// spaces or NUL bytes it is padded with (Natural Earth uses both).
 fn text(b: &[u8]) -> String {
+    let pad = |c: char| c.is_whitespace() || c == '\0';
     match std::str::from_utf8(b) {
-        Ok(s) => s.trim().to_string(),
-        Err(_) => b.iter().map(|&c| c as char).collect::<String>().trim().to_string(),
+        Ok(s) => s.trim_matches(pad).to_string(),
+        Err(_) => b.iter().map(|&c| c as char).collect::<String>().trim_matches(pad).to_string(),
     }
 }
 
