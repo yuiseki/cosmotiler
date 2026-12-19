@@ -42,5 +42,5 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     p.set("class", class, 0);
     let min = if iata.is_some() && class == "international" { 8 } else { 10 };
     let draw = if g == Geom::Point { Draw::Point } else { Draw::Centroid };
-    out.push((Class { layer: layer("aerodrome_label"), props: p, min, max: u8::MAX }, draw));
+    out.push((Class { layer: layer("aerodrome_label"), props: p, min, max: u8::MAX, min_px: None }, draw));
 }

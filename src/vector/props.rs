@@ -69,6 +69,7 @@ pub const KEYS: &[&str] = &[
     "name:latin",
     "name:nonlatin",
     "name_int",
+    "rank",
     "name:af",
     "name:am",
     "name:ar",
@@ -153,6 +154,7 @@ pub const KEYS: &[&str] = &[
     // not written.
     "_partition",
     "_has_name",
+    "_sort",
 ];
 
 /// The position of a key in [`KEYS`].
@@ -518,5 +520,53 @@ impl PropsInterner {
         };
         self.scratch = scratch;
         id
+    }
+}
+
+/// The properties of the features of one tile: those of its bucket, and those the schema adds
+/// while working across the tile's features (ids after the bucket's).
+pub struct TileProps<'a> {
+    base: &'a [Props],
+    extra: Vec<Props>,
+}
+
+impl<'a> TileProps<'a> {
+    pub fn new(base: &'a [Props]) -> TileProps<'a> {
+        TileProps { base, extra: vec![] }
+    }
+
+    /// The properties of id `id`.
+    pub fn get(&self, id: u32) -> &Props {
+        let i = id as usize;
+        if i < self.base.len() { &self.base[i] } else { &self.extra[i - self.base.len()] }
+    }
+
+    /// Adds properties, giving their id.
+    pub fn add(&mut self, p: Props) -> u32 {
+        self.extra.push(p);
+        (self.base.len() + self.extra.len() - 1) as u32
+    }
+}
+
+/// Properties by id, borrowed: what the encoder reads them through.
+pub trait PropsRef {
+    fn props_ref(&self, id: u32) -> &Props;
+}
+
+impl PropsRef for [Props] {
+    fn props_ref(&self, id: u32) -> &Props {
+        &self[id as usize]
+    }
+}
+
+impl PropsRef for Vec<Props> {
+    fn props_ref(&self, id: u32) -> &Props {
+        &self[id as usize]
+    }
+}
+
+impl PropsRef for TileProps<'_> {
+    fn props_ref(&self, id: u32) -> &Props {
+        self.get(id)
     }
 }

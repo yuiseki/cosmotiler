@@ -285,6 +285,7 @@ pub fn classify(props: Option<&serde_json::Map<String, Value>>, min: u8, max: u8
         props: p,
         min: feat_min,
         max: feat_max,
+        min_px: None,
     }
 }
 

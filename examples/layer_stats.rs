@@ -105,7 +105,7 @@ struct Stats {
     by_value: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-fn stats(path: &str, keys: &[String], parts: bool) -> Result<Stats> {
+fn stats(path: &str, keys: &[String], parts: bool, buffer: bool) -> Result<Stats> {
     let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
     let (ts, comp, data) = tiles(&b)?;
     let mut decoded: HashMap<u64, FeatureCollection> = HashMap::new();
@@ -121,17 +121,36 @@ fn stats(path: &str, keys: &[String], parts: bool) -> Result<Stats> {
         }
         for f in &decoded[&off].features {
             let layer = f.properties.get("_layer").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-            let n = if parts {
-                use geo_types::Geometry as G;
-                match &f.geometry {
-                    G::MultiPoint(m) => m.0.len(),
-                    G::MultiLineString(m) => m.0.len(),
-                    G::MultiPolygon(m) => m.0.len(),
-                    _ => 1,
+            let extent = f.properties.get("_extent").and_then(|v| v.as_f64()).unwrap_or(4096.0) as i32;
+            // Whether a part's bounding box overlaps the tile itself.
+            let inside = |cs: &mut dyn Iterator<Item = geo_types::Coord<i32>>| {
+                if buffer {
+                    return true;
                 }
-            } else {
-                1
-            } as u64;
+                let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                for c in cs {
+                    (x0, y0, x1, y1) = (x0.min(c.x), y0.min(c.y), x1.max(c.x), y1.max(c.y));
+                }
+                if x0 == x1 && y0 == y1 {
+                    return (0..extent).contains(&x0) && (0..extent).contains(&y0);
+                }
+                x1 > 0 && x0 < extent && y1 > 0 && y0 < extent
+            };
+            use geo_types::Geometry as G;
+            let counted: Vec<bool> = match &f.geometry {
+                G::Point(p) => vec![inside(&mut std::iter::once(p.0))],
+                G::MultiPoint(m) => m.0.iter().map(|p| inside(&mut std::iter::once(p.0))).collect(),
+                G::LineString(l) => vec![inside(&mut l.0.iter().copied())],
+                G::MultiLineString(m) => m.0.iter().map(|l| inside(&mut l.0.iter().copied())).collect(),
+                G::Polygon(p) => vec![inside(&mut p.exterior().0.iter().copied())],
+                G::MultiPolygon(m) => m.0.iter().map(|p| inside(&mut p.exterior().0.iter().copied())).collect(),
+                _ => vec![true],
+            };
+            let k = counted.iter().filter(|c| **c).count() as u64;
+            if k == 0 {
+                continue;
+            }
+            let n = if parts { k } else { 1 };
             *s.by_zoom.entry(layer.clone()).or_default().entry(z).or_default() += n;
             let vals = s.by_value.entry(layer).or_default();
             for k in keys {
@@ -154,10 +173,13 @@ fn main() -> Result<()> {
     let mut keys: Vec<String> = KEYS.iter().map(|s| s.to_string()).collect();
     let mut files = vec![];
     let mut parts = false;
+    let mut buffer = false;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--parts" {
             parts = true;
+        } else if args[i] == "--with-buffer" {
+            buffer = true;
         } else if args[i] == "--keys" {
             keys = args.get(i + 1).context("--keys a,b")?.split(',').map(str::to_string).collect();
             i += 1;
@@ -166,9 +188,9 @@ fn main() -> Result<()> {
         }
         i += 1;
     }
-    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts]")?, &keys, parts)?;
+    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer]")?, &keys, parts, buffer)?;
     let b = match files.get(1) {
-        Some(p) => stats(p, &keys, parts)?,
+        Some(p) => stats(p, &keys, parts, buffer)?,
         None => Stats::default(),
     };
     let layers: std::collections::BTreeSet<&String> = a.by_zoom.keys().chain(b.by_zoom.keys()).collect();

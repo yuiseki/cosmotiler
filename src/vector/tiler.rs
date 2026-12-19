@@ -13,7 +13,7 @@ use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_ar
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup};
-use crate::vector::props::{KEYS, Val, key_id};
+use crate::vector::props::{KEYS, PropsRef, Val, key_id};
 
 pub const EXTENT: f64 = 4096.0;
 /// Simplification tolerance, in pixels of the tile's 4096 grid.
@@ -169,8 +169,22 @@ pub type Piece = (TileKey, TileFeature);
 
 /// A face feature cut into the tiles of every Norder in its range; it keeps its property index.
 pub fn pieces_of(f: &FaceFeature, min_order: u8, max_order: u8) -> impl Iterator<Item = Piece> + '_ {
+    pieces_of_sized(f, min_order, max_order, None)
+}
+
+/// The smallest area a polygon may have at zoom `k` below `max_order`, in square pixels of the
+/// 4096 grid, from `(zoom, pixels)` thresholds of a 256-pixel tile (see `Class::min_px`).
+pub fn min_area_at(k: u8, min_px: Option<&[(u8, f64)]>) -> f64 {
+    match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
+        Some((_, px)) => (px * EXTENT / 256.0).powi(2),
+        None => LOW_ZOOM_MIN_AREA_PX,
+    }
+}
+
+/// [`pieces_of`] with the feature's own minimum size below the highest zoom.
+pub fn pieces_of_sized<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>) -> impl Iterator<Item = Piece> + 'a {
     (f.min.max(min_order)..=f.max.min(max_order)).flat_map(move |k| {
-        let min_area = if k < max_order { LOW_ZOOM_MIN_AREA_PX } else { MIN_AREA_PX };
+        let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
         cut_with_min_area(f, k, min_area).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom }))
     })
 }
@@ -261,7 +275,7 @@ pub fn join_lines(ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
 /// Keep at most `limit` point features per grid cell (`grid_cells x grid_cells` across the 4096
 /// tile) in `layer_id`, ranked by descending integer `population` attribute (then coordinates for
 /// determinism). Features in all other layers are left untouched.
-pub fn thin_point_labels(fs: Vec<TileFeature>, props: &[Props], layer_id: u8, grid_cells: i32, limit: usize) -> Vec<TileFeature> {
+pub fn thin_point_labels<P: PropsRef + ?Sized>(fs: Vec<TileFeature>, props: &P, layer_id: u8, grid_cells: i32, limit: usize) -> Vec<TileFeature> {
     use crate::props::Val;
     if grid_cells <= 0 || limit == 0 {
         return fs;
@@ -272,7 +286,7 @@ pub fn thin_point_labels(fs: Vec<TileFeature>, props: &[Props], layer_id: u8, gr
     for f in fs {
         if f.layer == layer_id {
             if let TileGeom::Point(pt) = f.geom {
-                let pop = match props.get(f.props as usize).and_then(|p| p.get("population")) {
+                let pop = match props.props_ref(f.props).get("population") {
                     Some(Val::Int(n)) => *n,
                     _ => 0,
                 };
@@ -593,7 +607,7 @@ pub fn encode_with(features: &[TileFeature], props: &[Props], profile: MltProfil
 
 /// A tile's features as MLT, with the given profile; a feature's layer is named by its index in
 /// `layers`.
-pub fn encode_layers(features: &[TileFeature], props: &[Props], profile: MltProfile, layers: &[&str]) -> Result<Vec<u8>> {
+pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, profile: MltProfile, layers: &[&str]) -> Result<Vec<u8>> {
     let mut out = vec![];
     let cfg = profile.config();
     for (li, name) in layers.iter().enumerate() {
@@ -606,7 +620,7 @@ pub fn encode_layers(features: &[TileFeature], props: &[Props], profile: MltProf
         // by the first value found.
         let mut kinds: Vec<Option<PropKind>> = vec![None; KEYS.len()];
         for f in &fs {
-            for a in props[f.props as usize].attrs.iter().filter(|a| !a.key.starts_with('_')) {
+            for a in props.props_ref(f.props).attrs.iter().filter(|a| !a.key.starts_with('_')) {
                 let k = &mut kinds[key_id(a.key) as usize];
                 if k.is_none() {
                     *k = Some(match a.val {
@@ -625,7 +639,7 @@ pub fn encode_layers(features: &[TileFeature], props: &[Props], profile: MltProf
             }
         }
         for f in fs {
-            let p = &props[f.props as usize];
+            let p = props.props_ref(f.props);
             let gt = match &f.geom {
                 TileGeom::Point(_) => GeometryType::Point,
                 TileGeom::Lines(l) if l.len() == 1 => GeometryType::LineString,

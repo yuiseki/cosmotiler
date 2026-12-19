@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use cosmotiler::core::projection::WebMercator;
 use cosmotiler::osm;
-use cosmotiler::props::{Props, Val};
+use cosmotiler::props::{Props, TileProps, Val};
 use cosmotiler::schema::{self, Class, Draw, Made, Schema, Shape};
 use cosmotiler::spill::Spill;
 use cosmotiler::tiler;
@@ -43,7 +43,7 @@ const NAMED_LAYERS: [&str; 3] = ["land", "sea", "named"];
 
 fn named(t: &[(&str, &str)], draw: Draw) -> Made {
     let Some(n) = t.iter().find(|(k, _)| *k == "name").map(|(_, v)| *v) else { return vec![] };
-    vec![(Class { layer: 2, props: Props::new().with("name", n), min: 0, max: u8::MAX }, draw)]
+    vec![(Class { layer: 2, props: Props::new().with("name", n), min: 0, max: u8::MAX, min_px: None }, draw)]
 }
 
 impl Schema for Named {
@@ -63,10 +63,10 @@ impl Schema for Named {
         named(t, Draw::Centroid)
     }
     fn land(&self) -> Option<Class> {
-        Some(Class { layer: 0, props: Props::new(), min: 0, max: u8::MAX })
+        Some(Class { layer: 0, props: Props::new(), min: 0, max: u8::MAX, min_px: None })
     }
     fn ocean(&self) -> Option<Class> {
-        Some(Class { layer: 1, props: Props::new(), min: 0, max: u8::MAX })
+        Some(Class { layer: 1, props: Props::new(), min: 0, max: u8::MAX, min_px: None })
     }
     fn geojson_layer(&self) -> &'static str {
         "named"
@@ -104,12 +104,12 @@ fn shortbread_thins_place_labels_below_the_top_zoom_and_others_leave_tiles_alone
     let props = vec![Props::new().with("population", 100i64), Props::new().with("population", 5000i64)];
     let pl = layer("place_labels");
     let fs = || vec![TileFeature { layer: pl, props: 0, geom: TileGeom::Point([10, 10]) }, TileFeature { layer: pl, props: 1, geom: TileGeom::Point([20, 20]) }];
-    let low = Shortbread.tile(10, 14, fs(), &props);
+    let low = Shortbread.tile(10, 14, fs(), &mut TileProps::new(&props));
     assert_eq!(low.len(), 1);
     assert_eq!(low[0].props, 1);
-    assert_eq!(Shortbread.tile(14, 14, fs(), &props).len(), 2);
-    assert_eq!(EqualTiles.tile(10, 14, fs(), &props).len(), 2);
-    assert_eq!(Named.tile(10, 14, fs(), &props).len(), 2);
+    assert_eq!(Shortbread.tile(14, 14, fs(), &mut TileProps::new(&props)).len(), 2);
+    assert_eq!(EqualTiles.tile(10, 14, fs(), &mut TileProps::new(&props)).len(), 2);
+    assert_eq!(Named.tile(10, 14, fs(), &mut TileProps::new(&props)).len(), 2);
 }
 
 #[test]

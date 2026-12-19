@@ -13,9 +13,13 @@ mod aerodrome_label;
 mod aeroway;
 mod building;
 pub mod housenumber;
+mod landcover;
+mod landuse;
+mod mountain_peak;
+mod park;
 pub mod util;
 
-use crate::vector::props::Props;
+use crate::vector::props::TileProps;
 use crate::vector::schema::{Made, Schema, Shape};
 use crate::vector::tiler::TileFeature;
 
@@ -58,7 +62,10 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
     building::make(t, g, out);
     aerodrome_label::make(t, g, out);
     housenumber::make(t, g, out);
-    let _ = shape;
+    landcover::make(t, g, out);
+    landuse::make(t, g, out);
+    mountain_peak::make(t, g, out);
+    park::make(t, g, shape, out);
 }
 
 /// The OpenMapTiles schema.
@@ -88,19 +95,23 @@ impl Schema for OpenMapTiles {
     }
     fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
         let mut out = vec![];
-        if matches!(util::v(t, "type"), Some("multipolygon")) {
+        if matches!(util::v(t, "type"), Some("multipolygon" | "boundary")) {
             each(t, Geom::Polygon, shape, &mut out);
         }
         out
     }
     fn measures_area(&self) -> bool {
-        false
+        true
     }
     fn geojson_layer(&self) -> &'static str {
         "landuse"
     }
-    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
-        let _ = (zoom, max_zoom);
-        housenumber::tile(features, props)
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
+        let mut fs = housenumber::tile(features, props);
+        if zoom <= 13 {
+            fs = util::label_grid(fs, props, layer("mountain_peak"), 100.0, Some(5), true);
+        }
+        let _ = max_zoom;
+        util::label_grid(fs, props, layer("park"), 100.0, None, true)
     }
 }

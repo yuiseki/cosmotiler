@@ -26,5 +26,5 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     if let Some(r) = v(t, "ref") {
         p.set("ref", r, 0);
     }
-    out.push((Class { layer: layer("aeroway"), props: p, min, max: u8::MAX }, draw));
+    out.push((Class { layer: layer("aeroway"), props: p, min, max: u8::MAX, min_px: None }, draw));
 }

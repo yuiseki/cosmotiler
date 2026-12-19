@@ -20,8 +20,8 @@ use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::NodeStore;
 use crate::spill::Spill;
 use crate::schema::{Draw, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
-use crate::vector::geom::{area_m2, centroid, centroid_if_convex, point_on_surface};
-use crate::tiler::{Piece, pieces_of, project_one_with};
+use crate::vector::geom::{area_m2, area_world, centroid, centroid_if_convex, point_on_surface};
+use crate::tiler::{Piece, pieces_of_sized, project_one_with};
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -249,7 +249,7 @@ fn cut_features(proj: &dyn crate::core::projection::TileProjection, features: &[
         let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
         for ff in &ffs {
-            o.pieces.extend(pieces_of(ff, min, max));
+            o.pieces.extend(pieces_of_sized(ff, min, max, f.class.min_px));
         }
     }
 }
@@ -505,7 +505,7 @@ pub fn read_schema(
                                 let pts: Vec<Pt> = raw.iter().map(|&[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7]).collect();
                                 let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
                                 let made = if schema.measures_area() && !polys.is_empty() {
-                                    schema.way(&t, shape(area_m2(&polys)))
+                                    schema.way(&t, Shape { area_world: area_world(&polys), ..shape(area_m2(&polys)) })
                                 } else {
                                     made
                                 };
@@ -606,8 +606,8 @@ pub fn read_schema(
                     return None;
                 }
                 let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
-                let area = if schema.measures_area() { area_m2(&polys) } else { 0.0 };
-                let made = schema.relation(&t, Shape::polygon(area));
+                let (area, world) = if schema.measures_area() { (area_m2(&polys), area_world(&polys)) } else { (0.0, 0.0) };
+                let made = schema.relation(&t, Shape { area_world: world, ..Shape::polygon(area) });
                 Some(made.into_iter().map(|(class, draw)| Feature { geom: drawn(draw, &polys[0].0, &polys), class }).collect())
             })
             .collect();

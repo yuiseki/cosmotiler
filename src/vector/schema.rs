@@ -19,7 +19,7 @@
 //! Still to come with OpenMapTiles and Protomaps, which need them: tags of route relations handed
 //! to their member ways, and sources beyond OpenStreetMap (Natural Earth).
 
-pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, Val};
+pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, TileProps, Val};
 pub use crate::vector::schemas::equaltiles::EqualTiles;
 pub use crate::vector::schemas::openmaptiles::OpenMapTiles;
 pub use crate::vector::schemas::shortbread::Shortbread;
@@ -33,6 +33,10 @@ pub struct Class {
     pub props: Props,
     pub min: u8,
     pub max: u8,
+    /// Below the run's highest zoom, polygons smaller than this many pixels (of a 256-pixel tile)
+    /// square are left out: `(zoom, pixels)` thresholds, each applying up to its zoom, as
+    /// Planetiler's minimum pixel size. None: the tiler's default.
+    pub min_px: Option<&'static [(u8, f64)]>,
 }
 
 /// Tag lookup over a way's or node's tags.
@@ -55,6 +59,8 @@ pub struct Shape {
     pub polygon: bool,
     /// For a polygon, its area on the sphere in m².
     pub area_m2: f64,
+    /// For a polygon, its area in Web Mercator, the world being 1 by 1 (Planetiler's area).
+    pub area_world: f64,
 }
 
 impl Shape {
@@ -74,6 +80,7 @@ impl Shape {
             line: (!closed || area_tag != Some("yes")) && points >= 2,
             polygon: closed && area_tag != Some("no") && points >= 4,
             area_m2,
+            area_world: 0.0,
         }
     }
 }
@@ -135,7 +142,7 @@ pub trait Schema: Sync {
     fn geojson_layer(&self) -> &'static str;
     /// A tile's features before they are encoded, at `zoom` of a run up to `max_zoom`: for work
     /// across the features of a tile, such as thinning labels. Left as they are by default.
-    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
         let _ = (zoom, max_zoom, props);
         features
     }

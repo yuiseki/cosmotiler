@@ -15,7 +15,7 @@ use cosmotiler::core::projection::{Healpix, TileProjection, WebMercator};
 use cosmotiler::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
 use cosmotiler::raster::grid::Resampling;
 use cosmotiler::raster::tiler::{RasterOptions, build_dem, build_imagery};
-use cosmotiler::vector::schema::{self as schemas, Schema};
+use cosmotiler::vector::schema::{self as schemas, Schema, TileProps};
 use cosmotiler::vector::spill::Spill;
 use cosmotiler::vector::sources::{geojson, osm};
 use cosmotiler::vector::tiler;
@@ -246,7 +246,8 @@ fn run_vector(args: &[String]) -> Result<()> {
                 .into_par_iter()
                 .map(|(key, mut fs)| -> Result<_> {
                     // The schema's work across the features of the tile.
-                    fs = schema.tile(key.0, max, fs, &tprops);
+                    let mut tile_props = TileProps::new(&tprops);
+                    fs = schema.tile(key.0, max, fs, &mut tile_props);
                     let count = fs.len();
                     let key = if mercator {
                         let (z, x, y) = tiler::to_xyz(key, &mut fs);
@@ -255,7 +256,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                         key
                     };
                     let t2 = Instant::now();
-                    let mlt = tiler::encode_layers(&fs, &tprops, mlt_profile, schema.layers())?;
+                    let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;

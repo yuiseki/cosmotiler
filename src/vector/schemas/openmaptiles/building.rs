@@ -53,5 +53,5 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     if let Some(c) = colour {
         p.set("colour", c, 14);
     }
-    out.push((Class { layer: layer("building"), props: p, min: 13, max: u8::MAX }, Draw::Polygon));
+    out.push((Class { layer: layer("building"), props: p, min: 13, max: u8::MAX, min_px: None }, Draw::Polygon));
 }

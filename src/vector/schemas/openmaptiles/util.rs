@@ -1,6 +1,9 @@
 //! What the layers share: tag lookups, names, elevations and lengths with units.
 
-use crate::vector::props::Props;
+use std::collections::HashMap;
+
+use crate::vector::props::{Props, TileProps};
+use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// The value of a tag, an empty one counting as none.
 pub fn v<'a>(t: &[(&'a str, &'a str)], k: &str) -> Option<&'a str> {
@@ -208,4 +211,41 @@ pub fn elevation(p: &mut Props, ele: Option<&str>) {
         p.set("ele", (m + 0.5).floor() as i64, 0);
         p.set("ele_ft", (m * 3.2808399 + 0.5).floor() as i64, 0);
     }
+}
+
+/// Planetiler's label grid over the points of `layer` in a tile: sorted by `_sort`, highest first
+/// (ties in the order they come), in cells of `px` pixels of a 256-pixel tile; at most `limit`
+/// kept in each cell, and with `rank`, each kept point given its place in its cell as `rank`
+/// (unless it has one).
+pub fn label_grid(features: Vec<TileFeature>, props: &mut TileProps<'_>, layer: u8, px: f64, limit: Option<usize>, rank: bool) -> Vec<TileFeature> {
+    if !features.iter().any(|f| f.layer == layer && matches!(f.geom, TileGeom::Point(_))) {
+        return features;
+    }
+    let cell = (px * 16.0).max(1.0);
+    let (mut points, mut out): (Vec<TileFeature>, Vec<TileFeature>) = features.into_iter().partition(|f| f.layer == layer && matches!(f.geom, TileGeom::Point(_)));
+    let sort = |f: &TileFeature, p: &TileProps<'_>| p.get(f.props).int("_sort").unwrap_or(0);
+    points.sort_by_key(|f| std::cmp::Reverse(sort(f, props)));
+    let mut counts: HashMap<(i64, i64), usize> = HashMap::new();
+    let mut ranked: HashMap<(u32, usize), u32> = HashMap::new();
+    for mut f in points {
+        let TileGeom::Point([x, y]) = f.geom else { unreachable!() };
+        let c = counts.entry(((x as f64 / cell).floor() as i64, (y as f64 / cell).floor() as i64)).or_insert(0);
+        *c += 1;
+        if limit.is_some_and(|l| *c > l) {
+            continue;
+        }
+        if rank && props.get(f.props).get("rank").is_none() {
+            let n = *c;
+            f.props = match ranked.get(&(f.props, n)) {
+                Some(id) => *id,
+                None => {
+                    let id = props.add(props.get(f.props).clone().with("rank", n as i64));
+                    ranked.insert((f.props, n), id);
+                    id
+                }
+            };
+        }
+        out.push(f);
+    }
+    out
 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::util::v;
 use super::{Geom, layer};
-use crate::vector::props::Props;
+use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Class, Draw, Made};
 use crate::vector::tiler::TileFeature;
 
@@ -36,11 +36,11 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     let partition = format!("{}{}{}", v(t, "addr:street").unwrap_or(""), v(t, "addr:block_number").unwrap_or(""), n);
     let p = Props::new().with("housenumber", n).with("_partition", partition).with("_has_name", v(t, "name").is_some());
     let draw = if g == Geom::Point { Draw::Point } else { Draw::CentroidIfConvex };
-    out.push((Class { layer: layer("housenumber"), props: p, min: 14, max: u8::MAX }, draw));
+    out.push((Class { layer: layer("housenumber"), props: p, min: 14, max: u8::MAX, min_px: None }, draw));
 }
 
 /// One house number of each street (and block) in the tile: the first without a name, else the first.
-pub(super) fn tile(features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
+pub(super) fn tile(features: Vec<TileFeature>, props: &TileProps<'_>) -> Vec<TileFeature> {
     let l = layer("housenumber");
     if !features.iter().any(|f| f.layer == l) {
         return features;
@@ -52,7 +52,7 @@ pub(super) fn tile(features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeatu
             out.push(f);
             continue;
         }
-        let p = &props[f.props as usize];
+        let p = props.get(f.props);
         let key = p.str("_partition").unwrap_or("");
         match seen.get(key) {
             None => {
@@ -60,7 +60,7 @@ pub(super) fn tile(features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeatu
                 out.push(f);
             }
             Some(&i) => {
-                if p.bool("_has_name") == Some(false) && props[out[i].props as usize].bool("_has_name") == Some(true) {
+                if p.bool("_has_name") == Some(false) && props.get(out[i].props).bool("_has_name") == Some(true) {
                     out[i] = f;
                 }
             }
