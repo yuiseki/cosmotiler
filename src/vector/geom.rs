@@ -567,12 +567,20 @@ pub fn point_on_surface(polys: &[Polygon]) -> Pt {
     let Some(p) = polys.iter().max_by(|a, b| net(a).total_cmp(&net(b))) else { return [0.0, 0.0] };
     let (o, hs) = p;
     let (y0, y1) = o.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+    if !y0.is_finite() || !y1.is_finite() || y1 <= y0 {
+        return o[0];
+    }
     let mut y = (y0 + y1) / 2.0;
     // Off any vertex, so that each crossing is counted once.
     let all = || std::iter::once(o).chain(hs.iter()).flat_map(|r| r.iter());
-    let eps = (y1 - y0).max(1e-12) * 1e-9;
+    let mut eps = ((y1 - y0) * 1e-9).max(y.abs() * f64::EPSILON * 4.0).max(f64::MIN_POSITIVE);
     while all().any(|q| q[1] == y) {
-        y += eps;
+        let next = y + eps;
+        if next >= y1 || next == y {
+            return o[0];
+        }
+        y = next;
+        eps *= 2.0;
     }
     let mut xs: Vec<f64> = vec![];
     for r in std::iter::once(o).chain(hs.iter()) {

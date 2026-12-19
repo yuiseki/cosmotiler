@@ -88,3 +88,17 @@ fn centroid_if_convex_is_the_centroid_of_a_convex_polygon() {
     let tri = vec![[0.0, 0.0], [3.0, 0.0], [0.0, 3.0], [0.0, 0.0]];
     assert_eq!(centroid_if_convex(&[(tri.clone(), vec![])]), centroid(&[(tri, vec![])]));
 }
+
+#[test]
+fn point_on_surface_terminates_on_degenerate_flat_and_thin_polygons() {
+    // Regression: flat horizontal polygon at non-zero latitude previously looped forever because
+    // y + 1e-21 == y in f64.
+    let flat = vec![[139.7, 35.68], [139.8, 35.68], [139.75, 35.68], [139.7, 35.68]];
+    let p = point_on_surface(&[(flat.clone(), vec![])]);
+    assert_eq!(p, flat[0]);
+
+    // Ultra-thin polygon with midpoint landing on a vertex at high magnitude y.
+    let thin = vec![[139.7, 35.68], [139.8, 35.68 + 1e-10], [139.75, 35.68 + 2e-10], [139.7, 35.68]];
+    let p2 = point_on_surface(&[(thin, vec![])]);
+    assert!(p2[0].is_finite() && p2[1].is_finite());
+}
