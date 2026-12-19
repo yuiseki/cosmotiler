@@ -138,3 +138,52 @@ fn openmaptiles_reads_lengths_names_and_house_numbers_as_planetiler_does() {
     assert_eq!(p.str("name_int"), Some("Tokyo"));
     assert_eq!(p.str("name:ja"), Some("東京"));
 }
+
+#[test]
+fn openmaptiles_reads_ways_with_their_route_and_boundary_relations() {
+    use cosmotiler::openmaptiles::{OpenMapTiles, layer};
+    use cosmotiler::schema::Member;
+    let of = |made: &Made, name: &str| -> Vec<(Props, u8)> { made.iter().filter(|(c, _)| c.layer == layer(name)).map(|(c, _)| (c.props.clone(), c.min)).collect() };
+    let s = OpenMapTiles;
+
+    // A motorway of the Interstate network: network and ref from the relation, from zoom 4;
+    // layer only from zoom 9.
+    let route = [("type", "route"), ("route", "road"), ("network", "US:I"), ("ref", "95")];
+    assert!(s.reads_members(&route));
+    let rels = [Member { id: 1, role: "", tags: &route }];
+    let made = s.way_in(&[("highway", "motorway"), ("ref", "I 95"), ("layer", "1"), ("oneway", "yes")], Shape::line(), &rels);
+    let roads = of(&made, "transportation");
+    assert_eq!(roads.len(), 1);
+    let (p, min) = &roads[0];
+    assert_eq!(*min, 4);
+    assert_eq!(p.str("class"), Some("motorway"));
+    assert_eq!(p.str("network"), Some("us-interstate"));
+    assert!(p.at(8).get("layer").is_none());
+    assert_eq!(p.at(9).get("layer"), Some(&Val::Int(1)));
+    assert!(p.at(11).get("oneway").is_none());
+    assert_eq!(p.at(12).get("oneway"), Some(&Val::Int(1)));
+    let names = of(&made, "transportation_name");
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].0.str("ref"), Some("95"));
+    assert_eq!(names[0].0.str("route_1_network"), Some("US:I"));
+    assert_eq!(names[0].1, 6);
+
+    // A path: zoom 14 alone, 13 with a name, 12 in a regional hiking route.
+    let path = |t: &[(&str, &str)], rels: &[Member<'_>]| of(&s.way_in(t, Shape::line(), rels), "transportation")[0].1;
+    assert_eq!(path(&[("highway", "path")], &[]), 14);
+    assert_eq!(path(&[("highway", "path"), ("name", "Sentier")], &[]), 13);
+    let hiking = [("type", "route"), ("route", "hiking"), ("network", "rwn")];
+    assert_eq!(path(&[("highway", "path")], &[Member { id: 2, role: "", tags: &hiking }]), 12);
+
+    // A border of a state and a city: the lowest admin level, from zoom 5.
+    let state = [("type", "boundary"), ("boundary", "administrative"), ("admin_level", "4")];
+    let city = [("type", "boundary"), ("boundary", "administrative"), ("admin_level", "8")];
+    assert!(s.reads_members(&state));
+    let made = s.way_in(&[], Shape::line(), &[Member { id: 3, role: "outer", tags: &city }, Member { id: 4, role: "outer", tags: &state }]);
+    let borders = of(&made, "boundary");
+    assert_eq!(borders.len(), 1);
+    assert_eq!(borders[0].0.get("admin_level"), Some(&Val::Int(4)));
+    assert_eq!(borders[0].1, 5);
+    // Not a member of any: no border.
+    assert!(of(&s.way(&[], Shape::line()), "boundary").is_empty());
+}

@@ -218,13 +218,13 @@ fn line(p: Props, min: u8) -> (Class, Draw) {
     (Class { layer: layer("transportation"), props: p, min, max: u8::MAX, min_px: None }, Draw::Line)
 }
 
-fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], out: &mut Made) {
-    if truthy(t, "area") {
-        return;
-    }
-    let Some(class) = highway_class(t) else { return };
+fn link(h: Option<&str>) -> bool {
+    h.is_some_and(|h| h.ends_with("_link"))
+}
+
+/// The zoom a road of this class starts at, with the routes it belongs to.
+pub fn min_zoom(t: &[(&str, &str)], class: &str, routes: &[Route<'_>]) -> Option<u8> {
     let hw = v(t, "highway");
-    let link = |h: Option<&str>| h.is_some_and(|h| h.ends_with("_link"));
     let route_rank = routes.iter().map(|r| r.rank).fold(3, i64::min);
     let networks = || routes.iter().filter_map(|r| r.network_type);
     let z5_trunk_networks = ["ca-transcanada", "ca-provincial-arterial", "us-interstate", "us-highway", "gb-motorway", "gb-trunk", "ie-motorway", "ie-national", "e-road", "a-road"].map(nt);
@@ -262,7 +262,16 @@ fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], out: &mut Made) {
     if link(hw) || link(v(t, "construction")) {
         min = min.map(|m| m.max(9));
     }
-    let Some(min) = min else { return };
+    min
+}
+
+fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], out: &mut Made) {
+    if truthy(t, "area") {
+        return;
+    }
+    let Some(class) = highway_class(t) else { return };
+    let hw = v(t, "highway");
+    let Some(min) = min_zoom(t, class, routes) else { return };
     let ramp_tag = truthy(t, "ramp");
     let expressway = truthy(t, "expressway") && hw != Some("motorway") && !(ramp_tag || link(hw));
     let mut p = Props::new().with("class", class);

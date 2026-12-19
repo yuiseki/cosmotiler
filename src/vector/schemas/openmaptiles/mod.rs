@@ -21,6 +21,7 @@ mod park;
 mod place;
 mod poi;
 mod transportation;
+mod transportation_name;
 mod water;
 pub mod water_name;
 mod waterway;
@@ -80,6 +81,7 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], out: &mu
     place::make(t, g, shape, out);
     boundary::make(t, g, out);
     transportation::make(t, g, shape, rels, out);
+    transportation_name::make(t, g, rels, out);
     if g == Geom::Line && !rels.is_empty() {
         boundary::way_in(t, g, rels, out);
     }
@@ -134,6 +136,7 @@ impl Schema for OpenMapTiles {
     }
     fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
         let mut fs = housenumber::tile(features, props);
+        fs = transportation_name::tile(zoom, fs, props);
         if zoom <= 13 {
             fs = util::label_grid(fs, props, layer("mountain_peak"), 100.0, Some(5), true);
         }
