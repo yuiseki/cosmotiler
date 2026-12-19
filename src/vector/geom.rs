@@ -655,3 +655,17 @@ pub fn area_m2_with_radius(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)], radius
 pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
     area_m2_with_radius(polys, 6_371_008.8)
 }
+
+/// A polygon's area in Web Mercator with the world a 1 by 1 square (as Planetiler's
+/// `SourceFeature.area()`), from rings of longitude/latitude in degrees, holes subtracted.
+pub fn area_world(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
+    let merc = |p: &[f64; 2]| {
+        let lat = p[1].clamp(-85.051_128_78, 85.051_128_78).to_radians();
+        [p[0] / 360.0 + 0.5, 0.5 - (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln() / (2.0 * std::f64::consts::PI)]
+    };
+    let ring = |r: &[[f64; 2]]| -> f64 {
+        let pts: Vec<[f64; 2]> = r.iter().map(merc).collect();
+        (pts.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>() / 2.0).abs()
+    };
+    polys.iter().map(|(o, hs)| ring(o) - hs.iter().map(|h| ring(h)).sum::<f64>()).sum()
+}

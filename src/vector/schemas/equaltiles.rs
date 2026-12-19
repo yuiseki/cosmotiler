@@ -89,7 +89,7 @@ pub fn line(t: &(impl Tags + ?Sized)) -> Option<Class> {
             "stream" | "drain" | "ditch" => ("stream", 11),
             _ => return None,
         };
-        return Some(Class { layer: WATER, props: base(t, kind, Some(w), 9), min, max: u8::MAX });
+        return Some(Class { layer: WATER, props: base(t, kind, Some(w), 9), min, max: u8::MAX, min_px: None });
     }
     None
 }
@@ -108,24 +108,24 @@ fn road(t: &(impl Tags + ?Sized), kind: &str, detail: &str, min: u8) -> Class {
     if t.get("tunnel").is_some_and(|v| v != "no") {
         p.set("is_tunnel", true, 0);
     }
-    Class { layer: ROADS, props: p, min, max: u8::MAX }
+    Class { layer: ROADS, props: p, min, max: u8::MAX, min_px: None }
 }
 
 /// A closed way or a multipolygon relation that is an area.
 pub fn area(t: &(impl Tags + ?Sized)) -> Option<Class> {
     if t.get("natural") == Some("water") || t.get("waterway") == Some("riverbank") || t.get("landuse") == Some("reservoir") || t.get("landuse") == Some("basin") {
         let detail = t.get("water").or(t.get("landuse")).unwrap_or("lake");
-        return Some(Class { layer: WATER, props: base(t, "water", Some(detail), 9), min: 4, max: u8::MAX });
+        return Some(Class { layer: WATER, props: base(t, "water", Some(detail), 9), min: 4, max: u8::MAX, min_px: None });
     }
     if t.get("natural") == Some("bay") {
-        return Some(Class { layer: WATER, props: base(t, "water", Some("bay"), 9), min: 4, max: u8::MAX });
+        return Some(Class { layer: WATER, props: base(t, "water", Some("bay"), 9), min: 4, max: u8::MAX, min_px: None });
     }
     let landuse = t.get("landuse").or_else(|| match t.get("natural") {
         Some(v @ ("wood" | "scrub" | "grassland" | "wetland" | "heath" | "sand" | "beach" | "glacier" | "bare_rock")) => Some(v),
         _ => None,
     });
     if let Some(l) = landuse {
-        return Some(Class { layer: LANDUSE, props: base(t, l, None, 12), min: 6, max: 10 });
+        return Some(Class { layer: LANDUSE, props: base(t, l, None, 12), min: 6, max: 10, min_px: None });
     }
     None
 }
@@ -143,10 +143,10 @@ pub fn place(t: &(impl Tags + ?Sized)) -> Option<Class> {
         _ => return None,
     };
     t.get("name")?;
-    Some(Class { layer: PLACES, props: base(t, "locality", Some(p), 0), min, max: u8::MAX })
+    Some(Class { layer: PLACES, props: base(t, "locality", Some(p), 0), min, max: u8::MAX, min_px: None })
 }
 
 /// Land, made from the coastlines (Norder 4 to 9, as in the published bundle).
 pub fn earth() -> Class {
-    Class { layer: EARTH, props: Props::new().with("kind", "earth"), min: 4, max: 9 }
+    Class { layer: EARTH, props: Props::new().with("kind", "earth"), min: 4, max: 9, min_px: None }
 }

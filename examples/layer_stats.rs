@@ -1,0 +1,248 @@
+//! Count the features of a PMTiles archive of MLT tiles by layer, zoom and the values of the
+//! attributes that classify them, and compare two archives side by side.
+//!
+//! ```sh
+//! cargo run --release --example layer_stats -- ours.pmtiles [theirs.pmtiles] [--keys class,subclass]
+//! ```
+//!
+//! With two archives it prints, per layer, the features at each zoom and of each value of the keys,
+//! in both, with the ratio of the first to the second: the measure a schema is brought to agree
+//! with another tiler's output by (`--zoom z` for one zoom only; `--length` compares lines by their length in pixels). `--parts` counts the parts of multi-geometries one by one, so
+//! that tilers that merge features differently can be compared.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+
+use anyhow::{Context, Result, bail};
+use mlt_core::geojson::FeatureCollection;
+use mlt_core::{Decoder, Parser};
+
+/// Keys whose values classify features in the schemas we compare.
+const KEYS: &[&str] = &["class", "subclass", "kind", "admin_level", "brunnel", "rank", "network", "ramp", "oneway", "level", "layer", "maritime", "disputed", "intermittent", "capital", "iso_a2"];
+
+fn varint(b: &[u8], i: &mut usize) -> Result<u64> {
+    let mut v = 0u64;
+    for s in (0..64).step_by(7) {
+        let c = *b.get(*i).context("truncated varint")?;
+        *i += 1;
+        v |= u64::from(c & 0x7f) << s;
+        if c < 0x80 {
+            return Ok(v);
+        }
+    }
+    bail!("varint too long")
+}
+
+fn inflate(b: &[u8], compression: u8) -> Result<Vec<u8>> {
+    Ok(match compression {
+        0 | 1 => b.to_vec(),
+        2 => {
+            let mut out = vec![];
+            flate2::read::GzDecoder::new(b).read_to_end(&mut out)?;
+            out
+        }
+        c => bail!("compression {c} is not read here"),
+    })
+}
+
+fn zoom_of(id: u64) -> u8 {
+    let (mut z, mut acc) = (0u8, 0u64);
+    while acc + (1u64 << (2 * z)) <= id {
+        acc += 1u64 << (2 * z);
+        z += 1;
+    }
+    z
+}
+
+/// Every tile of the archive: (zoom, offset, length), one per tile id.
+fn tiles(b: &[u8]) -> Result<(Vec<(u8, u64, u64)>, u8, u64)> {
+    if &b[..7] != b"PMTiles" || b[7] != 3 {
+        bail!("not a PMTiles v3 archive");
+    }
+    let u = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let (root, root_len, leaf, data) = (u(8), u(16), u(40), u(56));
+    let (internal, tile_c) = (b[97], b[98]);
+    let mut out = vec![];
+    let mut stack = vec![(root, root_len)];
+    let mut first = true;
+    while let Some((off, len)) = stack.pop() {
+        let base = if first { 0 } else { leaf };
+        first = false;
+        let d = inflate(&b[(base + off) as usize..(base + off + len) as usize], internal)?;
+        let mut i = 0;
+        let n = varint(&d, &mut i)? as usize;
+        let mut ids = Vec::with_capacity(n);
+        let mut last = 0;
+        for _ in 0..n {
+            last += varint(&d, &mut i)?;
+            ids.push(last);
+        }
+        let runs: Vec<u64> = (0..n).map(|_| varint(&d, &mut i)).collect::<Result<_>>()?;
+        let lens: Vec<u64> = (0..n).map(|_| varint(&d, &mut i)).collect::<Result<_>>()?;
+        let mut offs = Vec::with_capacity(n);
+        for k in 0..n {
+            let v = varint(&d, &mut i)?;
+            offs.push(if v == 0 && k > 0 { offs[k - 1] + lens[k - 1] } else { v.saturating_sub(1) });
+        }
+        for k in 0..n {
+            if runs[k] == 0 {
+                stack.push((offs[k], lens[k]));
+            } else {
+                for r in 0..runs[k] {
+                    out.push((zoom_of(ids[k] + r), offs[k], lens[k]));
+                }
+            }
+        }
+    }
+    Ok((out, tile_c, data))
+}
+
+#[derive(Default)]
+struct Stats {
+    /// layer -> zoom -> features
+    by_zoom: BTreeMap<String, BTreeMap<u8, u64>>,
+    /// layer -> "key=value" -> features, all zooms
+    by_value: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8>, length: bool) -> Result<Stats> {
+    let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
+    let (ts, comp, data) = tiles(&b)?;
+    let mut decoded: HashMap<u64, FeatureCollection> = HashMap::new();
+    let mut s = Stats::default();
+    for (z, off, len) in ts {
+        if zoom.is_some_and(|only| only as u64 != z as u64) {
+            continue;
+        }
+        if !decoded.contains_key(&off) {
+            let raw = inflate(&b[(data + off) as usize..(data + off + len) as usize], comp)?;
+            let mut parser = Parser::default();
+            let mut dec = Decoder::default();
+            let layers = parser.parse_layers(&raw).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let parsed: Vec<_> = layers.into_iter().map(|l| l.decode_all(&mut dec)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            decoded.insert(off, FeatureCollection::from_layers(parsed, &mut dec).map_err(|e| anyhow::anyhow!("{e:?}"))?);
+        }
+        for f in &decoded[&off].features {
+            let layer = f.properties.get("_layer").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+            let extent = f.properties.get("_extent").and_then(|v| v.as_f64()).unwrap_or(4096.0) as i32;
+            // Whether a part's bounding box overlaps the tile itself.
+            let inside = |cs: &mut dyn Iterator<Item = geo_types::Coord<i32>>| {
+                if buffer {
+                    return true;
+                }
+                let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                for c in cs {
+                    (x0, y0, x1, y1) = (x0.min(c.x), y0.min(c.y), x1.max(c.x), y1.max(c.y));
+                }
+                if x0 == x1 && y0 == y1 {
+                    return (0..extent).contains(&x0) && (0..extent).contains(&y0);
+                }
+                x1 > 0 && x0 < extent && y1 > 0 && y0 < extent
+            };
+            use geo_types::Geometry as G;
+            let counted: Vec<bool> = match &f.geometry {
+                G::Point(p) => vec![inside(&mut std::iter::once(p.0))],
+                G::MultiPoint(m) => m.0.iter().map(|p| inside(&mut std::iter::once(p.0))).collect(),
+                G::LineString(l) => vec![inside(&mut l.0.iter().copied())],
+                G::MultiLineString(m) => m.0.iter().map(|l| inside(&mut l.0.iter().copied())).collect(),
+                G::Polygon(p) => vec![inside(&mut p.exterior().0.iter().copied())],
+                G::MultiPolygon(m) => m.0.iter().map(|p| inside(&mut p.exterior().0.iter().copied())).collect(),
+                _ => vec![true],
+            };
+            let k = counted.iter().filter(|c| **c).count() as u64;
+            if k == 0 {
+                continue;
+            }
+            // With --length, lines count by their length in pixels inside the tile (each segment
+            // by its middle), and other geometries not at all.
+            let seg_px = |l: &geo_types::LineString<i32>| -> f64 {
+                l.0.windows(2)
+                    .filter(|w| {
+                        let (mx, my) = ((w[0].x + w[1].x) / 2, (w[0].y + w[1].y) / 2);
+                        buffer || ((0..extent).contains(&mx) && (0..extent).contains(&my))
+                    })
+                    .map(|w| (((w[1].x - w[0].x) as f64).powi(2) + ((w[1].y - w[0].y) as f64).powi(2)).sqrt() * 256.0 / extent as f64)
+                    .sum()
+            };
+            let n = if length {
+                match &f.geometry {
+                    G::LineString(l) => seg_px(l).round() as u64,
+                    G::MultiLineString(m) => m.0.iter().map(seg_px).sum::<f64>().round() as u64,
+                    _ => continue,
+                }
+            } else if parts {
+                k
+            } else {
+                1
+            };
+            *s.by_zoom.entry(layer.clone()).or_default().entry(z).or_default() += n;
+            let vals = s.by_value.entry(layer).or_default();
+            for k in keys {
+                if let Some(v) = f.properties.get(k.as_str()) {
+                    let v = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+                    *vals.entry(format!("{k}={v}")).or_default() += n;
+                }
+            }
+        }
+    }
+    Ok(s)
+}
+
+fn ratio(a: u64, b: u64) -> String {
+    if b == 0 { if a == 0 { "".into() } else { "new".into() } } else { format!("{:.2}", a as f64 / b as f64) }
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut keys: Vec<String> = KEYS.iter().map(|s| s.to_string()).collect();
+    let mut files = vec![];
+    let mut parts = false;
+    let mut buffer = false;
+    let mut zoom: Option<u8> = None;
+    let mut length = false;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--parts" {
+            parts = true;
+        } else if args[i] == "--with-buffer" {
+            buffer = true;
+        } else if args[i] == "--length" {
+            length = true;
+        } else if args[i] == "--zoom" {
+            zoom = Some(args.get(i + 1).context("--zoom z")?.parse()?);
+            i += 1;
+        } else if args[i] == "--keys" {
+            keys = args.get(i + 1).context("--keys a,b")?.split(',').map(str::to_string).collect();
+            i += 1;
+        } else {
+            files.push(args[i].clone());
+        }
+        i += 1;
+    }
+    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer] [--zoom z] [--length]")?, &keys, parts, buffer, zoom, length)?;
+    let b = match files.get(1) {
+        Some(p) => stats(p, &keys, parts, buffer, zoom, length)?,
+        None => Stats::default(),
+    };
+    let layers: std::collections::BTreeSet<&String> = a.by_zoom.keys().chain(b.by_zoom.keys()).collect();
+    let empty = BTreeMap::new();
+    let empty_v = BTreeMap::new();
+    println!("{:<44} {:>10} {:>10} {:>6}", "layer / zoom / value", "a", "b", "a/b");
+    for l in layers {
+        let (za, zb) = (a.by_zoom.get(l).unwrap_or(&empty), b.by_zoom.get(l).unwrap_or(&empty));
+        let (ta, tb): (u64, u64) = (za.values().sum(), zb.values().sum());
+        println!("{:<44} {:>10} {:>10} {:>6}", l, ta, tb, ratio(ta, tb));
+        let zs: std::collections::BTreeSet<&u8> = za.keys().chain(zb.keys()).collect();
+        for z in zs {
+            let (x, y) = (*za.get(z).unwrap_or(&0), *zb.get(z).unwrap_or(&0));
+            println!("  z{:<41} {:>10} {:>10} {:>6}", z, x, y, ratio(x, y));
+        }
+        let (va, vb) = (a.by_value.get(l).unwrap_or(&empty_v), b.by_value.get(l).unwrap_or(&empty_v));
+        let vs: std::collections::BTreeSet<&String> = va.keys().chain(vb.keys()).collect();
+        for v in vs {
+            let (x, y) = (*va.get(v).unwrap_or(&0), *vb.get(v).unwrap_or(&0));
+            println!("  {:<42} {:>10} {:>10} {:>6}", v, x, y, ratio(x, y));
+        }
+    }
+    Ok(())
+}

@@ -19,8 +19,9 @@
 //! Still to come with OpenMapTiles and Protomaps, which need them: tags of route relations handed
 //! to their member ways, and sources beyond OpenStreetMap (Natural Earth).
 
-pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, Val};
+pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, TileProps, Val};
 pub use crate::vector::schemas::equaltiles::EqualTiles;
+pub use crate::vector::schemas::openmaptiles::OpenMapTiles;
 pub use crate::vector::schemas::shortbread::Shortbread;
 use crate::vector::tiler::TileFeature;
 
@@ -32,6 +33,10 @@ pub struct Class {
     pub props: Props,
     pub min: u8,
     pub max: u8,
+    /// Below the run's highest zoom, polygons smaller than this many pixels (of a 256-pixel tile)
+    /// square are left out: `(zoom, pixels)` thresholds, each applying up to its zoom, as
+    /// Planetiler's minimum pixel size. None: the tiler's default.
+    pub min_px: Option<&'static [(u8, f64)]>,
 }
 
 /// Tag lookup over a way's or node's tags.
@@ -54,6 +59,10 @@ pub struct Shape {
     pub polygon: bool,
     /// For a polygon, its area on the sphere in m².
     pub area_m2: f64,
+    /// For a polygon, its area in Web Mercator, the world being 1 by 1 (Planetiler's area).
+    pub area_world: f64,
+    /// Where it is (longitude, latitude): a node's location, a way's first node; when known.
+    pub at: Option<[f64; 2]>,
 }
 
 impl Shape {
@@ -73,6 +82,8 @@ impl Shape {
             line: (!closed || area_tag != Some("yes")) && points >= 2,
             polygon: closed && area_tag != Some("no") && points >= 4,
             area_m2,
+            area_world: 0.0,
+            at: None,
         }
     }
 }
@@ -102,6 +113,15 @@ impl Draw {
     }
 }
 
+/// A relation a way is a member of, as the schema reads it with the way: see
+/// [`Schema::reads_members`].
+#[derive(Debug, Clone, Copy)]
+pub struct Member<'a> {
+    pub id: i64,
+    pub role: &'a str,
+    pub tags: &'a [(&'a str, &'a str)],
+}
+
 /// The features an object gives: each one's class and how it is drawn from the object.
 pub type Made = Vec<(Class, Draw)>;
 
@@ -113,8 +133,36 @@ pub trait Schema: Sync {
     fn layers(&self) -> &'static [&'static str];
     /// What a node gives.
     fn node(&self, tags: &[(&str, &str)]) -> Made;
+    /// What a node gives, knowing where it is (longitude, latitude); [`Schema::node`] by default.
+    fn node_at(&self, tags: &[(&str, &str)], at: [f64; 2]) -> Made {
+        let _ = at;
+        self.node(tags)
+    }
     /// What a way gives, of the given shape (its area 0 until known, see [`Schema::measures_area`]).
     fn way(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
+    /// Whether the schema reads the member ways of this relation with it (route and boundary
+    /// relations): they are then given to [`Schema::way_in`].
+    fn reads_members(&self, tags: &[(&str, &str)]) -> bool {
+        let _ = tags;
+        false
+    }
+    /// What a way gives, with the relations it is a member of that the schema reads (see
+    /// [`Schema::reads_members`]); [`Schema::way`] by default.
+    fn way_in(&self, tags: &[(&str, &str)], shape: Shape, relations: &[Member<'_>]) -> Made {
+        let _ = relations;
+        self.way(tags, shape)
+    }
+    /// The Natural Earth tables the schema reads (`ne_10m_lakes`, ...), none by default.
+    fn natural_earth_tables(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// What a Natural Earth record gives, from its attributes and geometry (longitude/latitude;
+    /// the parts of a line, or one area, or a point). The schema may also keep what it joins
+    /// with OpenStreetMap later: tables are read before the OpenStreetMap data.
+    fn natural_earth(&self, table: &str, tags: &[(&str, &str)], geom: &[crate::vector::geom::Geom]) -> Made {
+        let _ = (table, tags, geom);
+        vec![]
+    }
     /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
     /// read as areas (which are then not assembled).
     fn relation(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
@@ -134,15 +182,17 @@ pub trait Schema: Sync {
     fn geojson_layer(&self) -> &'static str;
     /// A tile's features before they are encoded, at `zoom` of a run up to `max_zoom`: for work
     /// across the features of a tile, such as thinning labels. Left as they are by default.
-    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
         let _ = (zoom, max_zoom, props);
         features
     }
 }
 
 /// The schemas there are, Shortbread first.
-pub fn all() -> [&'static dyn Schema; 2] {
-    [&Shortbread, &EqualTiles]
+pub fn all() -> [&'static dyn Schema; 3] {
+    // OpenMapTiles keeps what it reads from Natural Earth: one for the process.
+    static OPENMAPTILES: OpenMapTiles = OpenMapTiles::new();
+    [&Shortbread, &OPENMAPTILES, &EqualTiles]
 }
 
 /// The schema of that name.

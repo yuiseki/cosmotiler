@@ -230,6 +230,7 @@ dependencies = [
  "anyhow",
  "cdshealpix",
  "flate2",
+ "geo-types",
  "image",
  "libdeflater",
  "memmap2 0.9.12",

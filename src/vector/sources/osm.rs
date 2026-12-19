@@ -5,7 +5,7 @@
 //! disk and turns ways into tile pieces as it reads them. Kept in memory: the pieces, the ways of
 //! those relations and the coastlines (as coordinates), and the properties.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
@@ -19,9 +19,9 @@ use crate::vector::geom::{Pt, Rect, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::NodeStore;
 use crate::spill::Spill;
-use crate::schema::{Draw, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
-use crate::vector::geom::{area_m2, centroid, centroid_if_convex, point_on_surface};
-use crate::tiler::{Piece, pieces_of, project_one_with};
+use crate::schema::{Draw, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
+use crate::vector::geom::{area_m2, area_world, centroid, centroid_if_convex, point_on_surface};
+use crate::tiler::{Piece, pieces_of_sized, project_one_with};
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -249,7 +249,7 @@ fn cut_features(proj: &dyn crate::core::projection::TileProjection, features: &[
         let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
         for ff in &ffs {
-            o.pieces.extend(pieces_of(ff, min, max));
+            o.pieces.extend(pieces_of_sized(ff, min, max, f.class.min_px));
         }
     }
 }
@@ -288,17 +288,39 @@ pub fn read_schema(
     max: u8,
     out: &mut Spill,
 ) -> Result<(PropsTable, Stats)> {
+    read_schema_with(schema, proj, path, cache, min, max, vec![], out)
+}
+
+/// [`read_schema`], with features from elsewhere (Natural Earth) cut along with the sea.
+#[allow(clippy::too_many_arguments)]
+pub fn read_schema_with(
+    schema: &dyn Schema,
+    proj: &dyn crate::core::projection::TileProjection,
+    path: &Path,
+    cache: &Path,
+    min: u8,
+    max: u8,
+    extra: Vec<Feature>,
+    out: &mut Spill,
+) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas (seek straight to relation blocks).
     let t_p1 = Instant::now();
     let per_block = match find_first_relation_offset(path)? {
         Some(start) => blocks_from(path, start, |block| {
             let mut rels = vec![];
+            let mut read = vec![];
             let mut n = 0u64;
             for g in block.groups() {
                 for r in g.relations() {
                     n += 1;
                     let t = tags_of(r.tags());
+                    if schema.reads_members(&t) {
+                        let ways: Vec<(i64, Box<str>)> =
+                            r.members().filter(|m| m.member_type == RelMemberType::Way).map(|m| (m.member_id, Box::from(m.role().unwrap_or("")))).collect();
+                        let tags: Vec<(Box<str>, Box<str>)> = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
+                        read.push((r.id(), tags, ways));
+                    }
                     if schema.relation(&t, Shape::polygon(0.0)).is_empty() {
                         continue;
                     }
@@ -312,13 +334,23 @@ pub fn read_schema(
                     rels.push(Relation { tags, outer, inner });
                 }
             }
-            (rels, n)
+            (rels, read, n)
         })?,
         None => vec![],
     };
     let mut rels: Vec<Relation> = vec![];
-    for (r, n) in per_block {
+    // Relations whose member ways the schema reads with them, and each way's relations and roles.
+    let mut read_rels: Vec<(i64, Vec<(Box<str>, Box<str>)>)> = vec![];
+    let mut way_rels: HashMap<i64, Vec<(u32, Box<str>)>> = HashMap::new();
+    for (r, read, n) in per_block {
         rels.extend(r);
+        for (id, tags, ways) in read {
+            let i = read_rels.len() as u32;
+            read_rels.push((id, tags));
+            for (w, role) in ways {
+                way_rels.entry(w).or_default().push((i, role));
+            }
+        }
         stats.relations += n;
     }
     let member_ways: HashSet<i64> = rels.iter().flat_map(|r| r.outer.iter().chain(&r.inner).copied()).collect();
@@ -407,14 +439,14 @@ pub fn read_schema(
                         for n in g.dense_nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
                             if n.tags().next().is_some() {
-                                for (class, _) in schema.node(&tags_of(n.tags())) {
+                                for (class, _) in schema.node_at(&tags_of(n.tags()), [n.lon(), n.lat()]) {
                                     places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
                                 }
                             }
                         }
                         for n in g.nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
-                            for (class, _) in schema.node(&tags_of(n.tags())) {
+                            for (class, _) in schema.node_at(&tags_of(n.tags()), [n.lon(), n.lat()]) {
                                 places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
                             }
                         }
@@ -490,13 +522,21 @@ pub fn read_schema(
                             let refs: Vec<i64> = w.refs().collect();
                             let member = member_ways.contains(&w.id());
                             let t = tags_of(w.tags());
-                            if t.is_empty() && !member {
+                            let in_rels = way_rels.get(&w.id());
+                            if t.is_empty() && !member && in_rels.is_none() {
                                 continue;
                             }
+                            // The relations the schema reads this way with.
+                            let rel_tags: Vec<Vec<(&str, &str)>> = in_rels
+                                .map(|rs| rs.iter().map(|(i, _)| read_rels[*i as usize].1.iter().map(|(k, v)| (&**k, &**v)).collect()).collect())
+                                .unwrap_or_default();
+                            let rel_members: Vec<Member<'_>> = in_rels
+                                .map(|rs| rs.iter().zip(&rel_tags).map(|((i, role), tags)| Member { id: read_rels[*i as usize].0, role, tags }).collect())
+                                .unwrap_or_default();
                             let coast = Tags::get(t.as_slice(), "natural") == Some("coastline");
                             let closed = refs.len() >= 2 && refs.first() == refs.last();
                             let shape = |area| Shape::way(closed, Tags::get(t.as_slice(), "area"), refs.len(), area);
-                            let made = schema.way(&t, shape(0.0));
+                            let made = schema.way_in(&t, shape(0.0), &rel_members);
                             if made.is_empty() && !member && !coast {
                                 continue;
                             }
@@ -504,8 +544,10 @@ pub fn read_schema(
                             if !made.is_empty() {
                                 let pts: Vec<Pt> = raw.iter().map(|&[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7]).collect();
                                 let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
-                                let made = if schema.measures_area() && !polys.is_empty() {
-                                    schema.way(&t, shape(area_m2(&polys)))
+                                // Again with the area of a polygon and where the way starts.
+                                let made = if schema.measures_area() {
+                                    let (m2, world) = if polys.is_empty() { (0.0, 0.0) } else { (area_m2(&polys), area_world(&polys)) };
+                                    schema.way_in(&t, Shape { area_world: world, at: pts.first().copied(), ..shape(m2) }, &rel_members)
                                 } else {
                                     made
                                 };
@@ -606,8 +648,8 @@ pub fn read_schema(
                     return None;
                 }
                 let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
-                let area = if schema.measures_area() { area_m2(&polys) } else { 0.0 };
-                let made = schema.relation(&t, Shape::polygon(area));
+                let (area, world) = if schema.measures_area() { (area_m2(&polys), area_world(&polys)) } else { (0.0, 0.0) };
+                let made = schema.relation(&t, Shape { area_world: world, ..Shape::polygon(area) });
                 Some(made.into_iter().map(|(class, draw)| Feature { geom: drawn(draw, &polys[0].0, &polys), class }).collect())
             })
             .collect();
@@ -673,6 +715,8 @@ pub fn read_schema(
     } else {
         vec![]
     };
+    let mut coast_feats = coast_feats;
+    coast_feats.extend(extra);
     stats.timings.late_assemble += t_la.elapsed();
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();

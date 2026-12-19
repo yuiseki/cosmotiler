@@ -56,6 +56,148 @@ pub const KEYS: &[&str] = &[
     "recycling:clothes",
     "recycling:scrap_metal",
     "atm",
+    // OpenMapTiles
+    "class",
+    "subclass",
+    "icao",
+    "ele",
+    "ele_ft",
+    "render_height",
+    "render_min_height",
+    "colour",
+    "hide_3d",
+    "name:latin",
+    "name:nonlatin",
+    "name_int",
+    "rank",
+    "intermittent",
+    "brunnel",
+    "level",
+    "indoor",
+    "capital",
+    "iso_a2",
+    "claimed_by",
+    "disputed_name",
+    "network",
+    "expressway",
+    "foot",
+    "mtb_scale",
+    "official",
+    "access",
+    "toll",
+    "ramp",
+    "customary_ft",
+    "ref_length",
+    "route_1_network",
+    "route_1_ref",
+    "route_1_name",
+    "route_1_colour",
+    "route_2_network",
+    "route_2_ref",
+    "route_2_name",
+    "route_2_colour",
+    "route_3_network",
+    "route_3_ref",
+    "route_3_name",
+    "route_3_colour",
+    "route_4_network",
+    "route_4_ref",
+    "route_4_name",
+    "route_4_colour",
+    "route_5_network",
+    "route_5_ref",
+    "route_5_name",
+    "route_5_colour",
+    "route_6_network",
+    "route_6_ref",
+    "route_6_name",
+    "route_6_colour",
+    "name:af",
+    "name:am",
+    "name:ar",
+    "name:az",
+    "name:be",
+    "name:bg",
+    "name:bn",
+    "name:br",
+    "name:bs",
+    "name:ca",
+    "name:co",
+    "name:cs",
+    "name:cy",
+    "name:da",
+    "name:de",
+    "name:el",
+    "name:en",
+    "name:eo",
+    "name:es",
+    "name:et",
+    "name:eu",
+    "name:fa",
+    "name:fi",
+    "name:fr",
+    "name:fy",
+    "name:ga",
+    "name:gd",
+    "name:he",
+    "name:hi",
+    "name:hr",
+    "name:hu",
+    "name:hy",
+    "name:id",
+    "name:is",
+    "name:it",
+    "name:ja",
+    "name:ja_kana",
+    "name:ja_rm",
+    "name:ja-Latn",
+    "name:ja-Hira",
+    "name:ka",
+    "name:kk",
+    "name:kn",
+    "name:ko",
+    "name:ko-Latn",
+    "name:ku",
+    "name:la",
+    "name:lb",
+    "name:lt",
+    "name:lv",
+    "name:mk",
+    "name:mt",
+    "name:ml",
+    "name:nl",
+    "name:no",
+    "name:oc",
+    "name:pa",
+    "name:pnb",
+    "name:pl",
+    "name:pt",
+    "name:rm",
+    "name:ro",
+    "name:ru",
+    "name:sk",
+    "name:sl",
+    "name:sq",
+    "name:sr",
+    "name:sr-Latn",
+    "name:sv",
+    "name:ta",
+    "name:te",
+    "name:th",
+    "name:tok",
+    "name:tr",
+    "name:uk",
+    "name:ur",
+    "name:vi",
+    "name:zh",
+    "name:zh-Hant",
+    "name:zh-Hans",
+    // Keys starting with "_" are for a schema's own use across the features of a tile and are
+    // not written.
+    "_partition",
+    "_has_name",
+    "_sort",
+    "_grid",
 ];
 
 /// The position of a key in [`KEYS`].
@@ -421,5 +563,53 @@ impl PropsInterner {
         };
         self.scratch = scratch;
         id
+    }
+}
+
+/// The properties of the features of one tile: those of its bucket, and those the schema adds
+/// while working across the tile's features (ids after the bucket's).
+pub struct TileProps<'a> {
+    base: &'a [Props],
+    extra: Vec<Props>,
+}
+
+impl<'a> TileProps<'a> {
+    pub fn new(base: &'a [Props]) -> TileProps<'a> {
+        TileProps { base, extra: vec![] }
+    }
+
+    /// The properties of id `id`.
+    pub fn get(&self, id: u32) -> &Props {
+        let i = id as usize;
+        if i < self.base.len() { &self.base[i] } else { &self.extra[i - self.base.len()] }
+    }
+
+    /// Adds properties, giving their id.
+    pub fn add(&mut self, p: Props) -> u32 {
+        self.extra.push(p);
+        (self.base.len() + self.extra.len() - 1) as u32
+    }
+}
+
+/// Properties by id, borrowed: what the encoder reads them through.
+pub trait PropsRef {
+    fn props_ref(&self, id: u32) -> &Props;
+}
+
+impl PropsRef for [Props] {
+    fn props_ref(&self, id: u32) -> &Props {
+        &self[id as usize]
+    }
+}
+
+impl PropsRef for Vec<Props> {
+    fn props_ref(&self, id: u32) -> &Props {
+        &self[id as usize]
+    }
+}
+
+impl PropsRef for TileProps<'_> {
+    fn props_ref(&self, id: u32) -> &Props {
+        self.get(id)
     }
 }

@@ -11,6 +11,7 @@ cargo build --release
 
 # Vector (default: Web Mercator XYZ, one PMTiles archive, MLT + gzip; `vector` subcommand is optional)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles [--schema shortbread|equaltiles] [--min-zoom 4] [--max-zoom 14] [--cache DIR] [--profile]
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --natural-earth DIR --min-zoom 0
 
 # Vector (HEALPix multi-face bundle)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--min-zoom 4] [--max-zoom 14] [--cache DIR] [--profile]
@@ -21,7 +22,8 @@ Vector tiles go up to zoom (Norder) 14 by default, as Planetiler's, and up to 16
 (`--max-zoom 16`). `--min-order` and `--max-order` are the same options under their old names.
 
 OpenStreetMap and GeoJSON are written in the [Shortbread](https://shortbread-tiles.org/) schema
-(CC0, 26 layers) unless `--schema` names another (`equaltiles`: five layers). A GeoJSON feature's
+(CC0, 26 layers) unless `--schema` names another (`openmaptiles`: 16 layers; `equaltiles`: five
+layers). A GeoJSON feature's
 `layer` property, or `--layer`, names a layer of the schema.
 
 ## Schemas
@@ -38,12 +40,26 @@ Shortbread is the default and the reference each schema is tested against is kep
 | Schema | Module | Layers | Tested against |
 |---|---|---|---|
 | shortbread (default) | `schemas/shortbread.rs` | 26 | Planetiler's `shortbread.spec.yml` (67 examples) |
+| openmaptiles | `schemas/openmaptiles/` | 16 | Planetiler's tiles of the same extract (`examples/layer_stats.rs`) |
 | equaltiles | `schemas/equaltiles.rs` | 5 | its own unit tests |
 
-OpenMapTiles and Protomaps are to come the same way. They need what the trait does not have yet:
-tags of route relations handed to their member ways, work across the features of a tile (joining
-lines, ranking labels on a grid, merging polygons at low zooms), and sources beyond OpenStreetMap
-(Natural Earth); their reference will be the tiles Planetiler makes of the same extract.
+A schema may also read ways with the relations they belong to (`reads_members`, `way_in`: route
+and boundary relations), work across the features of a tile (`tile`: ranking labels on a grid),
+and read Natural Earth (`natural_earth_tables`, `natural_earth`).
+
+OpenMapTiles draws zooms 0 to 5 from Natural Earth (oceans, lakes, glaciers, urban areas, rivers,
+borders) and ranks countries, states and major cities by it, as Planetiler does. Give
+`--natural-earth DIR`, the folder of the 22 `ne_*.zip` files Planetiler downloads (from
+naciscdn.org: `ne_10m_lakes.zip` and so on); they are read whole, without other libraries.
+`--natural-earth none` goes without. As in Planetiler, only records whose box overlaps the
+extract's bounds (from the PBF header) are read.
+
+Compared with Planetiler's tiles of the same extract by `examples/layer_stats.rs` (features or
+parts per layer, zoom and value; lines by length with `--length`), what differs is what
+cosmotiler does not do yet: it has no tile buffers (labels near a tile's edge are ranked within
+their tile only), joins lines only within a tile, and does not merge polygons at low zooms.
+
+Protomaps is to come the same way.
 
 ```sh
 # Imagery (single or multi-file GeoTIFF mosaic -> Web Mercator XYZ .pmtiles or HEALPix bundle)

@@ -5,7 +5,7 @@
 //! `samples/shortbread.yml`, Apache-2.0), rule for rule, and tested against its examples
 //! (`tests/fixtures/shortbread.spec.yml`).
 
-use crate::vector::props::Props;
+use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Class, Draw, Made, Schema, Shape, Tags};
 use crate::vector::tiler::{TileFeature, thin_point_labels};
 
@@ -211,7 +211,7 @@ pub fn parse_long(s: &str) -> i64 {
 /// The features an object of the `osm` source gives.
 pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
     let mut out = vec![];
-    let mut push = |name: &str, draw: Draw, min: u8, props: Props| out.push((Class { layer: layer(name), props, min, max: u8::MAX }, draw));
+    let mut push = |name: &str, draw: Draw, min: u8, props: Props| out.push((Class { layer: layer(name), props, min, max: u8::MAX, min_px: None }, draw));
     let km2 = shape.area_m2 / 1e6;
 
     // Water
@@ -558,7 +558,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
 
 /// The feature a polygon of the `ocean` source gives.
 pub fn ocean() -> Class {
-    Class { layer: layer("ocean"), props: Props::new(), min: 0, max: u8::MAX }
+    Class { layer: layer("ocean"), props: Props::new(), min: 0, max: u8::MAX, min_px: None }
 }
 
 /// The Shortbread schema.
@@ -595,11 +595,11 @@ impl Schema for Shortbread {
     }
     /// Below the highest zoom, place labels are thinned to the most populous one in each of 8 x 8
     /// cells of the tile.
-    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
         if zoom >= max_zoom {
             return features;
         }
-        thin_point_labels(features, props, layer("place_labels"), 8, 1)
+        thin_point_labels(features, &*props, layer("place_labels"), 8, 1)
     }
 }
 
