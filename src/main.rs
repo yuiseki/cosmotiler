@@ -43,7 +43,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -61,7 +61,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut kind_opt: Option<String> = None;
     let mut attribution_opt: Option<String> = None;
     let mut profile = false;
-    let mut mercator = false;
+    let mut mercator = true;
     let mut mlt_profile = tiler::MltProfile::default();
     let mut spill_memory = 0usize;
     let mut cache = default_cache()?;
@@ -85,10 +85,10 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
             "--spill-memory" => { spill_memory = cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
             "--projection" => {
-                mercator = match args.get(i + 1).context("--projection healpix|mercator")?.as_str() {
+                mercator = match args.get(i + 1).context("--projection mercator|healpix")?.as_str() {
                     "healpix" | "equaltiles" => false,
                     "mercator" | "webmercator" | "xyz" => true,
-                    other => bail!("unknown --projection {other:?} (expected healpix or mercator)"),
+                    other => bail!("unknown --projection {other:?} (expected mercator or healpix)"),
                 };
                 i += 1;
             }
@@ -97,7 +97,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     let proj: &dyn TileProjection = if mercator { &WebMercator } else { &Healpix };

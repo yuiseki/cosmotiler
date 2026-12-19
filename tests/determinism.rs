@@ -49,16 +49,17 @@ fn one_thread_and_many_write_the_same_bytes() {
     geojson(&input);
     let cache = d.path().join("cache");
 
+    // Default projection is Web Mercator (one .pmtiles archive).
+    let (ma, mb) = (d.path().join("m1").join("tiles.pmtiles"), d.path().join("m6").join("tiles.pmtiles"));
+    run(&input, &ma, &cache, 1, &[]);
+    run(&input, &mb, &cache, 6, &[]);
+    assert_eq!(std::fs::read(&ma).unwrap(), std::fs::read(&mb).unwrap());
+
+    // HEALPix multi-face bundle.
     let (a, b) = (d.path().join("a"), d.path().join("b"));
-    run(&input, &a, &cache, 1, &[]);
-    run(&input, &b, &cache, 6, &[]);
+    run(&input, &a, &cache, 1, &["--projection", "healpix"]);
+    run(&input, &b, &cache, 6, &["--projection", "healpix"]);
     let (fa, fb) = (files(&a), files(&b));
     assert!(fa.iter().any(|(n, _)| n.ends_with(".pmtiles")));
     assert_eq!(fa, fb);
-
-    // Same file name: the archive's metadata carries it.
-    let (a, b) = (d.path().join("a").join("tiles.pmtiles"), d.path().join("b").join("tiles.pmtiles"));
-    run(&input, &a, &cache, 1, &["--projection", "mercator"]);
-    run(&input, &b, &cache, 6, &["--projection", "mercator"]);
-    assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
 }

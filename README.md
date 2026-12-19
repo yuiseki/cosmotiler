@@ -9,12 +9,12 @@
 ```sh
 cargo build --release
 
-# Vector (Web Mercator XYZ: one PMTiles archive, MLT + gzip)
-./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --projection mercator [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
+# Vector (default: Web Mercator XYZ, one PMTiles archive, MLT + gzip; `vector` subcommand is optional)
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
 
-# Vector (HEALPix multi-face bundle; `vector` subcommand is optional)
-./target/release/cosmotiler vector monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
-./target/release/cosmotiler vector landcover.geojsonl out/landcover --min-order 0 --max-order 5 --layer landuse [--kind forest] [--attribution "..."]
+# Vector (HEALPix multi-face bundle)
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
+./target/release/cosmotiler vector landcover.geojsonl out/landcover --projection healpix --min-order 0 --max-order 5 --layer landuse [--kind forest] [--attribution "..."]
 
 # Imagery (GeoTIFF -> PNG / WebP / JPEG)
 ./target/release/cosmotiler imagery earth.tif out/imagery [--min-order 0] [--max-order 4] [--format webp] [--tile-size 256] [--resampling bilinear]
@@ -41,12 +41,12 @@ noise: the files written stay in the page cache when memory is free.
 squares cut into 2^k × 2^k tiles at level k, with y towards the north. Cutting at tile edges,
 closing areas along face edges, simplifying, spilling, and encoding are shared across projections.
 
-- **`WebMercator`** (`--projection mercator`, vector): one face, level = zoom, writing one PMTiles
-  archive at the given path with z/x/y as web maps expect (row from the top), y down in a tile,
-  and exterior rings clockwise on screen (no `index.json`). Latitude is clamped to ±85.0511° with
-  straight edges in the projection; lines and areas are cut across the antimeridian.
-- **`Healpix`** (default, `--projection healpix`): 12 equal-area faces, level = Norder. As an
-  additional bundle format, its output (`face{f}.pmtiles` + `index.json`) follows the
+- **`WebMercator`** (default, `--projection mercator`, vector): one face, level = zoom, writing one
+  PMTiles archive at the given path with z/x/y as web maps expect (row from the top), y down in a
+  tile, and exterior rings clockwise on screen (no `index.json`). Latitude is clamped to ±85.0511°
+  with straight edges in the projection; lines and areas are cut across the antimeridian.
+- **`Healpix`** (`--projection healpix`): 12 equal-area faces, level = Norder. As an additional
+  bundle format, its output (`face{f}.pmtiles` + `index.json`) follows the
   [EqualTiles](https://equaltiles.org) `SPEC.md` and can be viewed with
   [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles).
 
