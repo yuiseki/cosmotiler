@@ -74,8 +74,11 @@ closing areas along face edges, simplifying, spilling and encoding are shared.
    bucket files on disk (a bucket holds whole tiles), read back a few buckets at a time, and
    features of a tile with the same properties are merged (lines joined).
 5. Encode MLT with [mlt-core](https://crates.io/crates/mlt-core) (skipping empty property columns),
-   compress with reusable per-thread `zlib-rs` deflate state, and write clustered PMTiles per face
-   in parallel with [pmtiles](https://crates.io/crates/pmtiles).
+   gzip each tile whole with [libdeflate](https://crates.io/crates/libdeflater) (level 6, one
+   compressor per thread), and write clustered PMTiles per face in parallel with
+   [pmtiles](https://crates.io/crates/pmtiles). Against zlib-rs on Japan (MacBook Pro M4 Max, 8
+   threads, three runs each): gzip thread time 12.9 s to 8.3 s, the whole run 39.0 s to 36.9 s
+   (medians), output 0.76% larger.
 
 ### Raster pipeline (Imagery / DEM)
 1. Read a WGS84 GeoTIFF (geotransform from `ModelPixelScale`/`ModelTiepoint` or `ModelTransformation`, plus `GDAL_NODATA` for DEMs).
