@@ -1,4 +1,4 @@
-use cosmotiler::schema::{self, EARTH, LANDUSE, PLACES, ROADS, WATER};
+use cosmotiler::equaltiles::{self as schema, EARTH, LANDUSE, PLACES, ROADS, WATER};
 
 #[test]
 fn line_classifies_roads_rail_and_waterways() {

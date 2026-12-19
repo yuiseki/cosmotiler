@@ -14,24 +14,35 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::vector::geom::{Feature, Geom, Polygon, Pt, signed_area};
-use crate::schema::{self, Class, LAYERS, Props, PropsInterner, PropsTable};
+use crate::schema::{self, Class, Props, PropsInterner, PropsTable, Schema};
 use crate::spill::Spill;
 use crate::tiler::{self, Piece};
 
 const BATCH: usize = 4096;
 
-/// Options controlling how GeoJSON features are mapped into EqualTiles layers and properties.
+/// Options controlling how GeoJSON features are mapped into a schema's layers and properties.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Default layer index (from [`LAYERS`]) when a feature does not specify a valid `layer` property.
+    /// The schema's layers: a feature's `layer` property names one of them.
+    pub layers: &'static [&'static str],
+    /// Default layer index (in `layers`) when a feature does not specify a valid `layer` property.
     pub layer: u8,
     /// Optional fallback `kind` when a feature has neither `kind` nor `class` in its properties.
     pub kind: Option<String>,
 }
 
+impl Options {
+    /// Into the layers of `schema`, by default its [`Schema::geojson_layer`].
+    pub fn for_schema(schema: &dyn Schema) -> Self {
+        let layer = schema::layer_index(schema, schema.geojson_layer()).expect("a schema's GeoJSON layer is one of its layers");
+        Self { layers: schema.layers(), layer, kind: None }
+    }
+}
+
 impl Default for Options {
+    /// Into the default schema (Shortbread).
     fn default() -> Self {
-        Self { layer: schema::LANDUSE, kind: None }
+        Self::for_schema(schema::default_schema())
     }
 }
 
@@ -44,9 +55,9 @@ pub struct Stats {
     pub across_faces: u64,
 }
 
-/// Look up a layer index by name (`earth`, `landuse`, `water`, `roads`, `places`).
-pub fn layer_id(name: &str) -> Option<u8> {
-    LAYERS.iter().position(|&l| l.eq_ignore_ascii_case(name)).map(|i| i as u8)
+/// Look up a layer index by name among `layers` (case ignored).
+pub fn layer_id(layers: &[&str], name: &str) -> Option<u8> {
+    layers.iter().position(|&l| l.eq_ignore_ascii_case(name)).map(|i| i as u8)
 }
 
 /// Return true if `path` has a GeoJSON / GeoJSONSeq extension.
@@ -226,7 +237,7 @@ fn ingest_feature(val: &Value, min: u8, max: u8, opts: &Options, batch: &mut Vec
     }
 }
 
-/// Map a GeoJSON feature's properties to an EqualTiles [`Class`].
+/// Map a GeoJSON feature's properties to a [`Class`] in the layers of `opts`.
 ///
 /// Recognizes `layer`, `kind`, `kind_detail`, `class` (with landcover normalization such as
 /// Daylight Landcover / ESA WorldCover `tree` -> `forest`, `shrub`/`grass` -> `grass`, etc.),
@@ -239,7 +250,7 @@ pub fn classify(props: Option<&serde_json::Map<String, Value>>, min: u8, max: u8
         props.and_then(|m| m.get(k)).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok())
     };
 
-    let layer = get_str("layer").and_then(layer_id).unwrap_or(opts.layer);
+    let layer = get_str("layer").and_then(|l| layer_id(opts.layers, l)).unwrap_or(opts.layer);
     let (kind, kind_detail) = if let Some(k) = get_str("kind") {
         (k.to_string(), get_str("kind_detail").map(str::to_string))
     } else if let Some(raw) = get_str("class") {
@@ -249,7 +260,7 @@ pub fn classify(props: Option<&serde_json::Map<String, Value>>, min: u8, max: u8
     } else if let Some(k) = &opts.kind {
         (k.clone(), get_str("kind_detail").map(str::to_string))
     } else {
-        (LAYERS[layer as usize].to_string(), get_str("kind_detail").map(str::to_string))
+        (opts.layers[layer as usize].to_string(), get_str("kind_detail").map(str::to_string))
     };
 
     let feat_min = get_u8("min_order").map(|v| v.clamp(min, max)).unwrap_or(min);

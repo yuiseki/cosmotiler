@@ -628,3 +628,20 @@ fn convex(r: &[Pt]) -> bool {
     }
     true
 }
+
+/// A polygon's area on the sphere (mean Earth radius 6,371,008.8 m) in m², from rings of
+/// longitude/latitude in degrees, holes subtracted (the sign of each ring is ignored, holes are
+/// the rings after the first of each polygon).
+pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
+    const R: f64 = 6_371_008.8;
+    let ring = |r: &[[f64; 2]]| -> f64 {
+        let mut s = 0.0;
+        for w in r.windows(2) {
+            let (l1, p1) = (w[0][0].to_radians(), w[0][1].to_radians());
+            let (l2, p2) = (w[1][0].to_radians(), w[1][1].to_radians());
+            s += (l2 - l1) * (p1.sin() + p2.sin()) / 2.0;
+        }
+        (s * R * R).abs()
+    };
+    polys.iter().map(|(o, hs)| ring(o) - hs.iter().map(|h| ring(h)).sum::<f64>()).sum()
+}

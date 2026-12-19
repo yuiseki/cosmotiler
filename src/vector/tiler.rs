@@ -12,7 +12,7 @@ use mlt_core::{GeometryType, LayerWriter, PropKind};
 use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
-use crate::schema::{LAYERS, Props, PropsLookup};
+use crate::schema::{Props, PropsLookup};
 use crate::vector::props::{KEYS, Val, key_id};
 
 pub const EXTENT: f64 = 4096.0;
@@ -586,9 +586,9 @@ pub fn encode(features: &[TileFeature], props: &[Props]) -> Result<Vec<u8>> {
     encode_with(features, props, MltProfile::default())
 }
 
-/// A tile's features as MLT, with the given profile, in the EqualTiles layers ([`LAYERS`]).
+/// A tile's features as MLT, with the given profile, in the layers of the default schema.
 pub fn encode_with(features: &[TileFeature], props: &[Props], profile: MltProfile) -> Result<Vec<u8>> {
-    encode_layers(features, props, profile, &LAYERS)
+    encode_layers(features, props, profile, crate::schema::default_schema().layers())
 }
 
 /// A tile's features as MLT, with the given profile; a feature's layer is named by its index in

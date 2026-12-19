@@ -1,5 +1,6 @@
 use cosmotiler::osm::{Feature, Geom};
-use cosmotiler::schema::{self, Class, LANDUSE, PLACES, Props, ROADS, WATER};
+use cosmotiler::equaltiles::{self as schema, LANDUSE, PLACES, ROADS, WATER};
+use cosmotiler::schema::{Class, Props};
 use cosmotiler::tiler::{self, EXTENT, FaceFeature, FaceGeom, TileFeature, TileGeom};
 
 fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {

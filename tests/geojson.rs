@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use cosmotiler::geojson::{self, Options};
 use cosmotiler::geom::signed_area;
 use cosmotiler::osm::Geom;
-use cosmotiler::schema::{LANDUSE, WATER};
+use cosmotiler::equaltiles::{LANDUSE, WATER};
+use cosmotiler::schema::EqualTiles;
 use cosmotiler::spill::Spill;
 use cosmotiler::{archive, tiler};
 use serde_json::json;
@@ -18,7 +19,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn classify_maps_landcover_classes_and_overrides() {
-    let opts = Options { layer: LANDUSE, kind: Some("fallback".into()) };
+    let opts = Options { layer: LANDUSE, kind: Some("fallback".into()), ..Options::for_schema(&EqualTiles) };
 
     // Daylight / ESA WorldCover class="tree" -> kind="forest", kind_detail="tree"
     let p = json!({"class": "tree", "NAME": "Amazon"}).as_object().unwrap().clone();

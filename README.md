@@ -20,9 +20,30 @@ cargo build --release
 Vector tiles go up to zoom (Norder) 14 by default, as Planetiler's, and up to 16 when asked
 (`--max-zoom 16`). `--min-order` and `--max-order` are the same options under their old names.
 
-OpenStreetMap is written in the [Shortbread](https://shortbread-tiles.org/) schema (CC0, 26
-layers) unless `--schema equaltiles` asks for the five EqualTiles layers; GeoJSON is always
-written in the EqualTiles layers its features name.
+OpenStreetMap and GeoJSON are written in the [Shortbread](https://shortbread-tiles.org/) schema
+(CC0, 26 layers) unless `--schema` names another (`equaltiles`: five layers). A GeoJSON feature's
+`layer` property, or `--layer`, names a layer of the schema.
+
+## Schemas
+
+Schemas are written in Rust, one module each under `src/vector/schemas/`, and are of equal
+standing: the reader, the GeoJSON source, the encoder and the command know them only through the
+`Schema` trait (`src/vector/schema.rs`) and never name one; a test runs the reader with a schema
+defined in the test itself. A schema gives, for each node, way and relation, any number of
+features (class: layer, properties, zooms; and how each is drawn: line, polygon, centroid, point on
+surface), optionally the land and the sea made from coastlines, and the layer GeoJSON goes into.
+Shortbread is the default and the reference each schema is tested against is kept as data in
+`tests/fixtures/` (Shortbread: Planetiler's 67 examples).
+
+| Schema | Module | Layers | Tested against |
+|---|---|---|---|
+| shortbread (default) | `schemas/shortbread.rs` | 26 | Planetiler's `shortbread.spec.yml` (67 examples) |
+| equaltiles | `schemas/equaltiles.rs` | 5 | its own unit tests |
+
+OpenMapTiles and Protomaps are to come the same way. They need what the trait does not have yet:
+tags of route relations handed to their member ways, work across the features of a tile (joining
+lines, ranking labels on a grid, merging polygons at low zooms), and sources beyond OpenStreetMap
+(Natural Earth); their reference will be the tiles Planetiler makes of the same extract.
 
 ```sh
 # Imagery (GeoTIFF -> PNG / WebP / JPEG)
@@ -62,7 +83,7 @@ closing areas along face edges, simplifying, spilling, and encoding are shared a
 ## Architecture
 
 - `src/core/`: shared primitives: pluggable tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and generic PMTiles bundle / XYZ archive / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
-- `src/vector/`: vector tiling pipeline: geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema & compact property table ([`schema.rs`](src/vector/schema.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, compressed node store, disk-backed member/coastline stores, coastline builder, GeoJSON).
+- `src/vector/`: vector tiling pipeline: geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), the schema trait and registry ([`schema.rs`](src/vector/schema.rs)) and the schemas (`src/vector/schemas/`), properties ([`props.rs`](src/vector/props.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, compressed node store, disk-backed member/coastline stores, coastline builder, GeoJSON).
 - `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency): georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), WGS84 GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Terrarium/Mapbox DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
 
 ## What it does
@@ -81,12 +102,12 @@ closing areas along face edges, simplifying, spilling, and encoding are shared a
 2. Classify, each object into any number of features, each drawn as its line, its polygon, or a
    point at its centroid or on its surface. Properties are attributes of any key, of strings,
    integers, booleans or floats, each written from its own zoom (`src/vector/props.rs`).
-   - Shortbread (`src/vector/shortbread.rs`, the default): the 26 layers of the profile Planetiler
+   - Shortbread (`src/vector/schemas/shortbread.rs`, the default): the 26 layers of the profile Planetiler
      ships (`samples/shortbread.yml`), rule for rule, tested against its 67 examples
      (`tests/fixtures/shortbread.spec.json`); multipolygon, boundary and land_area relations are
      polygons; `ocean` is the box of the extract less the land made from `natural=coastline`, so
      no water polygons file is needed.
-   - EqualTiles (`src/vector/schema.rs`): `earth` (land from `natural=coastline`, Norder 4-9),
+   - EqualTiles (`src/vector/schemas/equaltiles.rs`): `earth` (land from `natural=coastline`, Norder 4-9),
      `landuse`, `water`, `roads`, `places`, with `kind`, `kind_detail`, `name`, `ref`, `layer`,
      `is_bridge`, `is_tunnel`.
 3. Project to face coordinates with [cdshealpix](https://github.com/cds-astro/cds-healpix-rust)

@@ -6,7 +6,8 @@
 //! (`tests/fixtures/shortbread.spec.yml`).
 
 use crate::vector::props::Props;
-use crate::vector::schema::Tags;
+use crate::vector::schema::{Class, Draw, Made, Schema, Shape, Tags};
+use crate::vector::tiler::{TileFeature, thin_point_labels};
 
 /// Shortbread's layers, in the order they are written into a tile.
 pub const LAYERS: [&str; 26] = [
@@ -41,72 +42,6 @@ pub const LAYERS: [&str; 26] = [
 /// The number of a layer in [`LAYERS`].
 pub fn layer(name: &str) -> u8 {
     LAYERS.iter().position(|l| *l == name).unwrap_or_else(|| panic!("no Shortbread layer {name:?}")) as u8
-}
-
-/// What an object can be drawn as: a node is a point; a way is a line unless closed with
-/// area=yes, and a polygon if closed and not area=no; a multipolygon is a polygon.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Shape {
-    pub point: bool,
-    pub line: bool,
-    pub polygon: bool,
-    /// For a polygon, its area on the sphere in m².
-    pub area_m2: f64,
-}
-
-impl Shape {
-    pub fn point() -> Shape {
-        Shape { point: true, ..Default::default() }
-    }
-    pub fn line() -> Shape {
-        Shape { line: true, ..Default::default() }
-    }
-    pub fn polygon(area_m2: f64) -> Shape {
-        Shape { polygon: true, area_m2, ..Default::default() }
-    }
-    /// A way: closed or not, with its `area` tag.
-    pub fn way(closed: bool, area_tag: Option<&str>, points: usize, area_m2: f64) -> Shape {
-        Shape {
-            point: false,
-            line: (!closed || area_tag != Some("yes")) && points >= 2,
-            polygon: closed && area_tag != Some("no") && points >= 4,
-            area_m2,
-        }
-    }
-}
-
-/// How a feature is drawn from its object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Draw {
-    Point,
-    Line,
-    Polygon,
-    /// A point at the polygon's centroid.
-    Centroid,
-    /// A point at the centroid if the polygon is convex, else on its surface.
-    CentroidIfConvex,
-    /// A point inside the polygon.
-    PointOnSurface,
-}
-
-impl Draw {
-    /// The geometry the feature has in a tile.
-    pub fn output(self) -> &'static str {
-        match self {
-            Draw::Line => "line",
-            Draw::Polygon => "polygon",
-            _ => "point",
-        }
-    }
-}
-
-/// One feature an object gives.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Out {
-    pub layer: u8,
-    pub draw: Draw,
-    pub min: u8,
-    pub props: Props,
 }
 
 /// The value of a tag, an empty one counting as none.
@@ -274,9 +209,9 @@ pub fn parse_long(s: &str) -> i64 {
 }
 
 /// The features an object of the `osm` source gives.
-pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Vec<Out> {
+pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
     let mut out = vec![];
-    let mut push = |name: &str, draw: Draw, min: u8, props: Props| out.push(Out { layer: layer(name), draw, min, props });
+    let mut push = |name: &str, draw: Draw, min: u8, props: Props| out.push((Class { layer: layer(name), props, min, max: u8::MAX }, draw));
     let km2 = shape.area_m2 / 1e6;
 
     // Water
@@ -622,23 +557,50 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Vec<Out> {
 }
 
 /// The feature a polygon of the `ocean` source gives.
-pub fn ocean() -> Out {
-    Out { layer: layer("ocean"), draw: Draw::Polygon, min: 0, props: Props::new() }
+pub fn ocean() -> Class {
+    Class { layer: layer("ocean"), props: Props::new(), min: 0, max: u8::MAX }
 }
 
-/// A polygon's area on the sphere (mean Earth radius 6,371,008.8 m) in m², from rings of
-/// longitude/latitude in degrees, holes subtracted (the sign of each ring is ignored, holes are
-/// the rings after the first of each polygon).
-pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
-    const R: f64 = 6_371_008.8;
-    let ring = |r: &[[f64; 2]]| -> f64 {
-        let mut s = 0.0;
-        for w in r.windows(2) {
-            let (l1, p1) = (w[0][0].to_radians(), w[0][1].to_radians());
-            let (l2, p2) = (w[1][0].to_radians(), w[1][1].to_radians());
-            s += (l2 - l1) * (p1.sin() + p2.sin()) / 2.0;
+/// The Shortbread schema.
+pub struct Shortbread;
+
+impl Schema for Shortbread {
+    fn name(&self) -> &'static str {
+        "shortbread"
+    }
+    fn layers(&self) -> &'static [&'static str] {
+        &LAYERS
+    }
+    fn node(&self, t: &[(&str, &str)]) -> Made {
+        classify(t, Shape::point())
+    }
+    fn way(&self, t: &[(&str, &str)], shape: Shape) -> Made {
+        classify(t, shape)
+    }
+    /// Multipolygon, boundary and land_area relations are polygons, as in Planetiler.
+    fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
+        if !matches!(Tags::get(t, "type"), Some("multipolygon" | "boundary" | "land_area")) {
+            return vec![];
         }
-        (s * R * R).abs()
-    };
-    polys.iter().map(|(o, hs)| ring(o) - hs.iter().map(|h| ring(h)).sum::<f64>()).sum()
+        classify(t, shape)
+    }
+    fn ocean(&self) -> Option<Class> {
+        Some(ocean())
+    }
+    fn measures_area(&self) -> bool {
+        true
+    }
+    fn geojson_layer(&self) -> &'static str {
+        "land"
+    }
+    /// Below the highest zoom, place labels are thinned to the most populous one in each of 8 x 8
+    /// cells of the tile.
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
+        if zoom >= max_zoom {
+            return features;
+        }
+        thin_point_labels(features, props, layer("place_labels"), 8, 1)
+    }
 }
+
+pub use crate::vector::geom::area_m2;

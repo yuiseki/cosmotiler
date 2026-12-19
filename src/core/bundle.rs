@@ -13,7 +13,6 @@ use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
-use crate::vector::schema::LAYERS;
 
 /// Encoded image format for imagery tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +113,7 @@ pub struct BundleSpec {
 
 impl BundleSpec {
     pub fn vector_mlt(min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
-        Self::vector_mlt_layers(min_order, max_order, attribution, &LAYERS)
+        Self::vector_mlt_layers(min_order, max_order, attribution, crate::vector::schema::default_schema().layers())
     }
 
     /// Vector tiles in the given layers.

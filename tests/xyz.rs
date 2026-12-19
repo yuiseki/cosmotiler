@@ -4,7 +4,8 @@
 use cosmotiler::archive::{self, FaceWriters};
 use cosmotiler::core::projection::WebMercator;
 use cosmotiler::geojson::{self, Options};
-use cosmotiler::schema::LANDUSE;
+use cosmotiler::equaltiles::LANDUSE;
+use cosmotiler::schema::EqualTiles;
 use cosmotiler::spill::Spill;
 use cosmotiler::tiler::{self, EXTENT, TileFeature, TileGeom};
 
@@ -42,7 +43,7 @@ fn geojson_in_web_mercator_lands_in_the_slippy_map_tile() {
     let input = dir.path().join("tokyo.geojson");
     std::fs::write(&input, r#"{"type":"Feature","properties":{"kind":"park"},"geometry":{"type":"Point","coordinates":[139.6917,35.6895]}}"#).unwrap();
     let mut spill = Spill::create(dir.path()).unwrap();
-    let opts = Options { layer: LANDUSE, kind: None };
+    let opts = Options { layer: LANDUSE, kind: None, ..Options::for_schema(&EqualTiles) };
     geojson::read_with(&WebMercator, &input, 12, 12, &opts, &mut spill).unwrap();
     let buckets = spill.finish().unwrap();
     let mut keys = vec![];

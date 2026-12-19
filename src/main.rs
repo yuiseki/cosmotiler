@@ -15,7 +15,7 @@ use cosmotiler::core::projection::{Healpix, TileProjection, WebMercator};
 use cosmotiler::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
 use cosmotiler::raster::grid::Resampling;
 use cosmotiler::raster::tiler::{RasterOptions, build_dem, build_imagery};
-use cosmotiler::vector::schema::Schema;
+use cosmotiler::vector::schema::{self as schemas, Schema};
 use cosmotiler::vector::spill::Spill;
 use cosmotiler::vector::sources::{geojson, osm};
 use cosmotiler::vector::tiler;
@@ -44,7 +44,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -68,7 +68,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut profile = false;
     let mut mercator = true;
     let mut mlt_profile = tiler::MltProfile::default();
-    let mut schema_opt: Option<Schema> = None;
+    let mut schema_opt: Option<&'static dyn Schema> = None;
     let mut spill_memory = 0usize;
     let mut cache = default_cache()?;
     let mut i = 0;
@@ -82,8 +82,9 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             "--profile" => { profile = true; }
             "--schema" => {
-                let name = args.get(i + 1).context("--schema shortbread|equaltiles")?;
-                schema_opt = Some(Schema::from_name(name).with_context(|| format!("unknown --schema {name:?} (expected shortbread or equaltiles)"))?);
+                let name = args.get(i + 1).context("--schema NAME")?;
+                let known = || schemas::all().iter().map(|s| s.name()).collect::<Vec<_>>().join(", ");
+                schema_opt = Some(schemas::by_name(name).with_context(|| format!("unknown --schema {name:?} (expected one of: {})", known()))?);
                 i += 1;
             }
             "--mlt-profile" => {
@@ -108,7 +109,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -134,13 +135,8 @@ fn run_vector(args: &[String]) -> Result<()> {
         eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
     }
     let is_geojson = geojson::is_geojson_path(&input);
-    // OpenStreetMap is written in Shortbread unless asked otherwise; GeoJSON in the EqualTiles
-    // layers, which its features name.
-    let schema = match (is_geojson, schema_opt) {
-        (true, None | Some(Schema::EqualTiles)) => Schema::EqualTiles,
-        (true, Some(s)) => bail!("--schema {}: GeoJSON is written in the equaltiles layers", s.name()),
-        (false, s) => s.unwrap_or_default(),
-    };
+    // Shortbread unless asked otherwise, for OpenStreetMap and GeoJSON alike.
+    let schema = schema_opt.unwrap_or_else(schemas::default_schema);
     let attribution = attribution_opt.unwrap_or_else(|| if is_geojson { String::new() } else { OSM_ATTRIBUTION.to_string() });
 
     let t_total = Instant::now();
@@ -151,13 +147,13 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut clip_bounds: Option<[f64; 4]> = None;
     let d_read: Duration;
     let props = if is_geojson {
-        let layer = match layer_opt.as_deref() {
-            Some(name) => geojson::layer_id(name).with_context(|| {
-                format!("unknown --layer {name:?} (expected one of: {})", cosmotiler::vector::schema::LAYERS.join(", "))
-            })?,
-            None => cosmotiler::vector::schema::LANDUSE,
-        };
-        let opts = geojson::Options { layer, kind: kind_opt };
+        let mut opts = geojson::Options::for_schema(schema);
+        if let Some(name) = layer_opt.as_deref() {
+            opts.layer = geojson::layer_id(schema.layers(), name).with_context(|| {
+                format!("unknown --layer {name:?} in the {} schema (expected one of: {})", schema.name(), schema.layers().join(", "))
+            })?;
+        }
+        opts.kind = kind_opt;
         let t_read = Instant::now();
         let (props, st) = geojson::read_with(proj, &input, min, max, &opts, &mut spill)?;
         d_read = t_read.elapsed();
@@ -229,7 +225,6 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
             Ok((writers, tiles, features, d_add))
         });
-        let place_labels_layer = (schema == cosmotiler::vector::schema::Schema::Shortbread).then(|| cosmotiler::vector::shortbread::layer("place_labels"));
         let made = list.par_iter().try_for_each_with(tx, |tx, b| -> Result<()> {
             let t0 = Instant::now();
             let mut raw = b.read()?;
@@ -250,11 +245,8 @@ fn run_vector(args: &[String]) -> Result<()> {
                 .collect::<Vec<_>>()
                 .into_par_iter()
                 .map(|(key, mut fs)| -> Result<_> {
-                    if let Some(pl) = place_labels_layer {
-                        if key.0 < max {
-                            fs = tiler::thin_point_labels(fs, &tprops, pl, 8, 1);
-                        }
-                    }
+                    // The schema's work across the features of the tile.
+                    fs = schema.tile(key.0, max, fs, &tprops);
                     let count = fs.len();
                     let key = if mercator {
                         let (z, x, y) = tiler::to_xyz(key, &mut fs);

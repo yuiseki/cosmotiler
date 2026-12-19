@@ -5,7 +5,10 @@
 // allow_extra_tags is false.
 
 use cosmotiler::props::Val;
-use cosmotiler::shortbread::{self, LAYERS, Out, Shape};
+use cosmotiler::schema::{Class, Draw, Shape};
+use cosmotiler::shortbread::{self, LAYERS};
+
+type Out = (Class, Draw);
 use serde_json::Value;
 
 /// The default shapes of Planetiler's validator, and WKT polygons.
@@ -54,7 +57,7 @@ fn same(expected: &Value, actual: Option<&Val>) -> bool {
 }
 
 fn tags_at(o: &Out, z: u8) -> Vec<(&'static str, Val)> {
-    o.props.at(z).attrs.into_iter().map(|a| (a.key, a.val)).collect()
+    o.0.props.at(z).attrs.into_iter().map(|a| (a.key, a.val)).collect()
 }
 
 fn get<'a>(tags: &'a [(&'static str, Val)], k: &str) -> Option<&'a Val> {
@@ -77,7 +80,7 @@ fn check(example: &Value) -> Vec<String> {
     let tags: Vec<(&str, &str)> = tags.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let (shape, _) = shape(input["geometry"].as_str().unwrap());
     let mut actual: Vec<Out> = match input["source"].as_str().unwrap() {
-        "ocean" => vec![shortbread::ocean()],
+        "ocean" => vec![(shortbread::ocean(), Draw::Polygon)],
         _ => shortbread::classify(&tags[..], shape),
     };
     let expected: Vec<Value> = match &example["output"] {
@@ -87,7 +90,7 @@ fn check(example: &Value) -> Vec<String> {
     };
     let mut issues = vec![];
     if actual.len() != expected.len() {
-        let got: Vec<_> = actual.iter().map(|o| format!("{}/{}", LAYERS[o.layer as usize], o.draw.output())).collect();
+        let got: Vec<_> = actual.iter().map(|o| format!("{}/{}", LAYERS[o.0.layer as usize], o.1.output())).collect();
         return vec![format!("expected {} features, got {}: {got:?}", expected.len(), actual.len())];
     }
     for (i, e) in expected.iter().enumerate() {
@@ -97,23 +100,23 @@ fn check(example: &Value) -> Vec<String> {
         let etags = e["tags"].as_object().cloned().unwrap_or_default();
         let closeness = |o: &Out| {
             let t = tags_at(o, z);
-            (if Some(LAYERS[o.layer as usize]) == layer { 2 } else { 0 })
-                + (if Some(o.draw.output()) == geometry { 1 } else { 0 })
+            (if Some(LAYERS[o.0.layer as usize]) == layer { 2 } else { 0 })
+                + (if Some(o.1.output()) == geometry { 1 } else { 0 })
                 + etags.iter().map(|(k, v)| if get(&t, k).is_some() { 1 + same(v, get(&t, k)) as i32 } else { 0 }).sum::<i32>()
         };
         let best = (0..actual.len()).max_by_key(|&j| closeness(&actual[j])).unwrap();
         let o = actual.remove(best);
         let p = format!("feature[{i}]");
         // Unless given, layer and geometry are not checked.
-        if layer.is_some_and(|l| l != LAYERS[o.layer as usize]) {
-            issues.push(format!("{p}.layer: expected {layer:?} actual {}", LAYERS[o.layer as usize]));
+        if layer.is_some_and(|l| l != LAYERS[o.0.layer as usize]) {
+            issues.push(format!("{p}.layer: expected {layer:?} actual {}", LAYERS[o.0.layer as usize]));
         }
-        if geometry.is_some_and(|g| g != o.draw.output()) {
-            issues.push(format!("{p}.geometry: expected {geometry:?} actual {}", o.draw.output()));
+        if geometry.is_some_and(|g| g != o.1.output()) {
+            issues.push(format!("{p}.geometry: expected {geometry:?} actual {}", o.1.output()));
         }
         if let Some(m) = e["min_zoom"].as_u64() {
-            if m != o.min as u64 {
-                issues.push(format!("{p}.min_zoom: expected {m} actual {}", o.min));
+            if m != o.0.min as u64 {
+                issues.push(format!("{p}.min_zoom: expected {m} actual {}", o.0.min));
             }
         }
         let t = tags_at(&o, z);

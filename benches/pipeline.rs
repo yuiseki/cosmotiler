@@ -4,7 +4,8 @@ use cosmotiler::archive;
 use cosmotiler::geom::{Pt, Rect, clip_polygon, simplify};
 use cosmotiler::osm::{Feature, Geom};
 use cosmotiler::project::{TOL, project_line, project_polygon};
-use cosmotiler::schema::{self, LANDUSE, Props};
+use cosmotiler::equaltiles::{self as schema, LANDUSE};
+use cosmotiler::schema::Props;
 use cosmotiler::tiler::{self, FaceFeature, FaceGeom};
 
 fn bench(name: &str, iters: u32, mut f: impl FnMut()) {

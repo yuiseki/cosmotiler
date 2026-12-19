@@ -1,4 +1,4 @@
-// The command writes Shortbread unless told --schema equaltiles; GeoJSON has its own layers.
+// The command writes Shortbread unless told another schema, from OpenStreetMap and GeoJSON alike.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -41,18 +41,27 @@ fn shortbread_by_default_and_equaltiles_when_asked() {
 }
 
 #[test]
-fn an_unknown_schema_and_shortbread_from_geojson_are_refused() {
+fn an_unknown_schema_is_refused_with_the_names_there_are() {
     let dir = tempfile::tempdir().unwrap();
-    let o = run(Path::new(TOWN), &dir.path().join("x"), &["--schema", "openmaptiles"]);
+    let o = run(Path::new(TOWN), &dir.path().join("x"), &["--schema", "no-such-schema"]);
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("shortbread"));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("shortbread") && err.contains("equaltiles"), "{err}");
+}
 
+#[test]
+fn geojson_goes_into_any_schema_shortbread_by_default() {
+    let dir = tempfile::tempdir().unwrap();
     let gj = dir.path().join("a.geojson");
     std::fs::write(&gj, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
-    let o = run(&gj, &dir.path().join("g"), &["--schema", "shortbread"]);
-    assert!(!o.status.success());
-    // Without --schema, GeoJSON keeps its five layers.
-    let o = run(&gj, &dir.path().join("g2"), &[]);
+    let o = run(&gj, &dir.path().join("sb"), &[]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(layers(&dir.path().join("g2")).len(), 5);
+    assert_eq!(layers(&dir.path().join("sb")).len(), 26);
+    let o = run(&gj, &dir.path().join("et"), &["--schema", "equaltiles", "--layer", "water"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(layers(&dir.path().join("et")).len(), 5);
+    // A layer the schema has not.
+    let o = run(&gj, &dir.path().join("bad"), &["--layer", "landuse"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("shortbread"));
 }

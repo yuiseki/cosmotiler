@@ -1,55 +1,30 @@
-//! Which OpenStreetMap objects go into which layer, with which properties, from which Norder.
+//! What a schema is, and the schemas there are.
 //!
-//! Modelled on what the published osm-world-base-mlt bundle holds (layers earth, landuse, water,
-//! roads, places; properties kind, kind_detail, name, ref, layer, is_bridge, is_tunnel), surveyed
-//! from its tiles. The Norder at which a kind appears is a first guess to be compared.
-
-/// Layers, in the order they are written into a tile.
-pub const LAYERS: [&str; 5] = ["earth", "landuse", "water", "roads", "places"];
-pub const EARTH: u8 = 0;
-pub const LANDUSE: u8 = 1;
-pub const WATER: u8 = 2;
-pub const ROADS: u8 = 3;
-pub const PLACES: u8 = 4;
+//! A schema decides which OpenStreetMap objects go into which layer, drawn how, from which zoom,
+//! with which properties. The reader ([`crate::osm`]), the GeoJSON source, the encoder and the
+//! command know a schema only through the [`Schema`] trait: none of them names one. Each schema is
+//! a module of [`crate::vector::schemas`], written in Rust and tested against its own reference
+//! (Shortbread: Planetiler's examples). Shortbread is the default and comes first in [`all`].
+//!
+//! What a schema gives:
+//! - for each node, way and relation, any number of features ([`Made`]), each with its class
+//!   (layer, properties, zooms) and how it is drawn from the object ([`Draw`]);
+//! - optionally a class for the land and one for the sea made from `natural=coastline`;
+//! - whether its rules need a polygon's area (then polygons are classified again once it is
+//!   known);
+//! - the layer GeoJSON features go into when they name none;
+//! - work across the features of each tile before it is encoded (Shortbread: thinning place
+//!   labels by population below the highest zoom).
+//!
+//! Still to come with OpenMapTiles and Protomaps, which need them: tags of route relations handed
+//! to their member ways, and sources beyond OpenStreetMap (Natural Earth).
 
 pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, Val};
+pub use crate::vector::schemas::equaltiles::EqualTiles;
+pub use crate::vector::schemas::shortbread::Shortbread;
+use crate::vector::tiler::TileFeature;
 
-/// The schema a run writes: which layers there are, and what goes into them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Schema {
-    /// Shortbread (<https://shortbread-tiles.org/>): 26 layers, see [`crate::vector::shortbread`].
-    #[default]
-    Shortbread,
-    /// The five layers of this module ([`LAYERS`]).
-    EqualTiles,
-}
-
-impl Schema {
-    pub fn from_name(name: &str) -> Option<Schema> {
-        match name {
-            "shortbread" => Some(Schema::Shortbread),
-            "equaltiles" => Some(Schema::EqualTiles),
-            _ => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Schema::Shortbread => "shortbread",
-            Schema::EqualTiles => "equaltiles",
-        }
-    }
-
-    /// The layers, in the order they are written into a tile; a feature's layer is its index here.
-    pub fn layers(self) -> &'static [&'static str] {
-        match self {
-            Schema::Shortbread => &crate::vector::shortbread::LAYERS,
-            Schema::EqualTiles => &LAYERS,
-        }
-    }
-}
-
-/// What a feature is: its layer, properties and Norder range (`max` [`u8::MAX`]: to the run's
+/// What a feature is: its layer, properties and zoom range (`max` [`u8::MAX`]: to the run's
 /// highest).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -70,107 +45,117 @@ impl Tags for [(&str, &str)] {
     }
 }
 
-fn base(t: &(impl Tags + ?Sized), kind: &str, detail: Option<&str>, name_min: u8) -> Props {
-    let mut p = Props::new().with("kind", kind);
-    if let Some(d) = detail {
-        p.set("kind_detail", d, 0);
-    }
-    if let Some(n) = t.get("name") {
-        p.set("name", n, name_min);
-    }
-    p
+/// What an object can be drawn as: a node is a point; a way is a line unless closed with
+/// area=yes, and a polygon if closed and not area=no; a multipolygon is a polygon.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Shape {
+    pub point: bool,
+    pub line: bool,
+    pub polygon: bool,
+    /// For a polygon, its area on the sphere in m².
+    pub area_m2: f64,
 }
 
-/// A way that is a line (open, or closed but not an area).
-pub fn line(t: &(impl Tags + ?Sized)) -> Option<Class> {
-    if let Some(h) = t.get("highway") {
-        let (kind, min) = match h {
-            "motorway" | "trunk" => ("highway", 4),
-            "motorway_link" | "trunk_link" => ("highway", 7),
-            "primary" => ("major_road", 6),
-            "secondary" => ("major_road", 7),
-            "tertiary" => ("major_road", 8),
-            "primary_link" | "secondary_link" | "tertiary_link" => ("major_road", 8),
-            "residential" | "unclassified" | "road" | "living_street" => ("minor_road", 10),
-            "service" => ("minor_road", 11),
-            "pedestrian" | "footway" | "path" | "cycleway" | "steps" | "track" | "bridleway" => ("path", 11),
-            _ => return None,
-        };
-        return Some(road(t, kind, h, min));
+impl Shape {
+    pub fn point() -> Shape {
+        Shape { point: true, ..Default::default() }
     }
-    if let Some(r) = t.get("railway") {
-        let min = match r {
-            "rail" => 6,
-            "light_rail" | "subway" | "narrow_gauge" | "monorail" | "tram" => 9,
-            _ => return None,
-        };
-        return Some(road(t, "rail", r, min));
+    pub fn line() -> Shape {
+        Shape { line: true, ..Default::default() }
     }
-    if let Some(w) = t.get("waterway") {
-        let (kind, min) = match w {
-            "river" => ("river", 7),
-            "canal" => ("canal", 9),
-            "stream" | "drain" | "ditch" => ("stream", 11),
-            _ => return None,
-        };
-        return Some(Class { layer: WATER, props: base(t, kind, Some(w), 9), min, max: u8::MAX });
+    pub fn polygon(area_m2: f64) -> Shape {
+        Shape { polygon: true, area_m2, ..Default::default() }
     }
-    None
+    /// A way: closed or not, with its `area` tag.
+    pub fn way(closed: bool, area_tag: Option<&str>, points: usize, area_m2: f64) -> Shape {
+        Shape {
+            point: false,
+            line: (!closed || area_tag != Some("yes")) && points >= 2,
+            polygon: closed && area_tag != Some("no") && points >= 4,
+            area_m2,
+        }
+    }
 }
 
-fn road(t: &(impl Tags + ?Sized), kind: &str, detail: &str, min: u8) -> Class {
-    let mut p = base(t, kind, Some(detail), 9);
-    if let Some(r) = t.get("ref") {
-        p.set("ref", r, 9);
-    }
-    if let Some(l) = t.get("layer").and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v != 0) {
-        p.set("layer", l, 0);
-    }
-    if t.get("bridge").is_some_and(|v| v != "no") {
-        p.set("is_bridge", true, 0);
-    }
-    if t.get("tunnel").is_some_and(|v| v != "no") {
-        p.set("is_tunnel", true, 0);
-    }
-    Class { layer: ROADS, props: p, min, max: u8::MAX }
+/// How a feature is drawn from its object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Draw {
+    Point,
+    Line,
+    Polygon,
+    /// A point at the polygon's centroid.
+    Centroid,
+    /// A point at the centroid if the polygon is convex, else on its surface.
+    CentroidIfConvex,
+    /// A point inside the polygon.
+    PointOnSurface,
 }
 
-/// A closed way or a multipolygon relation that is an area.
-pub fn area(t: &(impl Tags + ?Sized)) -> Option<Class> {
-    if t.get("natural") == Some("water") || t.get("waterway") == Some("riverbank") || t.get("landuse") == Some("reservoir") || t.get("landuse") == Some("basin") {
-        let detail = t.get("water").or(t.get("landuse")).unwrap_or("lake");
-        return Some(Class { layer: WATER, props: base(t, "water", Some(detail), 9), min: 4, max: u8::MAX });
+impl Draw {
+    /// The geometry the feature has in a tile.
+    pub fn output(self) -> &'static str {
+        match self {
+            Draw::Line => "line",
+            Draw::Polygon => "polygon",
+            _ => "point",
+        }
     }
-    if t.get("natural") == Some("bay") {
-        return Some(Class { layer: WATER, props: base(t, "water", Some("bay"), 9), min: 4, max: u8::MAX });
-    }
-    let landuse = t.get("landuse").or_else(|| match t.get("natural") {
-        Some(v @ ("wood" | "scrub" | "grassland" | "wetland" | "heath" | "sand" | "beach" | "glacier" | "bare_rock")) => Some(v),
-        _ => None,
-    });
-    if let Some(l) = landuse {
-        return Some(Class { layer: LANDUSE, props: base(t, l, None, 12), min: 6, max: 10 });
-    }
-    None
 }
 
-/// A node that is a place.
-pub fn place(t: &(impl Tags + ?Sized)) -> Option<Class> {
-    let p = t.get("place")?;
-    let min = match p {
-        "country" => 4,
-        "state" => 5,
-        "city" => 5,
-        "town" => 7,
-        "village" | "suburb" => 9,
-        "hamlet" | "neighbourhood" | "quarter" | "locality" | "island" | "islet" => 10,
-        _ => return None,
-    };
-    t.get("name")?;
-    Some(Class { layer: PLACES, props: base(t, "locality", Some(p), 0), min, max: u8::MAX })
+/// The features an object gives: each one's class and how it is drawn from the object.
+pub type Made = Vec<(Class, Draw)>;
+
+/// A schema: see the module's documentation.
+pub trait Schema: Sync {
+    /// Its name, as `--schema` takes it.
+    fn name(&self) -> &'static str;
+    /// The layers, in the order they are written into a tile; a class's layer is its index here.
+    fn layers(&self) -> &'static [&'static str];
+    /// What a node gives.
+    fn node(&self, tags: &[(&str, &str)]) -> Made;
+    /// What a way gives, of the given shape (its area 0 until known, see [`Schema::measures_area`]).
+    fn way(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
+    /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
+    /// read as areas (which are then not assembled).
+    fn relation(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
+    /// The land made from coastlines (the whole box when there are none), if the schema draws it.
+    fn land(&self) -> Option<Class> {
+        None
+    }
+    /// The sea made from coastlines (none when there are none), if the schema draws it.
+    fn ocean(&self) -> Option<Class> {
+        None
+    }
+    /// Whether what a polygon gives depends on its area: it is then classified again with it.
+    fn measures_area(&self) -> bool {
+        false
+    }
+    /// The layer of GeoJSON features that name none.
+    fn geojson_layer(&self) -> &'static str;
+    /// A tile's features before they are encoded, at `zoom` of a run up to `max_zoom`: for work
+    /// across the features of a tile, such as thinning labels. Left as they are by default.
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
+        let _ = (zoom, max_zoom, props);
+        features
+    }
 }
 
-/// Land, made from the coastlines (Norder 4 to 9, as in the published bundle).
-pub fn earth() -> Class {
-    Class { layer: EARTH, props: Props::new().with("kind", "earth"), min: 4, max: 9 }
+/// The schemas there are, Shortbread first.
+pub fn all() -> [&'static dyn Schema; 2] {
+    [&Shortbread, &EqualTiles]
+}
+
+/// The schema of that name.
+pub fn by_name(name: &str) -> Option<&'static dyn Schema> {
+    all().into_iter().find(|s| s.name() == name)
+}
+
+/// The schema written unless another is asked for: Shortbread.
+pub fn default_schema() -> &'static dyn Schema {
+    &Shortbread
+}
+
+/// The index of a schema's layer, by name (case ignored).
+pub fn layer_index(schema: &dyn Schema, name: &str) -> Option<u8> {
+    schema.layers().iter().position(|l| l.eq_ignore_ascii_case(name)).map(|i| i as u8)
 }

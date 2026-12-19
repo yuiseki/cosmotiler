@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use cosmotiler::core::projection::WebMercator;
 use cosmotiler::osm;
 use cosmotiler::props::{Props, Val};
-use cosmotiler::schema::Schema;
+use cosmotiler::schema::{EqualTiles, Schema, Shortbread};
 use cosmotiler::spill::Spill;
 use cosmotiler::tiler::{self, TileGeom};
 
 /// Each layer's features at zoom `z`: (geometry kind, properties), from every tile.
-fn layers(schema: Schema, z: u8) -> BTreeMap<&'static str, Vec<(&'static str, Props)>> {
+fn layers(schema: &dyn Schema, z: u8) -> BTreeMap<&'static str, Vec<(&'static str, Props)>> {
     let dir = tempfile::tempdir().unwrap();
     let mut spill = Spill::create(dir.path()).unwrap();
     let (props, _) = osm::read_schema(schema, &WebMercator, std::path::Path::new("tests/fixtures/shortbread-town.osm.pbf"), dir.path(), z, z, &mut spill).unwrap();
@@ -39,7 +39,7 @@ fn has(l: &BTreeMap<&str, Vec<(&str, Props)>>, layer: &str, geom: &str, key: &st
 
 #[test]
 fn the_town_at_zoom_14_has_each_kind_of_object_in_its_shortbread_layer() {
-    let l = layers(Schema::Shortbread, 14);
+    let l = layers(&Shortbread, 14);
     let names: Vec<_> = l.keys().copied().collect();
     for want in [
         "addresses",
@@ -82,7 +82,7 @@ fn the_town_at_zoom_14_has_each_kind_of_object_in_its_shortbread_layer() {
 
 #[test]
 fn the_pond_is_about_200_by_220_metres() {
-    let l = layers(Schema::Shortbread, 14);
+    let l = layers(&Shortbread, 14);
     let (_, p) = l["water_polygons"].iter().find(|(_, p)| p.str("kind") == Some("water")).unwrap();
     // 0.002 degree of longitude at 50 degrees north by 0.002 of latitude: 143 m by 222 m.
     let a = p.float("way_area").unwrap();
@@ -91,7 +91,7 @@ fn the_pond_is_about_200_by_220_metres() {
 
 #[test]
 fn below_their_zoom_labels_and_buildings_are_left_out() {
-    let l = layers(Schema::Shortbread, 12);
+    let l = layers(&Shortbread, 12);
     for gone in ["buildings", "addresses", "pois", "water_polygons_labels"] {
         assert!(!l.contains_key(gone), "{gone} at zoom 12");
     }
@@ -102,10 +102,10 @@ fn below_their_zoom_labels_and_buildings_are_left_out() {
 
 #[test]
 fn the_equaltiles_schema_still_writes_its_own_layers() {
-    let l = layers(Schema::EqualTiles, 14);
+    let l = layers(&EqualTiles, 14);
     let names: Vec<_> = l.keys().copied().collect();
     assert!(names.iter().all(|n| ["earth", "landuse", "water", "roads", "places"].contains(n)), "{names:?}");
     assert!(names.contains(&"roads") && names.contains(&"places"), "{names:?}");
     // Its land (earth) is written up to Norder 9 only.
-    assert!(layers(Schema::EqualTiles, 9).contains_key("earth"));
+    assert!(layers(&EqualTiles, 9).contains_key("earth"));
 }
