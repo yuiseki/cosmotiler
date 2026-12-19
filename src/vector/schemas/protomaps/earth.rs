@@ -9,6 +9,8 @@ use crate::vector::schema::{Class, Draw, Made, Shape};
 pub const PIXEL_TOLERANCE: f64 = 0.2;
 /// The smallest polygon Protomaps keeps of earth and water, in square pixels.
 pub const MIN_AREA: f64 = 1.0;
+/// The buffer Protomaps merges earth and water polygons with, in pixels.
+pub const BUFFER: f64 = 0.0625;
 
 /// The land made from coastlines.
 pub fn land() -> Class {

@@ -231,6 +231,7 @@ dependencies = [
  "cdshealpix",
  "flate2",
  "geo-types",
+ "i_overlay",
  "image",
  "libdeflater",
  "memmap2 0.9.12",

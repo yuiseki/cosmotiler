@@ -148,6 +148,26 @@ pub fn filter_polygons(features: Vec<TileFeature>, layer_name: &str, min_area: f
     })
 }
 
+/// The polygons of a layer merged as Planetiler's `FeatureMerge.mergeNearbyPolygons(items,
+/// min_area, min_hole_area, min_dist, buffer)` merges them, one feature for each set of properties.
+pub fn merge_polygons(features: Vec<TileFeature>, layer_name: &str, min_area: f64, min_hole_area: f64, min_dist: f64, buffer: f64) -> Vec<TileFeature> {
+    let l = layer(layer_name);
+    let mut out = Vec::with_capacity(features.len());
+    for mut f in features {
+        if f.layer == l
+            && let TileGeom::Polygons(ps) = f.geom
+        {
+            let ps = crate::vector::polymerge::merge_nearby(ps, min_area, min_hole_area, min_dist, buffer);
+            if ps.is_empty() {
+                continue;
+            }
+            f.geom = TileGeom::Polygons(ps);
+        }
+        out.push(f);
+    }
+    out
+}
+
 /// The polygons of a layer whose box is at least `min_area` square pixels, as Protomaps'
 /// `Area.filterArea` (which measures a feature's box: here each polygon's).
 pub fn filter_boxes(features: Vec<TileFeature>, layer_name: &str, min_area: f64) -> Vec<TileFeature> {
@@ -263,10 +283,9 @@ impl Schema for Protomaps {
         let _ = max_zoom;
         let mut fs = roads::tile(zoom, features, props);
         fs = merge_lines(fs, "water", LineMerge::line_strings(0.5, earth::PIXEL_TOLERANCE));
-        // Planetiler's mergeNearbyPolygons without the merging: what it then keeps by area.
-        fs = filter_polygons(fs, "water", earth::MIN_AREA);
-        fs = filter_polygons(fs, "earth", earth::MIN_AREA);
-        fs = filter_polygons(fs, "landcover", 1.0);
+        fs = merge_polygons(fs, "water", earth::MIN_AREA, earth::MIN_AREA, 0.5, earth::BUFFER);
+        fs = merge_polygons(fs, "earth", earth::MIN_AREA, earth::MIN_AREA, 0.5, earth::BUFFER);
+        fs = merge_polygons(fs, "landcover", 1.0, 1.0, 0.5, earth::BUFFER);
         if zoom < 15 {
             let min = match zoom {
                 ..=5 => 800.0,
@@ -275,9 +294,9 @@ impl Schema for Protomaps {
             } / 256.0;
             fs = filter_boxes(fs, "landuse", min);
             if zoom <= 6 {
-                fs = filter_polygons(fs, "landuse", 3.125);
+                fs = merge_polygons(fs, "landuse", 3.125, 3.125, 0.5, 0.5);
             }
-            fs = filter_polygons(fs, "buildings", 3.125);
+            fs = merge_polygons(fs, "buildings", 3.125, 3.125, 0.5, 0.5);
         }
         fs = merge_lines(fs, "boundaries", LineMerge::line_strings(0.0, if zoom < 6 { 0.2 } else { 0.4 }));
         fs = buildings::tile(zoom, fs, props);

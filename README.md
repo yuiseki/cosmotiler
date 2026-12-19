@@ -72,10 +72,14 @@ any of them. GeoPackages are read by cosmotiler's own reader of SQLite's file fo
 (`sources/gpkg.rs`). Land and sea from zoom 6 are made from coastlines, where Protomaps reads
 osmdata.openstreetmap.de's polygons. As its post-processing does, a tile's lines are merged by
 a port of Planetiler's `LoopLineMerger` (`linemerge.rs`), off-ramps are dropped below zoom 12
-(`LinkSimplify`) and small polygons by area. Not done: merging nearby polygons into one (buildings
-below zoom 15 come out about 1.1 times the reference's parts in Monaco, mostly at zoom 14), Overture
-Maps as a source, the `pgf:` encodings of Devanagari names and places' `ref:*` attributes; a road
-is placed in a country by its first point (Protomaps: the whole line must lie in it).
+(`LinkSimplify`), and nearby polygons are merged as Planetiler's `mergeNearbyPolygons` merges
+them (`polymerge.rs`: grown, unioned and shrunk back with the i_overlay crate) and kept by area.
+Against the tiles its Planetiler profile makes of Monaco and of Lake Superior, every layer comes
+within 0.99 to 1.03 times the reference's parts; what differs is mostly where cosmotiler has no
+tile buffer (slivers of polygons at tile edges, links whose end lies past the edge). Not done:
+Overture Maps as a source, the `pgf:` encodings of Devanagari names and places' `ref:*`
+attributes; a road is placed in a country by its first point (Protomaps: the whole line must lie
+in it).
 
 ```sh
 # Imagery (single or multi-file GeoTIFF mosaic -> Web Mercator XYZ .pmtiles or HEALPix bundle)
