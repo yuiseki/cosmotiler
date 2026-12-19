@@ -84,6 +84,7 @@ On 8 threads, `--min-order 4 --max-order 12`:
 | Superior (extract, large lakes) | 24.6 million / 1.1 million | 222,896 | 168 MB | 7.64 s | 2.1 GB |
 | Kanto (Geofabrik, 2026-09-06) | 63 million / 10 million | 20,488 | 133 MB | 19 s | 3.2 GB |
 | Japan (Geofabrik, 2026-04-23) | 305 million / 44 million | 219,199 | 890 MB | 1 min 21 s | 4.3 GB peak RSS (~1.0 GB anon) |
+| Planet (2026-08-31, 16 threads) | 10.8 billion / 1.21 billion | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (~7.5 GB anon, runs in 40 GB) |
 
 ## Not yet
 
