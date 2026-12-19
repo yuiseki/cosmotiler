@@ -28,6 +28,13 @@ Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJ
 `--cache` is where scratch files go: give it a fast disk (SSD). Default
 `$XDG_CACHE_HOME/equaltiles-builder-rs`, else `~/.cache/equaltiles-builder-rs`.
 
+`--spill-memory SIZE` (e.g. `40G`) keeps tile pieces in memory, in the same compact form, up to
+that size instead of writing them to bucket files under `--cache`; a run whose pieces fit writes
+none, and over the size the pieces go to disk as without it. The log says how much was kept
+(`N MB in memory`). The pieces are kept until the end, so peak memory grows by up to SIZE. On the
+Lake Superior extract (377 MB of pieces, 2 threads) the time did not change beyond run-to-run
+noise: the files written stay in the page cache when memory is free.
+
 The output follows `SPEC.md` of the EqualTiles repository: `face{f}.pmtiles` (z = Norder, x = ix,
 y = iy) and `index.json`. [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles)
 shows it (`?bundle=<URL of the directory>` in its example).

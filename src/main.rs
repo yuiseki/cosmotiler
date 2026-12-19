@@ -43,7 +43,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--mlt-profile fast|web] [--profile]\n  \
+                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -63,6 +63,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut profile = false;
     let mut mercator = false;
     let mut mlt_profile = tiler::MltProfile::default();
+    let mut spill_memory = 0usize;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -82,6 +83,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                 };
                 i += 1;
             }
+            "--spill-memory" => { spill_memory = equaltiles_builder_rs::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
             "--projection" => {
                 mercator = match args.get(i + 1).context("--projection healpix|mercator")?.as_str() {
                     "healpix" | "equaltiles" => false,
@@ -95,7 +97,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     let proj: &dyn TileProjection = if mercator { &WebMercator } else { &Healpix };
@@ -119,7 +121,7 @@ fn run_vector(args: &[String]) -> Result<()> {
 
     let t_total = Instant::now();
     let t = Instant::now();
-    let mut spill = Spill::create(&cache)?;
+    let mut spill = if spill_memory > 0 { Spill::in_memory(&cache, spill_memory)? } else { Spill::create(&cache)? };
     let d_spill_create = t.elapsed();
     let mut osm_timings: Option<osm::Timings> = None;
     let d_read: Duration;
@@ -160,7 +162,13 @@ fn run_vector(args: &[String]) -> Result<()> {
     let buckets = spill.finish()?;
     let d_spill_finish = t_sf.elapsed();
     let biggest = buckets.iter().map(|b| b.bytes()).max().unwrap_or(0);
-    eprintln!("{} buckets, the largest {} MB {}", buckets.len(), biggest >> 20, equaltiles_builder_rs::mem());
+    eprintln!(
+        "{} buckets, the largest {} MB, {} MB in memory {}",
+        buckets.len(),
+        biggest >> 20,
+        buckets.in_memory() >> 20,
+        equaltiles_builder_rs::mem()
+    );
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
