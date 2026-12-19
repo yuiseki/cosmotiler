@@ -1,4 +1,5 @@
-//! Inverse-projection HEALPix raster tiler with 2x2 pyramid downsampling for Imagery and DEM.
+//! Inverse-projection raster tiler (HEALPix or Web Mercator XYZ) with 2x2 pyramid downsampling
+//! for Imagery and DEM.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -7,7 +8,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 
 use crate::core::bundle::{BundleSpec, DemEncoding, FaceSummary, FaceWriters, ImageFormat};
-use crate::core::hpx::to_lon_lat;
+use crate::core::projection::{Healpix, TileProjection};
 use crate::raster::encode::{encode_dem, encode_imagery};
 use crate::raster::grid::{DemSource, ImagerySource, LonLatBounds, Resampling};
 
@@ -43,14 +44,19 @@ pub struct RasterStats {
     pub faces: Vec<FaceSummary>,
 }
 
-/// Discover all `(face, ix, iy)` tiles at `order` whose footprint may intersect `bounds`.
-/// Uses top-down quadtree pruning from Norder 0 across all 12 HEALPix faces.
+/// Discover all `(face, ix, iy)` tiles at `order` whose footprint may intersect `bounds` in HEALPix.
 pub fn tiles_for_bounds(order: u8, bounds: LonLatBounds) -> Vec<(u8, u32, u32)> {
-    let mut current: Vec<(u8, u32, u32)> = (0..12u8).map(|f| (f, 0, 0)).collect();
-    if bounds.is_global_lon() && bounds.south <= -89.5 && bounds.north >= 89.5 {
+    tiles_for_bounds_in(&Healpix, order, bounds)
+}
+
+/// Discover all `(face, ix, iy)` tiles at `order` whose footprint may intersect `bounds` in `proj`.
+pub fn tiles_for_bounds_in(proj: &dyn TileProjection, order: u8, bounds: LonLatBounds) -> Vec<(u8, u32, u32)> {
+    let nfaces = proj.faces();
+    let mut current: Vec<(u8, u32, u32)> = (0..nfaces).map(|f| (f, 0, 0)).collect();
+    if bounds.is_global_lon() && bounds.south <= -85.0 && bounds.north >= 85.0 {
         let n = 1u32 << order;
-        let mut all = Vec::with_capacity(12 * (n as usize) * (n as usize));
-        for f in 0..12u8 {
+        let mut all = Vec::with_capacity((nfaces as usize) * (n as usize) * (n as usize));
+        for f in 0..nfaces {
             for iy in 0..n {
                 for ix in 0..n {
                     all.push((f, ix, iy));
@@ -60,7 +66,7 @@ pub fn tiles_for_bounds(order: u8, bounds: LonLatBounds) -> Vec<(u8, u32, u32)> 
         return all;
     }
     for z in 0..=order {
-        current.retain(|&(face, ix, iy)| tile_may_overlap(face, z, ix, iy, bounds));
+        current.retain(|&(face, ix, iy)| tile_may_overlap_in(proj, face, z, ix, iy, bounds));
         if z < order {
             let mut next = Vec::with_capacity(current.len() * 4);
             for (face, ix, iy) in current {
@@ -75,7 +81,7 @@ pub fn tiles_for_bounds(order: u8, bounds: LonLatBounds) -> Vec<(u8, u32, u32)> 
     current
 }
 
-fn tile_may_overlap(face: u8, z: u8, ix: u32, iy: u32, b: LonLatBounds) -> bool {
+fn tile_may_overlap_in(proj: &dyn TileProjection, face: u8, z: u8, ix: u32, iy: u32, b: LonLatBounds) -> bool {
     let n = (1u64 << z) as f64;
     let eps = 1e-9;
     let x0 = (ix as f64 / n).clamp(0.0, 1.0 - eps);
@@ -92,7 +98,7 @@ fn tile_may_overlap(face: u8, z: u8, ix: u32, iy: u32, b: LonLatBounds) -> bool 
     let (mut min_lat, mut max_lat) = (90.0f64, -90.0f64);
     let mut lons = [0.0f64; 9];
     for (idx, (fx, fy)) in pts.into_iter().enumerate() {
-        let (lon, lat) = to_lon_lat(face, fx, fy);
+        let (lon, lat) = proj.to_lon_lat(face, fx, fy);
         if b.contains(lon, lat) {
             return true;
         }
@@ -100,7 +106,7 @@ fn tile_may_overlap(face: u8, z: u8, ix: u32, iy: u32, b: LonLatBounds) -> bool 
         max_lat = max_lat.max(lat);
         lons[idx] = lon;
     }
-    // Pad latitude slightly for curved HEALPix cell edges at low orders.
+    // Pad latitude slightly for curved cell edges at low orders.
     let lat_pad = 180.0 / (n * 4.0);
     if max_lat + lat_pad < b.south || min_lat - lat_pad > b.north {
         return false;
@@ -118,7 +124,7 @@ fn tile_may_overlap(face: u8, z: u8, ix: u32, iy: u32, b: LonLatBounds) -> bool 
     !(max_lon + lon_pad < b.west || min_lon - lon_pad > b.east)
 }
 
-/// Render an Imagery bundle (PNG/JPEG/WebP) from `src` into `out_dir`.
+/// Render a HEALPix Imagery bundle (PNG/JPEG/WebP) from `src` into `out_dir`.
 pub fn build_imagery(
     src: &dyn ImagerySource,
     format: ImageFormat,
@@ -126,17 +132,39 @@ pub fn build_imagery(
     out_dir: &Path,
     cache_dir: &Path,
 ) -> Result<RasterStats> {
-    let spec = BundleSpec::imagery(format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
-    let mut writers = FaceWriters::with_spec(out_dir, cache_dir, spec.clone())?;
+    build_imagery_with(&Healpix, false, src, format, opts, out_dir, cache_dir)
+}
+
+/// Render Imagery tiles in `proj` (single XYZ `.pmtiles` when `xyz` is true, else a multi-face
+/// bundle in `out` with `index.json`).
+pub fn build_imagery_with(
+    proj: &dyn TileProjection,
+    xyz: bool,
+    src: &dyn ImagerySource,
+    format: ImageFormat,
+    opts: &RasterOptions,
+    out: &Path,
+    cache_dir: &Path,
+) -> Result<RasterStats> {
+    let b = src.bounds();
+    let mut spec = BundleSpec::imagery(format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
+    if xyz {
+        spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
+    }
+    let mut writers = if xyz {
+        FaceWriters::xyz(out, cache_dir, spec.clone())?
+    } else {
+        FaceWriters::with_spec(out, cache_dir, spec.clone())?
+    };
     let size = opts.tile_size;
     let max_z = opts.max_order;
     let min_z = opts.min_order;
 
-    let coords = tiles_for_bounds(max_z, src.bounds());
+    let coords = tiles_for_bounds_in(proj, max_z, b);
     let rendered: Vec<((u8, u32, u32), Vec<u8>)> = coords
         .into_par_iter()
         .filter_map(|(face, ix, iy)| {
-            let rgba = render_imagery_tile(src, face, max_z, ix, iy, size, opts.resampling)?;
+            let rgba = render_imagery_tile_in(proj, src, face, max_z, ix, iy, size, opts.resampling)?;
             Some(((face, ix, iy), rgba))
         })
         .collect();
@@ -149,8 +177,10 @@ pub fn build_imagery(
             .par_iter()
             .map(|(&k, rgba)| Ok((k, encode_imagery(rgba, size, format)?)))
             .collect::<Result<_>>()?;
+        let y_max = (1u32 << z) - 1;
         for ((face, ix, iy), bytes) in encoded {
-            writers.add(face, z, ix, iy, &bytes)?;
+            let y = if xyz { y_max - iy } else { iy };
+            writers.add(face, z, ix, y, &bytes)?;
             total_tiles += 1;
         }
         if z > min_z {
@@ -160,11 +190,14 @@ pub fn build_imagery(
 
     let faces = writers.finish()?;
     let bytes = faces.iter().map(|f| f.bytes).sum();
-    crate::core::bundle::write_index_with_spec(out_dir, &faces, &spec, &opts.source)?;
+    if !xyz {
+        crate::core::bundle::write_index_with_spec(out, &faces, &spec, &opts.source)?;
+    }
     Ok(RasterStats { tiles: total_tiles, bytes, faces })
 }
 
-fn render_imagery_tile(
+fn render_imagery_tile_in(
+    proj: &dyn TileProjection,
     src: &dyn ImagerySource,
     face: u8,
     z: u8,
@@ -178,11 +211,11 @@ fn render_imagery_tile(
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     let mut any = false;
     for row in 0..size {
-        // tileY is "up": row 0 is the top edge (largest fy in this tile).
+        // North-up face coordinates: row 0 is the top edge (largest fy in this tile).
         let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
         for col in 0..size {
             let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
-            let (lon, lat) = to_lon_lat(face, fx, fy);
+            let (lon, lat) = proj.to_lon_lat(face, fx, fy);
             if let Some(p) = src.sample(lon, lat, mode) {
                 if p[3] > 0 {
                     any = true;
@@ -242,7 +275,7 @@ fn downsample_imagery_level(children: &BTreeMap<(u8, u32, u32), Vec<u8>>, size: 
         .collect()
 }
 
-/// Render a DEM bundle (Terrarium or Mapbox Terrain-RGB PNG) from `src` into `out_dir`.
+/// Render a HEALPix DEM bundle (Terrarium or Mapbox Terrain-RGB PNG) from `src` into `out_dir`.
 pub fn build_dem(
     src: &dyn DemSource,
     encoding: DemEncoding,
@@ -250,17 +283,39 @@ pub fn build_dem(
     out_dir: &Path,
     cache_dir: &Path,
 ) -> Result<RasterStats> {
-    let spec = BundleSpec::dem(encoding, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
-    let mut writers = FaceWriters::with_spec(out_dir, cache_dir, spec.clone())?;
+    build_dem_with(&Healpix, false, src, encoding, opts, out_dir, cache_dir)
+}
+
+/// Render DEM tiles in `proj` (single XYZ `.pmtiles` when `xyz` is true, else a multi-face bundle
+/// in `out` with `index.json`).
+pub fn build_dem_with(
+    proj: &dyn TileProjection,
+    xyz: bool,
+    src: &dyn DemSource,
+    encoding: DemEncoding,
+    opts: &RasterOptions,
+    out: &Path,
+    cache_dir: &Path,
+) -> Result<RasterStats> {
+    let b = src.bounds();
+    let mut spec = BundleSpec::dem(encoding, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
+    if xyz {
+        spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
+    }
+    let mut writers = if xyz {
+        FaceWriters::xyz(out, cache_dir, spec.clone())?
+    } else {
+        FaceWriters::with_spec(out, cache_dir, spec.clone())?
+    };
     let size = opts.tile_size;
     let max_z = opts.max_order;
     let min_z = opts.min_order;
 
-    let coords = tiles_for_bounds(max_z, src.bounds());
+    let coords = tiles_for_bounds_in(proj, max_z, b);
     let rendered: Vec<((u8, u32, u32), Vec<Option<f32>>)> = coords
         .into_par_iter()
         .filter_map(|(face, ix, iy)| {
-            let elevs = render_dem_tile(src, face, max_z, ix, iy, size, opts.resampling)?;
+            let elevs = render_dem_tile_in(proj, src, face, max_z, ix, iy, size, opts.resampling)?;
             Some(((face, ix, iy), elevs))
         })
         .collect();
@@ -273,8 +328,10 @@ pub fn build_dem(
             .par_iter()
             .map(|(&k, elevs)| Ok((k, encode_dem(elevs, size, encoding)?)))
             .collect::<Result<_>>()?;
+        let y_max = (1u32 << z) - 1;
         for ((face, ix, iy), bytes) in encoded {
-            writers.add(face, z, ix, iy, &bytes)?;
+            let y = if xyz { y_max - iy } else { iy };
+            writers.add(face, z, ix, y, &bytes)?;
             total_tiles += 1;
         }
         if z > min_z {
@@ -284,11 +341,14 @@ pub fn build_dem(
 
     let faces = writers.finish()?;
     let bytes = faces.iter().map(|f| f.bytes).sum();
-    crate::core::bundle::write_index_with_spec(out_dir, &faces, &spec, &opts.source)?;
+    if !xyz {
+        crate::core::bundle::write_index_with_spec(out, &faces, &spec, &opts.source)?;
+    }
     Ok(RasterStats { tiles: total_tiles, bytes, faces })
 }
 
-fn render_dem_tile(
+fn render_dem_tile_in(
+    proj: &dyn TileProjection,
     src: &dyn DemSource,
     face: u8,
     z: u8,
@@ -305,7 +365,7 @@ fn render_dem_tile(
         let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
         for col in 0..size {
             let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
-            let (lon, lat) = to_lon_lat(face, fx, fy);
+            let (lon, lat) = proj.to_lon_lat(face, fx, fy);
             if let Some(v) = src.sample(lon, lat, mode) {
                 any = true;
                 elevs[(row * size + col) as usize] = Some(v);

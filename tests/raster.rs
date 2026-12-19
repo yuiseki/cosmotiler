@@ -160,3 +160,118 @@ fn read_imagery_geotiff_parses_standard_geotiff_tags() {
     assert!((grid.transform.pixel_lat - -0.25).abs() < 1e-12);
     assert_eq!(&grid.data[0..4], &[10, 20, 30, 255]);
 }
+
+#[test]
+fn imagery_mosaic_samples_across_multiple_grids() {
+    use cosmotiler::raster::grid::{ImageryMosaic, ImagerySource};
+
+    let tf_west = GeoTransform { origin_lon: -180.0, origin_lat: 90.0, pixel_lon: 18.0, pixel_lat: -18.0 };
+    let g_west = RgbaGrid::new(10, 10, tf_west, vec![10, 20, 30, 255].repeat(100));
+    let tf_east = GeoTransform { origin_lon: 0.0, origin_lat: 90.0, pixel_lon: 18.0, pixel_lat: -18.0 };
+    let g_east = RgbaGrid::new(10, 10, tf_east, vec![200, 150, 100, 255].repeat(100));
+
+    let mosaic = ImageryMosaic::new(vec![g_west, g_east]).unwrap();
+    let b = mosaic.bounds();
+    assert!((b.west - -180.0).abs() < 1e-9 && (b.east - 180.0).abs() < 1e-9);
+    assert_eq!(mosaic.sample(-90.0, 0.0, Resampling::Nearest), Some([10, 20, 30, 255]));
+    assert_eq!(mosaic.sample(90.0, 0.0, Resampling::Nearest), Some([200, 150, 100, 255]));
+}
+
+#[test]
+fn read_imagery_file_loads_equirectangular_png_as_global_grid() {
+    use cosmotiler::raster::geotiff::read_imagery_file;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moon.png");
+    let img = image::RgbaImage::from_pixel(8, 4, image::Rgba([180, 180, 175, 255]));
+    img.save(&path).unwrap();
+
+    let grid = read_imagery_file(&path).unwrap();
+    assert_eq!((grid.width, grid.height), (8, 4));
+    assert!((grid.transform.origin_lon - -180.0).abs() < 1e-9);
+    assert!((grid.transform.origin_lat - 90.0).abs() < 1e-9);
+    assert!((grid.transform.pixel_lon - 45.0).abs() < 1e-9);
+    assert!((grid.transform.pixel_lat - -45.0).abs() < 1e-9);
+    assert_eq!(&grid.data[0..4], &[180, 180, 175, 255]);
+}
+
+#[test]
+fn build_imagery_with_web_mercator_writes_single_xyz_pmtiles() {
+    use cosmotiler::core::projection::WebMercator;
+    use cosmotiler::raster::tiler::build_imagery_with;
+
+    let tf = GeoTransform { origin_lon: -180.0, origin_lat: 90.0, pixel_lon: 10.0, pixel_lat: -10.0 };
+    let grid = RgbaGrid::new(36, 18, tf, vec![120, 130, 140, 255].repeat(36 * 18));
+    let out = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let archive_path = out.path().join("moon.pmtiles");
+    let opts = RasterOptions {
+        min_order: 0,
+        max_order: 1,
+        tile_size: 32,
+        resampling: Resampling::Bilinear,
+        attribution: "NASA LRO".into(),
+        source: "moon".into(),
+    };
+    let st = build_imagery_with(&WebMercator, true, &grid, ImageFormat::Webp, &opts, &archive_path, cache.path()).unwrap();
+    // Web Mercator z=0 (1 tile) + z=1 (4 tiles) = 5 tiles in 1 archive.
+    assert_eq!(st.faces.len(), 1);
+    assert_eq!(st.tiles, 5);
+    assert!(archive_path.exists());
+    assert!(!out.path().join("index.json").exists());
+}
+
+#[test]
+fn projected_equirectangular_moon_geotiff_converts_meters_to_lon_lat_and_applies_nodata() {
+    use cosmotiler::raster::geotiff::read_imagery_geotiff;
+    use cosmotiler::raster::grid::ImagerySource;
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGB8;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moon_equirect.tif");
+    let r_moon = 1_737_400.0f64;
+    let deg_to_m = r_moon * std::f64::consts::PI / 180.0;
+    // Tile covering 180..270 E (== -180..-90 deg), 0..70 N in Moon Equirectangular metres.
+    let origin_x = 180.0 * deg_to_m;
+    let origin_y = 70.0 * deg_to_m;
+    let scale_x = 45.0 * deg_to_m; // 2 px wide -> 90 deg
+    let scale_y = 35.0 * deg_to_m; // 2 px tall -> 70 deg
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(f).unwrap();
+        let mut img = enc.new_image::<RGB8>(2, 2).unwrap();
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[scale_x, scale_y, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, origin_x, origin_y, 0.0][..]).unwrap();
+        // GeoKeyDirectory: header(1,1,0,4), GTModelType=1(Projected), ProjCoordTrans=17(Equirectangular),
+        // GeogSemiMajorAxis(2057) -> GeoDoubleParams[0], ProjStdParallel1(3078) -> GeoDoubleParams[1]
+        let geo_keys: [u16; 20] = [
+            1, 1, 0, 4,
+            1024, 0, 1, 1,
+            3075, 0, 1, 17,
+            2057, 34736, 1, 0,
+            3078, 34736, 1, 1,
+        ];
+        img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &geo_keys[..]).unwrap();
+        img.encoder().write_tag(Tag::GeoDoubleParamsTag, &[r_moon, 0.0f64][..]).unwrap();
+        img.encoder().write_tag(Tag::GdalNodata, "0").unwrap();
+        // Top-left pixel is (0,0,0) = nodata; remaining pixels are valid gray.
+        let pixels = vec![
+            0u8, 0, 0,   120, 125, 130,
+            80, 85, 90,  200, 205, 210,
+        ];
+        img.write_data(&pixels).unwrap();
+    }
+
+    let grid = read_imagery_geotiff(&path).unwrap();
+    let b = grid.bounds();
+    assert!((b.west - -180.0).abs() < 1e-6, "west={}", b.west);
+    assert!((b.east - -90.0).abs() < 1e-6, "east={}", b.east);
+    assert!((b.south - 0.0).abs() < 1e-6, "south={}", b.south);
+    assert!((b.north - 70.0).abs() < 1e-6, "north={}", b.north);
+    // Top-left (-157.5, 52.5) is nodata -> alpha=0.
+    assert_eq!(grid.sample(-157.5, 52.5, Resampling::Nearest), Some([0, 0, 0, 0]));
+    // Top-right (-112.5, 52.5) is valid.
+    assert_eq!(grid.sample(-112.5, 52.5, Resampling::Nearest), Some([120, 125, 130, 255]));
+}

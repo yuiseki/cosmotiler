@@ -1,4 +1,5 @@
-//! Pure-Rust GeoTIFF reader for WGS84 Imagery and DEM rasters.
+//! Pure-Rust GeoTIFF reader for geographic (WGS84 / planetary) and projected Equirectangular
+//! Imagery and DEM rasters.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -11,7 +12,8 @@ use tiff::tags::Tag;
 
 use crate::raster::grid::{DemGrid, GeoTransform, RgbaGrid};
 
-fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Result<GeoTransform> {
+/// Read raw affine transform in the file's native CRS units (degrees or metres).
+fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Result<GeoTransform> {
     if let Ok(scale) = dec.get_tag_f64_vec(Tag::ModelPixelScaleTag) {
         if let Ok(tie) = dec.get_tag_f64_vec(Tag::ModelTiepointTag) {
             if scale.len() >= 2 && tie.len() >= 6 && scale[0] != 0.0 && scale[1] != 0.0 {
@@ -37,18 +39,135 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> 
     bail!("GeoTIFF is missing ModelPixelScale/ModelTiepoint (33550/33922) or ModelTransformation (34264)")
 }
 
+/// Convert a raw GeoTIFF affine transform into geographic `(lon, lat)` degrees.
+/// Supports:
+/// - Geographic CRS (degrees, e.g. WGS84 EPSG:4326 or planetary geographic)
+/// - Projected Equirectangular / Equidistant Cylindrical (`ProjCoordTransGeoKey = 17`),
+///   using the planetary semi-major axis (`GeogSemiMajorAxisGeoKey = 2057`), standard parallel,
+///   central meridian, and false easting/northing from the GeoKey directory.
+/// Also normalizes `[180..360]` eastern-hemisphere tiles (common in PDS planetary mosaics) into
+/// `[-180..0]`.
+fn read_geotransform<R: std::io::Read + std::io::Seek>(
+    dec: &mut Decoder<R>,
+    width: usize,
+    height: usize,
+) -> Result<GeoTransform> {
+    let mut tf = read_raw_geotransform(dec)?;
+
+    if let Ok(keys) = dec.get_tag_u16_vec(Tag::GeoKeyDirectoryTag) {
+        let doubles = dec.get_tag_f64_vec(Tag::GeoDoubleParamsTag).unwrap_or_default();
+        let mut model_type: Option<u16> = None;
+        let mut coord_trans: Option<u16> = None;
+        let mut semi_major: f64 = 6_378_137.0;
+        let mut std_parallel_1_deg: f64 = 0.0;
+        let mut center_lon_deg: f64 = 0.0;
+        let mut false_easting: f64 = 0.0;
+        let mut false_northing: f64 = 0.0;
+
+        if keys.len() >= 4 {
+            let nkeys = keys[3] as usize;
+            let get_double = |loc: u16, offset: u16| -> Option<f64> {
+                if loc == 34736 {
+                    doubles.get(offset as usize).copied()
+                } else {
+                    None
+                }
+            };
+            for k in 0..nkeys {
+                let base = 4 + k * 4;
+                if base + 3 >= keys.len() {
+                    break;
+                }
+                let (key_id, loc, _cnt, val) = (keys[base], keys[base + 1], keys[base + 2], keys[base + 3]);
+                match key_id {
+                    1024 if loc == 0 => model_type = Some(val),  // GTModelTypeGeoKey
+                    3075 if loc == 0 => coord_trans = Some(val), // ProjCoordTransGeoKey
+                    2057 => if let Some(v) = get_double(loc, val) { semi_major = v; }, // GeogSemiMajorAxisGeoKey
+                    3078 => if let Some(v) = get_double(loc, val) { std_parallel_1_deg = v; }, // ProjStdParallel1GeoKey
+                    3080 | 3088 => if let Some(v) = get_double(loc, val) { center_lon_deg = v; }, // ProjNatOriginLong / ProjCenterLong
+                    3082 => if let Some(v) = get_double(loc, val) { false_easting = v; }, // ProjFalseEastingGeoKey
+                    3083 => if let Some(v) = get_double(loc, val) { false_northing = v; }, // ProjFalseNorthingGeoKey
+                    _ => {}
+                }
+            }
+        }
+
+        // GTModelTypeGeoKey == 1 (ModelTypeProjected)
+        if model_type == Some(1) {
+            match coord_trans {
+                // 17 = CT_Equirectangular (Equidistant Cylindrical)
+                Some(17) => {
+                    let cos_phi1 = std_parallel_1_deg.to_radians().cos();
+                    if semi_major <= 0.0 || cos_phi1.abs() < 1e-12 {
+                        bail!("invalid Equirectangular projection parameters (R={semi_major}, phi1={std_parallel_1_deg})");
+                    }
+                    let rad_to_deg = 180.0 / std::f64::consts::PI;
+                    let sx = rad_to_deg / (semi_major * cos_phi1);
+                    let sy = rad_to_deg / semi_major;
+                    tf = GeoTransform {
+                        origin_lon: center_lon_deg + (tf.origin_lon - false_easting) * sx,
+                        origin_lat: (tf.origin_lat - false_northing) * sy,
+                        pixel_lon: tf.pixel_lon * sx,
+                        pixel_lat: tf.pixel_lat * sy,
+                    };
+                }
+                Some(other) => {
+                    bail!("unsupported projected GeoTIFF coordinate transform code {other} (supported: geographic or CT_Equirectangular=17)");
+                }
+                None => {}
+            }
+        }
+    }
+
+    // Normalize [180..360] planetocentric eastern tiles into [-180..0].
+    let b = tf.bounds(width, height);
+    if b.west >= 180.0 - 1e-6 && b.east > 180.0 {
+        tf.origin_lon -= 360.0;
+    }
+
+    Ok(tf)
+}
+
 fn read_nodata<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Option<f32> {
     dec.get_tag_ascii_string(Tag::GdalNodata)
         .ok()
         .and_then(|s| s.trim().trim_end_matches('\0').parse::<f32>().ok())
 }
 
-/// Read a WGS84 GeoTIFF as an RGBA8 imagery grid.
+/// Read an imagery raster file: GeoTIFF (`.tif`/`.tiff`) with embedded georeferencing, or a global
+/// equirectangular image (`.jpg`/`.jpeg`/`.png`/`.webp`, assumed `[-180..180, -90..90]`).
+pub fn read_imagery_file(path: &Path) -> Result<RgbaGrid> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if matches!(ext.as_str(), "tif" | "tiff") {
+        return read_imagery_geotiff(path);
+    }
+    let img = image::open(path).with_context(|| format!("opening image {}", path.display()))?.to_rgba8();
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        bail!("empty image: {}", path.display());
+    }
+    let transform = GeoTransform {
+        origin_lon: -180.0,
+        origin_lat: 90.0,
+        pixel_lon: 360.0 / w as f64,
+        pixel_lat: -180.0 / h as f64,
+    };
+    Ok(RgbaGrid::new(w as usize, h as usize, transform, img.into_raw()))
+}
+
+/// Read a geographic or projected Equirectangular GeoTIFF as an RGBA8 imagery grid.
 pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
-    let transform = read_geotransform(&mut dec)?;
+    let transform = read_geotransform(&mut dec, w as usize, h as usize)?;
+    let nodata_u8 = read_nodata(&mut dec).and_then(|v| {
+        if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
+            Some(v as u8)
+        } else {
+            None
+        }
+    });
     let color = dec.colortype()?;
     let img = dec.read_image()?;
     let n = (w as usize) * (h as usize);
@@ -58,13 +177,27 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
     match (color, img) {
         (ColorType::RGBA(8), DecodingResult::U8(v)) => rgba = v,
         (ColorType::RGB(8), DecodingResult::U8(v)) => {
-            for c in v.chunks_exact(3) {
-                rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            if let Some(nd) = nodata_u8 {
+                for c in v.chunks_exact(3) {
+                    let a = if c[0] == nd && c[1] == nd && c[2] == nd { 0 } else { 255 };
+                    rgba.extend_from_slice(&[c[0], c[1], c[2], a]);
+                }
+            } else {
+                for c in v.chunks_exact(3) {
+                    rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
+                }
             }
         }
         (ColorType::Gray(8), DecodingResult::U8(v)) => {
-            for g in v {
-                rgba.extend_from_slice(&[g, g, g, 255]);
+            if let Some(nd) = nodata_u8 {
+                for g in v {
+                    let a = if g == nd { 0 } else { 255 };
+                    rgba.extend_from_slice(&[g, g, g, a]);
+                }
+            } else {
+                for g in v {
+                    rgba.extend_from_slice(&[g, g, g, 255]);
+                }
             }
         }
         (ColorType::GrayA(8), DecodingResult::U8(v)) => {
@@ -96,12 +229,12 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
     Ok(RgbaGrid::new(w as usize, h as usize, transform, rgba))
 }
 
-/// Read a single-band WGS84 GeoTIFF as an f32 DEM elevation grid (meters).
+/// Read a single-band geographic or projected Equirectangular GeoTIFF as an f32 DEM elevation grid (meters).
 pub fn read_dem_geotiff(path: &Path) -> Result<DemGrid> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
-    let transform = read_geotransform(&mut dec)?;
+    let transform = read_geotransform(&mut dec, w as usize, h as usize)?;
     let nodata = read_nodata(&mut dec);
     let img = dec.read_image()?;
     let n = (w as usize) * (h as usize);

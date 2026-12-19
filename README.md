@@ -3,8 +3,8 @@
 **Cosmotiler** is a planet-scale, performance-first map tile builder written in Rust with **[MapLibre Tile (MLT)](https://github.com/maplibre/maplibre-tile-spec)** as a first-class primitive. It supports arbitrary tile projections behind a unified `TileProjection` trait as well as both vector and raster pipelines:
 
 - **Vector (MLT)**: OpenStreetMap `.osm.pbf` and GeoJSON / GeoJSONSeq (`.geojson`, `.geojsonl`, `.ndjson`, `.json`) → MLT + gzip PMTiles (Web Mercator XYZ archives or multi-face HEALPix bundles)
-- **Imagery**: WGS84 GeoTIFF (`.tif`) → PNG / WebP / JPEG PMTiles
-- **DEM**: WGS84 single-band GeoTIFF (`.tif`) → Terrarium or Mapbox Terrain-RGB PNG PMTiles
+- **Imagery**: Geographic (WGS84 / planetary) and projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) → PNG / WebP / JPEG PMTiles (Web Mercator XYZ or HEALPix)
+- **DEM**: Single-band geographic / projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) → Terrarium or Mapbox Terrain-RGB PNG PMTiles (Web Mercator XYZ or HEALPix)
 
 ```sh
 cargo build --release
@@ -46,11 +46,14 @@ lines, ranking labels on a grid, merging polygons at low zooms), and sources bey
 (Natural Earth); their reference will be the tiles Planetiler makes of the same extract.
 
 ```sh
-# Imagery (GeoTIFF -> PNG / WebP / JPEG)
-./target/release/cosmotiler imagery earth.tif out/imagery [--min-order 0] [--max-order 4] [--format webp] [--tile-size 256] [--resampling bilinear]
+# Imagery (single or multi-file GeoTIFF mosaic -> Web Mercator XYZ .pmtiles or HEALPix bundle)
+./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 6] [--format webp] [--tile-size 256] [--resampling bilinear]
+
+# Planetary imagery (e.g. NASA LRO LROC WAC Hapke 400m Moon GeoTIFF mosaic, Equirectangular CRS)
+./target/release/cosmotiler imagery WAC_HAPKE_3BAND_*.TIF out/moon.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 
 # DEM (GeoTIFF -> Terrarium / Mapbox Terrain-RGB PNG)
-./target/release/cosmotiler dem srtm.tif out/dem [--min-order 0] [--max-order 4] [--encoding terrarium] [--tile-size 256] [--resampling bilinear]
+./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium] [--tile-size 256] [--resampling bilinear]
 ```
 
 Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming GeoJSONSeq / NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization such as Daylight Landcover / ESA WorldCover `tree` → `forest`, `shrub`/`grass` → `grass`), `name`/`NAME`, `ref`, `min_order`, and `max_order` are mapped into vector tile layers.
@@ -71,7 +74,7 @@ noise: the files written stay in the page cache when memory is free.
 squares cut into 2^k × 2^k tiles at level k, with y towards the north. Cutting at tile edges,
 closing areas along face edges, simplifying, spilling, and encoding are shared across projections.
 
-- **`WebMercator`** (default, `--projection mercator`, vector): one face, level = zoom, writing one
+- **`WebMercator`** (default, `--projection mercator`, vector, imagery, and DEM): one face, level = zoom, writing one
   PMTiles archive at the given path with z/x/y as web maps expect (row from the top), y down in a
   tile, and exterior rings clockwise on screen (no `index.json`). Latitude is clamped to ±85.0511°
   with straight edges in the projection; lines and areas are cut across the antimeridian.
@@ -133,9 +136,9 @@ closing areas along face edges, simplifying, spilling, and encoding are shared a
    (medians), with the same bytes out and a peak of 5.3 GB instead of 4.3 GB.
 
 ### Raster pipeline (Imagery / DEM)
-1. Read a WGS84 GeoTIFF (geotransform from `ModelPixelScale`/`ModelTiepoint` or `ModelTransformation`, plus `GDAL_NODATA` for DEMs).
-2. Prune HEALPix tiles top-down from Norder 0 to `max-order` against the raster's bounds, then inverse-project each pixel `(face, z, ix, iy, col, row)` via `to_lon_lat` and sample in parallel (bilinear or nearest, ignoring nodata).
-3. Build `max-order - 1` down to `min-order` by 2×2 pyramid downsampling (alpha-weighted for imagery, valid-only mean for DEM), encode, and write clustered `face{f}.pmtiles` and `index.json`.
+1. Read one or more GeoTIFFs in parallel (no GDAL dependency): geographic CRS or projected Equirectangular (`CT_Equirectangular` with planetary `GeogSemiMajorAxis`, standard parallel, central meridian, and `[180..360]` eastern-hemisphere normalization), plus `GDAL_NODATA` handling for imagery alpha and DEM nodata.
+2. Prune tiles top-down from zoom/Norder 0 to `max-zoom` against the mosaic bounds in the selected `TileProjection` (`WebMercator` or `Healpix`), then inverse-project each pixel via `to_lon_lat` and sample in parallel (bilinear or nearest, ignoring nodata).
+3. Build `max-zoom - 1` down to `min-zoom` by 2×2 pyramid downsampling (alpha-weighted for imagery, valid-only mean for DEM), encode (PNG/WebP/JPEG or Terrarium/Mapbox RGB), and write either a single clustered XYZ `.pmtiles` archive or a multi-face HEALPix bundle (`face{f}.pmtiles` + `index.json`).
 
 ## Tests, Profiling & Benchmarks
 
@@ -163,6 +166,14 @@ On 8 threads, `--min-order 4 --max-order 12`:
 
 On the same `japan-260423.osm.pbf` input with 8 threads and an 8 GB memory limit (Shortbread, zoom 0-14, MLT): Cosmotiler finished in **1 min 38 s** (8 min 32 s CPU, 1.2 GB, 5.7 GB peak RSS) vs Planetiler 0.12.0 (`--tile-format=mlt`) in **3 min 32 s** (26 min 14 s CPU, 1.2 GB): 2.17x faster wall time and 3.08x less CPU time. On Tokyo 23 wards (89 MB PBF, Shortbread z0-14, MLT): Cosmotiler finished in **2.89 s** (29 MB, 448 tiles) vs Planetiler MLT in **16 s** (30 MB, 449 tiles).
 
+Raster (16 threads, WebP, 256×256, bilinear):
+
+| Input | Resolution | Projection / Zoom | Tiles | Output | Time | Peak RSS |
+|---|---|---|---|---|---|---|
+| NASA Blue Marble 500m (8 GeoTIFFs, Earth) | 3.73 Gpx (86,400 × 43,200) | Web Mercator z0-6 | 5,461 | 282 MB | 34.5 s (30.8 s decode, 2.5 s tile) | 20.5 GB |
+| NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs, Moon) | 291 Mpx (8 × 6,841 × 5,321) | Web Mercator z0-6 | 3,109 | 275 MB | 1.77 s (0.30 s decode, 1.46 s tile) | 2.4 GB |
+| NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs, Moon) | 291 Mpx (8 × 6,841 × 5,321) | HEALPix Norder 0-5 | 15,612 | 1.12 GB | 7.98 s (0.29 s decode, 7.59 s tile) | 5.0 GB |
+
 ## Not yet
 
 - An area that covers a whole face with none of its rings running through that face.
@@ -172,10 +183,10 @@ On the same `japan-260423.osm.pbf` input with 8 threads and an 8 GB memory limit
   land is then made in the bounds, and coastlines beyond them are cut away. Gaps of up to 0.03
   degree between coastline ends (a way missing) are joined.
 - Simplification may make rings touch or cross; tiles are not validated.
-- Non-WGS84 (projected CRS) GeoTIFFs and multi-file GeoTIFF mosaics / COGs.
+- Projected CRS GeoTIFFs other than Equirectangular (e.g. Polar Stereographic, UTM) and streaming/out-of-core COG decoding.
 - Web Mercator: with `--schema equaltiles`, zooms are taken as Norders, so the EqualTiles layers
   keep their ranges (earth only up to zoom 9, landuse 6-10) where web maps need data at every zoom
-  up to the maximum; imagery and DEM are HEALPix only.
+  up to the maximum.
 - Shortbread: what Planetiler's profile leaves as TODO (z-order, minimum sizes and lengths of
   features, disputed boundaries from relations) is not done either. The ocean ends at the
   extract's box, and without coastlines there is none.
