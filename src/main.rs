@@ -43,7 +43,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -54,9 +54,13 @@ fn main() -> Result<()> {
     }
 }
 
+/// The highest zoom (Norder) vector tiles are written at, as in Planetiler.
+const MAX_VECTOR_ZOOM: u8 = 16;
+
 fn run_vector(args: &[String]) -> Result<()> {
     let mut pos = vec![];
-    let (mut min, mut max) = (4u8, 12u8);
+    // Zoom 14 by default, as Planetiler; up to 16 when asked.
+    let (mut min, mut max) = (4u8, 14u8);
     let mut layer_opt: Option<String> = None;
     let mut kind_opt: Option<String> = None;
     let mut attribution_opt: Option<String> = None;
@@ -68,8 +72,8 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--min-order" => { min = args.get(i + 1).context("--min-order N")?.parse()?; i += 1; }
-            "--max-order" => { max = args.get(i + 1).context("--max-order N")?.parse()?; i += 1; }
+            "--min-order" | "--min-zoom" => { min = args.get(i + 1).context("--min-zoom N")?.parse()?; i += 1; }
+            "--max-order" | "--max-zoom" => { max = args.get(i + 1).context("--max-zoom N")?.parse()?; i += 1; }
             "--layer" => { layer_opt = Some(args.get(i + 1).context("--layer NAME")?.clone()); i += 1; }
             "--kind" => { kind_opt = Some(args.get(i + 1).context("--kind NAME")?.clone()); i += 1; }
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
@@ -97,8 +101,14 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
+    if max > MAX_VECTOR_ZOOM {
+        bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
+    }
+    if min > max {
+        bail!("--min-zoom {min} is above --max-zoom {max}");
+    }
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     let proj: &dyn TileProjection = if mercator { &WebMercator } else { &Healpix };
     if mercator {

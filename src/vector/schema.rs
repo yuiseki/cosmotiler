@@ -39,7 +39,8 @@ impl Props {
     }
 }
 
-/// What a feature is: its layer, properties and Norder range.
+/// What a feature is: its layer, properties and Norder range (`max` [`u8::MAX`]: to the run's
+/// highest).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
     pub layer: u8,
@@ -101,7 +102,7 @@ pub fn line(t: &(impl Tags + ?Sized)) -> Option<Class> {
             "stream" | "drain" | "ditch" => ("stream", 11),
             _ => return None,
         };
-        return Some(Class { layer: WATER, props: base(t, kind, Some(w), 9), min, max: 12 });
+        return Some(Class { layer: WATER, props: base(t, kind, Some(w), 9), min, max: u8::MAX });
     }
     None
 }
@@ -112,17 +113,17 @@ fn road(t: &(impl Tags + ?Sized), kind: &str, detail: &str, min: u8) -> Class {
     p.layer = t.get("layer").and_then(|v| v.trim().parse().ok()).filter(|v| *v != 0);
     p.is_bridge = t.get("bridge").is_some_and(|v| v != "no");
     p.is_tunnel = t.get("tunnel").is_some_and(|v| v != "no");
-    Class { layer: ROADS, props: p, min, max: 12 }
+    Class { layer: ROADS, props: p, min, max: u8::MAX }
 }
 
 /// A closed way or a multipolygon relation that is an area.
 pub fn area(t: &(impl Tags + ?Sized)) -> Option<Class> {
     if t.get("natural") == Some("water") || t.get("waterway") == Some("riverbank") || t.get("landuse") == Some("reservoir") || t.get("landuse") == Some("basin") {
         let detail = t.get("water").or(t.get("landuse")).unwrap_or("lake");
-        return Some(Class { layer: WATER, props: base(t, "water", Some(detail), 9), min: 4, max: 12 });
+        return Some(Class { layer: WATER, props: base(t, "water", Some(detail), 9), min: 4, max: u8::MAX });
     }
     if t.get("natural") == Some("bay") {
-        return Some(Class { layer: WATER, props: base(t, "water", Some("bay"), 9), min: 4, max: 12 });
+        return Some(Class { layer: WATER, props: base(t, "water", Some("bay"), 9), min: 4, max: u8::MAX });
     }
     let landuse = t.get("landuse").or_else(|| match t.get("natural") {
         Some(v @ ("wood" | "scrub" | "grassland" | "wetland" | "heath" | "sand" | "beach" | "glacier" | "bare_rock")) => Some(v),
@@ -147,7 +148,7 @@ pub fn place(t: &(impl Tags + ?Sized)) -> Option<Class> {
         _ => return None,
     };
     t.get("name")?;
-    Some(Class { layer: PLACES, props: base(t, "locality", Some(p), 0), min, max: 12 })
+    Some(Class { layer: PLACES, props: base(t, "locality", Some(p), 0), min, max: u8::MAX })
 }
 
 /// Land, made from the coastlines (Norder 4 to 9, as in the published bundle).

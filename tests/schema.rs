@@ -13,7 +13,7 @@ fn line_classifies_roads_rail_and_waterways() {
     .unwrap();
     assert_eq!(mw.layer, ROADS);
     assert_eq!(mw.min, 4);
-    assert_eq!(mw.max, 12);
+    assert_eq!(mw.max, u8::MAX, "roads go on to the run's highest zoom");
     assert_eq!(mw.props.kind, "highway");
     assert_eq!(mw.props.kind_detail.as_deref(), Some("motorway"));
     assert_eq!(mw.props.name.as_deref(), Some("Tomei"));
