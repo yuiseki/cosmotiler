@@ -61,7 +61,10 @@ closing areas along face edges, simplifying, spilling and encoding are shared.
    read through a memory map with a small page index in RAM) and cuts ways into tile pieces as they
    are read. Relation member ways and coastlines are spilled as `[i32; 2]` to scratch files,
    deduplicated properties are stored in a compact contiguous `PropsTable`, and multipolygons are
-   assembled and cut in bounded chunks.
+   assembled and cut in bounded chunks. The reading thread only cuts: blocks are read and decoded
+   a batch ahead on a thread of their own, node locations are written on another, pieces are
+   spilled on another in file order (which numbers the properties), and decoded blocks are freed
+   on another.
 2. Classify (`src/vector/schema.rs`): `earth` (land from `natural=coastline`, Norder 4-9), `landuse`,
    `water`, `roads`, `places`, with `kind`, `kind_detail`, `name`, `ref`, `layer`, `is_bridge`, `is_tunnel`.
 3. Project to face coordinates with [cdshealpix](https://github.com/cds-astro/cds-healpix-rust)
@@ -71,15 +74,19 @@ closing areas along face edges, simplifying, spilling and encoding are shared.
 4. For each Norder: simplify (0.5 px of the 4096 grid), subdivide multi-tile polygons along tile
    edges via half-plane Sutherland-Hodgman before cutting single-tile leaves without zero-width
    bridges, round, and leave out areas under 4 px². Pieces are spilled in compact `i16` binary
-   bucket files on disk (a bucket holds whole tiles), read back a few buckets at a time, and
-   features of a tile with the same properties are merged (lines joined).
+   bucket files on disk (a bucket holds whole tiles), read back in parallel biggest first (and
+   the tiles of a bucket in parallel too), and features of a tile with the same properties are
+   merged (lines joined).
 5. Encode MLT with [mlt-core](https://crates.io/crates/mlt-core) (skipping empty property columns;
    its quickest profile, FastEncoding, unless `--mlt-profile web`: the tiles are gzipped after,
    and on Japan (MacBook Pro M4 Max, 8 threads, three runs each) the gzipped tiles came out
    0.016% smaller than with the web profile and the encoding took 9.0 s of thread time instead of
    10.5 s),
-   compress with reusable per-thread `zlib-rs` deflate state, and write clustered PMTiles per face
-   in parallel with [pmtiles](https://crates.io/crates/pmtiles).
+   compress with reusable per-thread `zlib-rs` deflate state, hand them to a thread that adds them
+   to the archives as they come, and write clustered PMTiles per face in parallel with
+   [pmtiles](https://crates.io/crates/pmtiles). With these stages overlapped, Japan (MacBook Pro
+   M4 Max, 8 threads, three runs each) took 24.6 s instead of 39.4 s (medians), with the same
+   bytes out and a peak of 5.3 GB instead of 4.3 GB.
 
 ### Raster pipeline (Imagery / DEM)
 1. Read a WGS84 GeoTIFF (geotransform from `ModelPixelScale`/`ModelTiepoint` or `ModelTransformation`, plus `GDAL_NODATA` for DEMs).
