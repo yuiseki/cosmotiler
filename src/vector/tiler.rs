@@ -185,7 +185,13 @@ pub fn min_area_at(k: u8, min_px: Option<&[(u8, f64)]>) -> f64 {
 pub fn pieces_of_sized<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>) -> impl Iterator<Item = Piece> + 'a {
     (f.min.max(min_order)..=f.max.min(max_order)).flat_map(move |k| {
         let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
-        cut_with_min_area(f, k, min_area).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom }))
+        // Lines by their length, and only when the class gives a size (Planetiler's
+        // setMinPixelSize on a line).
+        let min_length = match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
+            Some((_, px)) if k < max_order => px * EXTENT / 256.0,
+            _ => 0.0,
+        };
+        cut_sized(f, k, min_area, min_length).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom }))
     })
 }
 
@@ -315,6 +321,11 @@ pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
 /// One feature at Norder k: its pieces per tile, dropping polygons whose simplified area is below
 /// `min_area` square pixels of the 4096 grid.
 pub fn cut_with_min_area(f: &FaceFeature, k: u8, min_area: f64) -> Vec<(TileKey, TileGeom)> {
+    cut_sized(f, k, min_area, 0.0)
+}
+
+/// [`cut_with_min_area`], also dropping lines shorter than `min_length` pixels of the 4096 grid.
+pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: f64) -> Vec<(TileKey, TileGeom)> {
     let n = (1u64 << k) as f64;
     let s = n * EXTENT; // face units to pixels of Norder k
     let px = |p: &Pt| [p[0] * s, p[1] * s];
@@ -334,6 +345,9 @@ pub fn cut_with_min_area(f: &FaceFeature, k: u8, min_area: f64) -> Vec<(TileKey,
                 let l: Vec<Pt> = simplify(&l.iter().map(px).collect::<Vec<_>>(), SIMPLIFY_PX);
                 let Some(b) = bbox(&l) else { continue };
                 if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 {
+                    continue;
+                }
+                if min_length > 0.0 && l.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum::<f64>() < min_length {
                     continue;
                 }
                 for iy in tile_of(b.y0)..=tile_of(b.y1) {

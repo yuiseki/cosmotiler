@@ -308,6 +308,23 @@ fn low_zoom_min_area_drops_subpixel_polygons_below_max_order() {
 }
 
 #[test]
+fn a_line_shorter_than_its_classes_min_size_is_dropped_below_max_order() {
+    // As Planetiler's setMinPixelSize on a line: its length in pixels of a 256-pixel tile. A line
+    // 1.5 px long at z10 goes with a 2 px minimum and stays with 1 px, with none given (the
+    // default keeps lines), and at the highest zoom.
+    let px = 1.0 / ((1u64 << 10) as f64 * 256.0);
+    let line = vec![[0.5, 0.5], [0.5 + 1.5 * px, 0.5]];
+    let ff = FaceFeature { face: 0, layer: ROADS, props: 0, min: 10, max: 14, geom: FaceGeom::Lines(vec![line]) };
+    static TWO: [(u8, f64); 1] = [(u8::MAX, 2.0)];
+    static ONE: [(u8, f64); 1] = [(u8::MAX, 1.0)];
+    let at10 = |max: u8, min_px: Option<&'static [(u8, f64)]>| tiler::pieces_of_sized(&ff, 10, max, min_px).filter(|(k, _)| k.0 == 10).count();
+    assert_eq!(at10(14, Some(&TWO)), 0);
+    assert_eq!(at10(14, Some(&ONE)), 1);
+    assert_eq!(at10(14, None), 1);
+    assert_eq!(at10(10, Some(&TWO)), 1);
+}
+
+#[test]
 fn thin_point_labels_keeps_highest_population_per_grid_cell() {
     use cosmotiler::props::Props;
 
