@@ -19,7 +19,7 @@ use crate::members::{CoastStore, MemberStore};
 use crate::nodes::NodeStore;
 use crate::spill::Spill;
 use crate::schema::{self, Class, Props, PropsInterner, PropsTable, Tags};
-use crate::tiler::{Piece, pieces_of, project_one};
+use crate::tiler::{Piece, pieces_of, project_one_with};
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -154,11 +154,11 @@ struct BlockOut {
 }
 
 /// Features to tile pieces, with properties local to the batch of features.
-fn cut_features(features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
+fn cut_features(proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     for f in features {
         let id = o.props.len() as u32;
         o.props.push(f.class.props.clone());
-        let (ffs, across) = project_one(f, id);
+        let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
         for ff in &ffs {
             o.pieces.extend(pieces_of(ff, min, max));
@@ -181,6 +181,11 @@ fn intern_and_spill(interner: &mut PropsInterner, mut pieces: Vec<Piece>, props:
 /// Node locations go to a file in `cache` (see [`NodeStore`]); ways are turned into pieces as
 /// they are read, so neither node locations nor way node lists stay in memory.
 pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(PropsTable, Stats)> {
+    read_with(&crate::core::projection::Healpix, path, cache, min, max, out)
+}
+
+/// [`read`] in the given tile projection.
+pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas (seek straight to relation blocks).
     let t_p1 = Instant::now();
@@ -280,7 +285,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
                     }
                 }
                 let mut o = BlockOut::default();
-                cut_features(&places, min, max, &mut o);
+                cut_features(proj, &places, min, max, &mut o);
                 (v, o)
             })
             .collect();
@@ -371,7 +376,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
                         }
                     }
                 }
-                cut_features(&fs, min, max, &mut o);
+                cut_features(proj, &fs, min, max, &mut o);
                 o
             })
             .collect();
@@ -469,7 +474,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             .par_chunks(64)
             .map(|fs| {
                 let mut o = BlockOut::default();
-                cut_features(fs, min, max, &mut o);
+                cut_features(proj, fs, min, max, &mut o);
                 o
             })
             .collect();
@@ -504,7 +509,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
     if let Some(earth) = earth_feat {
         let t_lc = Instant::now();
         let mut o = BlockOut::default();
-        cut_features(&[earth], min, max, &mut o);
+        cut_features(proj, &[earth], min, max, &mut o);
         stats.timings.late_cut += t_lc.elapsed();
         let t_ls = Instant::now();
         stats.across_faces += o.across_faces;

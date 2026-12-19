@@ -13,6 +13,9 @@ cargo build --release
 ./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
 ./target/release/equaltiles-builder-rs vector landcover.geojsonl out/landcover --min-order 0 --max-order 5 --layer landuse [--kind forest] [--attribution "..."]
 
+# Vector as standard XYZ tiles in Web Mercator: one PMTiles archive (MLT, gzip)
+./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco.pmtiles --projection mercator [--min-order 4] [--max-order 12]
+
 # Imagery (GeoTIFF -> PNG / WebP / JPEG)
 ./target/release/equaltiles-builder-rs imagery earth.tif out/imagery [--min-order 0] [--max-order 4] [--format webp] [--tile-size 256] [--resampling bilinear]
 
@@ -28,6 +31,20 @@ Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJ
 The output follows `SPEC.md` of the EqualTiles repository: `face{f}.pmtiles` (z = Norder, x = ix,
 y = iy) and `index.json`. [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles)
 shows it (`?bundle=<URL of the directory>` in its example).
+
+With `--projection mercator` (vector only) the same pipeline cuts Web Mercator tiles instead: one
+archive at the path given, z/x/y as web maps have them (the row from the top), y down in a tile
+and exterior rings clockwise on screen, as in MVT; no `index.json`. Latitude is clamped to
+±85.0511°, and edges are straight in the projection (no points added); lines and areas are cut
+where they cross the antimeridian. The levels are used as zooms as they are, so the layers keep
+their Norder ranges (see Not yet).
+
+## Projections
+
+`src/core/projection.rs` has the trait `TileProjection`: longitude/latitude to faces, unit squares
+cut into 2^k × 2^k tiles at level k, with y towards the north. `Healpix` (EqualTiles, 12 faces,
+level = Norder) and `WebMercator` (one face, level = zoom) implement it; cutting at tile edges,
+closing areas along face edges, simplifying, spilling and encoding are shared.
 
 ## Architecture
 
@@ -95,6 +112,9 @@ On 8 threads, `--min-order 4 --max-order 12`:
   degree between coastline ends (a way missing) are joined.
 - Simplification may make rings touch or cross; tiles are not validated.
 - Non-WGS84 (projected CRS) GeoTIFFs and multi-file GeoTIFF mosaics / COGs.
+- Web Mercator: zooms are taken as Norders, so the layers keep their ranges (earth only up to
+  zoom 9, landuse 6-10) where web maps need data at every zoom up to the maximum; the PMTiles
+  header has the world as bounds and center; imagery and DEM are HEALPix only.
 
 ## License
 

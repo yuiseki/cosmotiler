@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use equaltiles_builder_rs::core::bundle::{self, DemEncoding, ImageFormat};
+use equaltiles_builder_rs::core::projection::{Healpix, TileProjection, WebMercator};
 use equaltiles_builder_rs::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
 use equaltiles_builder_rs::raster::grid::Resampling;
 use equaltiles_builder_rs::raster::tiler::{RasterOptions, build_dem, build_imagery};
@@ -42,7 +43,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]\n  \
+                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]\n  \
                  equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -60,6 +61,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut kind_opt: Option<String> = None;
     let mut attribution_opt: Option<String> = None;
     let mut profile = false;
+    let mut mercator = false;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -71,15 +73,33 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             "--profile" => { profile = true; }
+            "--projection" => {
+                mercator = match args.get(i + 1).context("--projection healpix|mercator")?.as_str() {
+                    "healpix" | "equaltiles" => false,
+                    "mercator" | "webmercator" | "xyz" => true,
+                    other => bail!("unknown --projection {other:?} (expected healpix or mercator)"),
+                };
+                i += 1;
+            }
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]")
+        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]")
     };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
-    std::fs::create_dir_all(&out)?;
+    let proj: &dyn TileProjection = if mercator { &WebMercator } else { &Healpix };
+    if mercator {
+        if out.extension().is_none_or(|e| e != "pmtiles") {
+            bail!("with --projection mercator the output is one archive: give a path ending in .pmtiles");
+        }
+        if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d)?;
+        }
+    } else {
+        std::fs::create_dir_all(&out)?;
+    }
 
     let swept = equaltiles_builder_rs::vector::spill::sweep(&cache)?;
     if swept > 0 {
@@ -100,14 +120,14 @@ fn run_vector(args: &[String]) -> Result<()> {
             None => equaltiles_builder_rs::vector::schema::LANDUSE,
         };
         let opts = geojson::Options { layer, kind: kind_opt };
-        let (props, st) = geojson::read(&input, min, max, &opts, &mut spill)?;
+        let (props, st) = geojson::read_with(proj, &input, min, max, &opts, &mut spill)?;
         eprintln!(
             "read and cut (geojson): {} features ({} skipped) -> {} pieces ({} MB spilled), {} property sets ({} polygons cut at face edges) in {:.2?}",
             st.features_in, st.skipped, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed()
         );
         props
     } else {
-        let (props, st) = osm::read(&input, &cache, min, max, &mut spill)?;
+        let (props, st) = osm::read_with(proj, &input, &cache, min, max, &mut spill)?;
         eprintln!(
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",
             st.nodes, st.ways, st.relations, spill.pieces, spill.bytes >> 20, st.features, st.broken_relations, st.missing_nodes, st.coastlines, st.across_faces, t.elapsed()
@@ -129,7 +149,8 @@ fn run_vector(args: &[String]) -> Result<()> {
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
-    let mut writers = bundle::FaceWriters::new(&out, &cache, min, max, &attribution)?;
+    let spec = bundle::BundleSpec::vector_mlt(min, max, attribution.clone());
+    let mut writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
     let (mut tiles, mut features) = (0usize, 0usize);
     let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let mut d_par_stage = Duration::ZERO;
@@ -148,14 +169,20 @@ fn run_vector(args: &[String]) -> Result<()> {
                 ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 let n = tiled.tiles.values().map(Vec::len).sum();
                 let mut enc = Vec::with_capacity(tiled.tiles.len());
-                for (key, fs) in &tiled.tiles {
+                for (key, mut fs) in tiled.tiles {
+                    let key = if mercator {
+                        let (z, x, y) = tiler::to_xyz(key, &mut fs);
+                        (z, 0, x, y)
+                    } else {
+                        key
+                    };
                     let t2 = Instant::now();
-                    let mlt = tiler::encode(fs, &tiled.props)?;
+                    let mlt = tiler::encode(&fs, &tiled.props)?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
                     ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    enc.push((*key, gz));
+                    enc.push((key, gz));
                 }
                 Ok((enc, n))
             })
@@ -187,7 +214,9 @@ fn run_vector(args: &[String]) -> Result<()> {
         t.elapsed()
     );
     let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
-    bundle::write_index(&out, &summary, min, max, &source, &attribution)?;
+    if !mercator {
+        bundle::write_index(&out, &summary, min, max, &source, &attribution)?;
+    }
     let d_total = t_total.elapsed();
     if profile {
         let pct = |d: Duration| 100.0 * d.as_secs_f64() / d_total.as_secs_f64().max(1e-9);
