@@ -94,5 +94,7 @@ On 8 threads, `--min-order 4 --max-order 12`:
 
 ## License
 
-MIT. `tests/fixtures/face-xy.json` was computed with the HEALPix code of the EqualTiles repository
+Apache License 2.0 (`LICENSE`), copyright 2026 yuiseki.
+
+`tests/fixtures/face-xy.json` was computed with the HEALPix code of the EqualTiles repository
 (MIT, Kenji Yoshida).
