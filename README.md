@@ -10,12 +10,21 @@ Bake [EqualTiles](https://equaltiles.org) (equal-area HEALPix map tiles) in Rust
 cargo build --release
 
 # Vector (OSM PBF or GeoJSON; the `vector` subcommand is optional for backwards compatibility)
-./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
+./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco [--schema shortbread|equaltiles] [--min-zoom 4] [--max-zoom 14] [--cache DIR] [--profile]
 ./target/release/equaltiles-builder-rs vector landcover.geojsonl out/landcover --min-order 0 --max-order 5 --layer landuse [--kind forest] [--attribution "..."]
 
 # Vector as standard XYZ tiles in Web Mercator: one PMTiles archive (MLT, gzip)
-./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco.pmtiles --projection mercator [--min-order 4] [--max-order 12]
+./target/release/equaltiles-builder-rs vector monaco.osm.pbf out/monaco.pmtiles --projection mercator [--min-zoom 4] [--max-zoom 14]
+```
 
+Vector tiles go up to zoom (Norder) 14 by default, as Planetiler's, and up to 16 when asked
+(`--max-zoom 16`). `--min-order` and `--max-order` are the same options under their old names.
+
+OpenStreetMap is written in the [Shortbread](https://shortbread-tiles.org/) schema (CC0, 26
+layers) unless `--schema equaltiles` asks for the five EqualTiles layers; GeoJSON is always
+written in the EqualTiles layers its features name.
+
+```sh
 # Imagery (GeoTIFF -> PNG / WebP / JPEG)
 ./target/release/equaltiles-builder-rs imagery earth.tif out/imagery [--min-order 0] [--max-order 4] [--format webp] [--tile-size 256] [--resampling bilinear]
 
@@ -72,8 +81,17 @@ closing areas along face edges, simplifying, spilling and encoding are shared.
    a batch ahead on a thread of their own, node locations are written on another, pieces are
    spilled on another in file order (which numbers the properties), and decoded blocks are freed
    on another.
-2. Classify (`src/vector/schema.rs`): `earth` (land from `natural=coastline`, Norder 4-9), `landuse`,
-   `water`, `roads`, `places`, with `kind`, `kind_detail`, `name`, `ref`, `layer`, `is_bridge`, `is_tunnel`.
+2. Classify, each object into any number of features, each drawn as its line, its polygon, or a
+   point at its centroid or on its surface. Properties are attributes of any key, of strings,
+   integers, booleans or floats, each written from its own zoom (`src/vector/props.rs`).
+   - Shortbread (`src/vector/shortbread.rs`, the default): the 26 layers of the profile Planetiler
+     ships (`samples/shortbread.yml`), rule for rule, tested against its 67 examples
+     (`tests/fixtures/shortbread.spec.json`); multipolygon, boundary and land_area relations are
+     polygons; `ocean` is the box of the extract less the land made from `natural=coastline`, so
+     no water polygons file is needed.
+   - EqualTiles (`src/vector/schema.rs`): `earth` (land from `natural=coastline`, Norder 4-9),
+     `landuse`, `water`, `roads`, `places`, with `kind`, `kind_detail`, `name`, `ref`, `layer`,
+     `is_bridge`, `is_tunnel`.
 3. Project to face coordinates with [cdshealpix](https://github.com/cds-astro/cds-healpix-rust)
    (latitude used as the spherical latitude, as the specification says), adding points where an edge
    that is straight in longitude/latitude bends; lines are split where they cross a face edge, and
@@ -133,9 +151,12 @@ On 8 threads, `--min-order 4 --max-order 12`:
   degree between coastline ends (a way missing) are joined.
 - Simplification may make rings touch or cross; tiles are not validated.
 - Non-WGS84 (projected CRS) GeoTIFFs and multi-file GeoTIFF mosaics / COGs.
-- Web Mercator: zooms are taken as Norders, so the layers keep their ranges (earth only up to
-  zoom 9, landuse 6-10) where web maps need data at every zoom up to the maximum; the PMTiles
+- Web Mercator: zooms are taken as Norders, so the EqualTiles layers keep their ranges (earth only
+  up to zoom 9, landuse 6-10) where web maps need data at every zoom up to the maximum; the PMTiles
   header has the world as bounds and center; imagery and DEM are HEALPix only.
+- Shortbread: what Planetiler's profile leaves as TODO (z-order, minimum sizes and lengths of
+  features, disputed boundaries from relations) is not done either. The ocean ends at the
+  extract's box, and without coastlines there is none.
 
 ## License
 
