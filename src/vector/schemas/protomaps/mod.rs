@@ -34,7 +34,8 @@ use std::sync::OnceLock;
 use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Class, Made, Member, Schema, Shape};
 use crate::vector::sources::qrank::QRank;
-use crate::vector::tiler::TileFeature;
+use crate::vector::linemerge::LineMerge;
+use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// The Protomaps basemap's layers, in the order of its profile.
 pub const LAYERS: [&str; 10] = ["boundaries", "buildings", "landuse", "landcover", "places", "pois", "roads", "transit", "water", "earth"];
@@ -97,6 +98,26 @@ fn each(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], cx: &Ctx<'_>, out: &m
 }
 
 /// The Protomaps basemap schema. It keeps QRank, read before the OpenStreetMap data.
+/// The lines of a layer merged as Planetiler's `FeatureMerge.mergeLineStrings` merges them, one
+/// feature for each set of properties (the tiler has already brought them together).
+pub(crate) fn merge_lines(features: Vec<TileFeature>, layer_name: &str, opts: LineMerge) -> Vec<TileFeature> {
+    let l = layer(layer_name);
+    let mut out = Vec::with_capacity(features.len());
+    for mut f in features {
+        if f.layer == l
+            && let TileGeom::Lines(ls) = f.geom
+        {
+            let ls = crate::vector::linemerge::merge(ls, &opts);
+            if ls.is_empty() {
+                continue;
+            }
+            f.geom = TileGeom::Lines(ls);
+        }
+        out.push(f);
+    }
+    out
+}
+
 pub struct Protomaps {
     qrank: OnceLock<QRank>,
 }
@@ -148,7 +169,8 @@ impl Schema for Protomaps {
     }
     fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
         let mut out = vec![];
-        if v(t, "type") == Some("multipolygon") {
+        // Planetiler builds areas of these relations (OsmReader.isMultipolygon).
+        if matches!(v(t, "type"), Some("multipolygon" | "boundary" | "land_area")) {
             each(t, Shape { line: false, point: false, ..shape }, &[], &self.cx(), &mut out);
         }
         out
@@ -185,7 +207,10 @@ impl Schema for Protomaps {
     }
     fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
         let _ = max_zoom;
-        let mut fs = buildings::tile(zoom, features, props);
+        let mut fs = roads::tile(zoom, features, props);
+        fs = merge_lines(fs, "water", LineMerge::line_strings(0.5, earth::PIXEL_TOLERANCE));
+        fs = merge_lines(fs, "boundaries", LineMerge::line_strings(0.0, if zoom < 6 { 0.2 } else { 0.4 }));
+        fs = buildings::tile(zoom, fs, props);
         fs = pois::tile(zoom, fs, props);
         fs = places::tile(zoom, fs, props);
         fs

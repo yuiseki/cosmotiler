@@ -232,3 +232,16 @@ fn natural_earth_draws_low_zooms() {
     let made = pm.natural_earth("ne_10m_land", &[], &area);
     assert_eq!(in_layer(&made, "earth").into_iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), [(5, 5)]);
 }
+
+#[test]
+fn boundary_relations_are_areas_as_in_planetiler() {
+    let pm = Protomaps::new();
+    let area = 1e-9;
+    for ty in ["multipolygon", "boundary", "land_area"] {
+        let made = pm.relation(&[("type", ty), ("boundary", "administrative"), ("admin_level", "8"), ("name", "Monaco")], polygon(area, NOWHERE));
+        let pois = in_layer(&made, "pois");
+        assert_eq!(pois.len(), 1, "{ty}");
+        assert_eq!(s(&pois[0].0, "kind").as_deref(), Some("administrative"), "{ty}");
+    }
+    assert!(pm.relation(&[("type", "route"), ("route", "bus"), ("name", "1")], polygon(area, NOWHERE)).is_empty());
+}

@@ -5,6 +5,9 @@ use super::{ONE_PX, class, names::set_names};
 use crate::vector::props::Props;
 use crate::vector::schema::{Class, Draw, Made, Shape};
 
+/// Protomaps' simplification tolerance for water lines, in pixels.
+pub const PIXEL_TOLERANCE: f64 = 0.2;
+
 /// The land made from coastlines.
 pub fn land() -> Class {
     class("earth", Props::new().with("kind", "earth"), 6, 15, &ONE_PX)

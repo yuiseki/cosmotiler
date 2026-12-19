@@ -4,8 +4,12 @@
 
 use super::country::Countries;
 use super::names::set_names;
-use super::{ANY_SIZE, TWO_PX, class, is, v};
-use crate::vector::props::Props;
+use std::collections::HashMap;
+
+use super::{ANY_SIZE, TWO_PX, class, is, layer, merge_lines, v};
+use crate::vector::linemerge::LineMerge;
+use crate::vector::props::{Props, TileProps};
+use crate::vector::tiler::{TileFeature, TileGeom};
 use crate::vector::schema::{Draw, Made, Member, Shape};
 
 /// The relations whose ways the layer reads: road routes.
@@ -63,6 +67,60 @@ fn bridge_tunnel(t: &[(&str, &str)], p: &mut Props) {
     } else if v(t, "tunnel").is_some() && !is(t, "tunnel", &["no"]) {
         p.set("is_tunnel", true, 12);
     }
+}
+
+/// The roads whose links Protomaps simplifies at low zooms, with their links.
+const LINKS: [(&str, &str); 4] = [("motorway", "motorway_link"), ("trunk", "trunk_link"), ("primary", "primary_link"), ("secondary", "secondary_link")];
+
+/// Protomaps' `LinkSimplify` (BSD-3-Clause): below zoom 12, a link both of whose ends do not
+/// touch its road (anywhere) or another link (at an end) is an off-ramp and goes. Then lines are
+/// merged as Planetiler's `mergeLineStrings(items, 0.5, 0.1, 4)`.
+pub fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
+    let l = layer("roads");
+    let mut fs = features;
+    if zoom < 12 {
+        for (main, link) in LINKS {
+            let hw = |f: &TileFeature| -> Option<bool> {
+                if f.layer != l || !matches!(f.geom, TileGeom::Lines(_)) {
+                    return None;
+                }
+                match props.get(f.props).str("_highway") {
+                    Some(h) if h == link => Some(true),
+                    Some(h) if h == main => Some(false),
+                    _ => None,
+                }
+            };
+            let mut degrees: HashMap<[i32; 2], u32> = HashMap::new();
+            for f in &fs {
+                let (Some(is_link), TileGeom::Lines(ls)) = (hw(f), &f.geom) else { continue };
+                for line in ls {
+                    if is_link {
+                        *degrees.entry(line[0]).or_default() += 1;
+                        *degrees.entry(line[line.len() - 1]).or_default() += 1;
+                    } else {
+                        for c in line {
+                            *degrees.entry(*c).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            let mut out = Vec::with_capacity(fs.len());
+            for mut f in fs {
+                if hw(&f) == Some(true)
+                    && let TileGeom::Lines(ls) = f.geom
+                {
+                    let kept: Vec<_> = ls.into_iter().filter(|line| degrees[&line[0]] >= 2 && degrees[&line[line.len() - 1]] >= 2).collect();
+                    if kept.is_empty() {
+                        continue;
+                    }
+                    f.geom = TileGeom::Lines(kept);
+                }
+                out.push(f);
+            }
+            fs = out;
+        }
+    }
+    merge_lines(fs, "roads", LineMerge::line_strings(0.5, 0.1))
 }
 
 fn highway(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], out: &mut Made) {
@@ -165,6 +223,10 @@ fn highway(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], out: &mut Made) {
     }
     if matches!(hw, "motorway_link" | "trunk_link" | "primary_link" | "secondary_link" | "tertiary_link") {
         p.set("is_link", true, 0);
+    }
+    // For tile(), as Protomaps' pm:highway, which it removes before merging.
+    if LINKS.iter().any(|(main, link)| hw == *main || hw == *link) {
+        p.set("_highway", hw, 0);
     }
     bridge_tunnel(t, &mut p);
     set_names(&mut p, t, name_min);

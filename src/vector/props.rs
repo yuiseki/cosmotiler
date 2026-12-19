@@ -230,6 +230,7 @@ pub const KEYS: &[&str] = &[
     "_has_name",
     "_sort",
     "_grid",
+    "_highway",
 ];
 
 /// The position of a key in [`KEYS`].

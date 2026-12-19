@@ -1,4 +1,5 @@
 pub mod geom;
+pub mod linemerge;
 pub mod project;
 pub mod props;
 pub mod schema;
