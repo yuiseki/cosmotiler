@@ -9,7 +9,6 @@ use std::io::BufWriter;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use flate2::{Compress, Compression as FlateCompression, Crc, FlushCompress, Status};
 use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId, TileType};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -154,9 +153,10 @@ pub struct FaceSummary {
     pub bytes: u64,
 }
 
-/// Reusable gzip compressor that keeps its deflate window/hash tables across tiles.
+/// Reusable gzip compressor (libdeflate, level 6), one per thread: libdeflate compresses a whole
+/// buffer at once, which is what a tile is, faster than a streaming zlib.
 pub struct GzipCompressor {
-    comp: Compress,
+    comp: libdeflater::Compressor,
 }
 
 impl Default for GzipCompressor {
@@ -167,32 +167,13 @@ impl Default for GzipCompressor {
 
 impl GzipCompressor {
     pub fn new() -> Self {
-        Self { comp: Compress::new(FlateCompression::default(), false) }
+        Self { comp: libdeflater::Compressor::new(libdeflater::CompressionLvl::new(6).expect("level 6 is valid")) }
     }
 
     pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        // RFC 1952 10-byte header: ID1, ID2, CM=deflate, FLG=0, MTIME=0, XFL=0, OS=unknown.
-        let mut out = Vec::with_capacity((data.len() / 2).max(64) + 18);
-        out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
-        self.comp.reset();
-        let mut read = 0usize;
-        loop {
-            let before_in = self.comp.total_in() as usize;
-            let status = self.comp.compress_vec(&data[read..], &mut out, FlushCompress::Finish)?;
-            read += self.comp.total_in() as usize - before_in;
-            match status {
-                Status::StreamEnd => break,
-                Status::Ok | Status::BufError => {
-                    if out.len() == out.capacity() {
-                        out.reserve(data.len().saturating_sub(read).max(256));
-                    }
-                }
-            }
-        }
-        let mut crc = Crc::new();
-        crc.update(data);
-        out.extend_from_slice(&crc.sum().to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        let mut out = vec![0u8; self.comp.gzip_compress_bound(data.len())];
+        let n = self.comp.gzip_compress(data, &mut out).map_err(|e| anyhow::anyhow!("gzip: {e:?}"))?;
+        out.truncate(n);
         Ok(out)
     }
 }
@@ -201,7 +182,7 @@ thread_local! {
     static TLS_GZIP: RefCell<GzipCompressor> = RefCell::new(GzipCompressor::new());
 }
 
-/// A tile compressed as the archives store it (reuses per-thread deflate state).
+/// A tile compressed as the archives store it (one libdeflate compressor per thread).
 pub fn gzip(data: &[u8]) -> Result<Vec<u8>> {
     TLS_GZIP.with(|c| c.borrow_mut().compress(data))
 }
