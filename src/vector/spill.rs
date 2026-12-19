@@ -4,6 +4,11 @@
 //! Norder 6) pick it. Pieces are kept in a buffer per bucket, in a compact binary form; when the
 //! buffers together pass a limit, they are appended to the buckets' files (opened, written,
 //! closed: a planet has tens of thousands of buckets). They are read back by bucket.
+//!
+//! In memory ([`Spill::in_memory`]) the buffers may grow to a budget instead, and what is
+//! buffered at the end is read back from memory: a run whose pieces fit writes none to disk. Over
+//! the budget, the buffers go to disk as above and buffering starts again; a bucket may then be
+//! partly on disk and partly in memory.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -23,6 +28,10 @@ pub struct Spill {
     dir: PathBuf,
     buffers: HashMap<(u8, u8, u32), Vec<u8>>,
     buffered: usize,
+    /// Buffered bytes before they are written out.
+    limit: usize,
+    /// Keep what is buffered at the end in memory rather than writing it out.
+    keep: bool,
     on_disk: std::collections::BTreeSet<(u8, u8, u32)>,
     done: bool,
     pub pieces: u64,
@@ -31,7 +40,10 @@ pub struct Spill {
 
 pub struct Bucket {
     pub key: (u8, u8, u32),
-    path: PathBuf,
+    /// The bucket's file, if part of it went to disk.
+    path: Option<PathBuf>,
+    /// What was still buffered at the end, after the file's bytes.
+    mem: Vec<u8>,
 }
 
 /// The buckets on disk; removed when dropped.
@@ -51,8 +63,26 @@ impl Spill {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = cache.join(format!("pieces-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        Ok(Spill { dir, buffers: HashMap::new(), buffered: 0, on_disk: Default::default(), done: false, pieces: 0, bytes: 0 })
+        Ok(Spill {
+            dir,
+            buffers: HashMap::new(),
+            buffered: 0,
+            limit: BUFFER_LIMIT,
+            keep: false,
+            on_disk: Default::default(),
+            done: false,
+            pieces: 0,
+            bytes: 0,
+        })
+    }
+
+    /// Pieces kept in memory up to `budget` bytes (in their compact form); over it, they go to
+    /// disk under `cache` as with [`Spill::create`].
+    pub fn in_memory(cache: &Path, budget: usize) -> Result<Spill> {
+        let mut s = Self::create(cache)?;
+        s.limit = budget;
+        s.keep = true;
+        Ok(s)
     }
 
     pub fn add(&mut self, pieces: Vec<Piece>) -> Result<()> {
@@ -66,7 +96,7 @@ impl Spill {
             self.pieces += 1;
             self.bytes += n as u64;
         }
-        if self.buffered > BUFFER_LIMIT {
+        if self.buffered > self.limit {
             self.flush()?;
         }
         Ok(())
@@ -79,6 +109,9 @@ impl Spill {
     /// Append every buffer to its bucket's file in parallel.
     fn flush(&mut self) -> Result<()> {
         let items: Vec<((u8, u8, u32), Vec<u8>)> = std::mem::take(&mut self.buffers).into_iter().collect();
+        if !items.is_empty() {
+            std::fs::create_dir_all(&self.dir)?;
+        }
         for (b, _) in &items {
             self.on_disk.insert(*b);
         }
@@ -94,8 +127,20 @@ impl Spill {
     }
 
     pub fn finish(mut self) -> Result<Buckets> {
-        self.flush()?;
-        let list = self.on_disk.iter().map(|&key| Bucket { key, path: self.path(key) }).collect();
+        if !self.keep {
+            self.flush()?;
+        }
+        let mut mem = std::mem::take(&mut self.buffers);
+        let mut keys: std::collections::BTreeSet<(u8, u8, u32)> = self.on_disk.clone();
+        keys.extend(mem.keys().copied());
+        let list = keys
+            .into_iter()
+            .map(|key| Bucket {
+                key,
+                path: self.on_disk.contains(&key).then(|| self.path(key)),
+                mem: mem.remove(&key).unwrap_or_default(),
+            })
+            .collect();
         self.done = true;
         Ok(Buckets { dir: self.dir.clone(), list })
     }
@@ -112,6 +157,11 @@ impl Buckets {
 
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+
+    /// Bytes read back from memory rather than disk.
+    pub fn in_memory(&self) -> u64 {
+        self.list.iter().map(|b| b.mem.len() as u64).sum()
     }
 }
 
@@ -131,13 +181,23 @@ impl Drop for Spill {
 }
 
 impl Bucket {
-    /// Size of the bucket's file.
+    /// Size of the bucket: its file and what is in memory.
     pub fn bytes(&self) -> u64 {
-        std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+        let file = self.path.as_ref().map_or(0, |p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0));
+        file + self.mem.len() as u64
     }
 
     pub fn read(&self) -> Result<Vec<Piece>> {
-        let data = std::fs::read(&self.path)?;
+        let file = match &self.path {
+            Some(p) => std::fs::read(p)?,
+            None => vec![],
+        };
+        let mut out = self.decode_all(&file)?;
+        out.extend(self.decode_all(&self.mem)?);
+        Ok(out)
+    }
+
+    fn decode_all(&self, data: &[u8]) -> Result<Vec<Piece>> {
         let (k, face, block) = self.key;
         let shift = BLOCK_BITS.min(k);
         let bits = k - shift;
@@ -150,6 +210,19 @@ impl Bucket {
         }
         Ok(out)
     }
+}
+
+/// A size in bytes, with an optional unit K, M or G (powers of 1024).
+pub fn parse_size(s: &str) -> Result<usize> {
+    let s = s.trim();
+    let (num, shift) = match s.chars().last().map(|c| c.to_ascii_uppercase()) {
+        Some('K') => (&s[..s.len() - 1], 10),
+        Some('M') => (&s[..s.len() - 1], 20),
+        Some('G') => (&s[..s.len() - 1], 30),
+        _ => (s, 0),
+    };
+    let n: usize = num.parse().map_err(|_| anyhow::anyhow!("not a size: {s:?} (e.g. 512M, 40G)"))?;
+    Ok(n << shift)
 }
 
 fn put_u32(b: &mut Vec<u8>, v: u32) {
