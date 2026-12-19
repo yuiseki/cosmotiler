@@ -638,6 +638,10 @@ pub fn read_schema(
                     }
                 }
                 let polys: Vec<Polygon> = polys.into_iter().map(|(p, _)| p).collect();
+                // No outer ring (no way of it in the file): nothing to draw, as one not closed.
+                if polys.is_empty() {
+                    return None;
+                }
                 let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
                 let area = if schema == Schema::Shortbread { shortbread::area_m2(&polys) } else { 0.0 };
                 let made = relation_made(schema, &t, area);
