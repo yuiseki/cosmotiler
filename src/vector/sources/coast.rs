@@ -28,20 +28,24 @@ pub fn water(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> Vec<Polygon> {
     if chains.is_empty() {
         return vec![];
     }
-    let land = land_counted(chains, b, gap).0;
+    water_of(&land_counted(chains, b, gap).0, b)
+}
+
+/// What `land` (made by [`land_counted`] in the box `b`) leaves of the box.
+pub fn water_of(land: &[Polygon], b: &Rect) -> Vec<Polygon> {
     let box_ring = vec![[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0]];
     let box_area = signed_area(&box_ring);
     let turned = |r: &Vec<Pt>| -> Vec<Pt> { r.iter().rev().copied().collect() };
     // The box first, then the land's holes, counter-clockwise, each with its area.
     let mut water: Vec<(Polygon, f64)> = vec![((box_ring, vec![]), box_area)];
-    for (_, holes) in &land {
+    for (_, holes) in land {
         for h in holes {
             let h = turned(h);
             let a = signed_area(&h);
             water.push(((h, vec![]), a));
         }
     }
-    for (o, _) in &land {
+    for (o, _) in land {
         if signed_area(o) >= box_area * (1.0 - 1e-12) {
             // The whole box is land: nothing of the box is water.
             water[0].1 = 0.0;

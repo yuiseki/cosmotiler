@@ -70,3 +70,13 @@ fn fast_and_web_tiles_hold_the_same_features() {
         assert!(a.equals(&b).unwrap(), "n = {n}");
     }
 }
+
+#[test]
+fn layers_are_named_from_the_schema_given() {
+    let fs = vec![TileFeature { layer: 25, props: 0, geom: TileGeom::Point([1, 2]) }];
+    let props = vec![Props::new().with("amenity", "cafe")];
+    let layers = equaltiles_builder_rs::schema::Schema::Shortbread.layers();
+    let fc = decode(&tiler::encode_layers(&fs, &props, MltProfile::Fast, layers).unwrap());
+    let v = serde_json::to_value(&fc).unwrap();
+    assert_eq!(v["features"][0]["properties"]["_layer"], "pois", "{v}");
+}

@@ -15,6 +15,7 @@ use equaltiles_builder_rs::core::projection::{Healpix, TileProjection, WebMercat
 use equaltiles_builder_rs::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
 use equaltiles_builder_rs::raster::grid::Resampling;
 use equaltiles_builder_rs::raster::tiler::{RasterOptions, build_dem, build_imagery};
+use equaltiles_builder_rs::vector::schema::Schema;
 use equaltiles_builder_rs::vector::spill::Spill;
 use equaltiles_builder_rs::vector::sources::{geojson, osm};
 use equaltiles_builder_rs::vector::tiler;
@@ -43,7 +44,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--schema shortbread|equaltiles] [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -67,6 +68,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut profile = false;
     let mut mercator = false;
     let mut mlt_profile = tiler::MltProfile::default();
+    let mut schema_opt: Option<Schema> = None;
     let mut spill_memory = 0usize;
     let mut cache = default_cache()?;
     let mut i = 0;
@@ -79,6 +81,11 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             "--profile" => { profile = true; }
+            "--schema" => {
+                let name = args.get(i + 1).context("--schema shortbread|equaltiles")?;
+                schema_opt = Some(Schema::from_name(name).with_context(|| format!("unknown --schema {name:?} (expected shortbread or equaltiles)"))?);
+                i += 1;
+            }
             "--mlt-profile" => {
                 mlt_profile = match args.get(i + 1).context("--mlt-profile fast|web")?.as_str() {
                     "web" => tiler::MltProfile::Web,
@@ -101,7 +108,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--schema shortbread|equaltiles] [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -127,6 +134,13 @@ fn run_vector(args: &[String]) -> Result<()> {
         eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
     }
     let is_geojson = geojson::is_geojson_path(&input);
+    // OpenStreetMap is written in Shortbread unless asked otherwise; GeoJSON in the EqualTiles
+    // layers, which its features name.
+    let schema = match (is_geojson, schema_opt) {
+        (true, None | Some(Schema::EqualTiles)) => Schema::EqualTiles,
+        (true, Some(s)) => bail!("--schema {}: GeoJSON is written in the equaltiles layers", s.name()),
+        (false, s) => s.unwrap_or_default(),
+    };
     let attribution = attribution_opt.unwrap_or_else(|| if is_geojson { String::new() } else { OSM_ATTRIBUTION.to_string() });
 
     let t_total = Instant::now();
@@ -153,7 +167,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         props
     } else {
         let t_read = Instant::now();
-        let (props, st) = osm::read_with(proj, &input, &cache, min, max, &mut spill)?;
+        let (props, st) = osm::read_schema(schema, proj, &input, &cache, min, max, &mut spill)?;
         d_read = t_read.elapsed();
         eprintln!(
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",
@@ -182,7 +196,7 @@ fn run_vector(args: &[String]) -> Result<()> {
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
-    let spec = bundle::BundleSpec::vector_mlt(min, max, attribution.clone());
+    let spec = bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers());
     let writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
     let d_writers_create = t.elapsed();
     let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
@@ -228,7 +242,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                         key
                     };
                     let t2 = Instant::now();
-                    let mlt = tiler::encode_with(&fs, &tprops, mlt_profile)?;
+                    let mlt = tiler::encode_layers(&fs, &tprops, mlt_profile, schema.layers())?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
@@ -265,7 +279,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     let t_wi = Instant::now();
     if !mercator {
-        bundle::write_index(&out, &summary, min, max, &source, &attribution)?;
+        bundle::write_index_with_spec(&out, &summary, &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()), &source)?;
     }
     let d_write_index = t_wi.elapsed();
     let d_total = t_total.elapsed();

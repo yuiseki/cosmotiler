@@ -14,6 +14,41 @@ pub const PLACES: u8 = 4;
 
 pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, Val};
 
+/// The schema a run writes: which layers there are, and what goes into them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Schema {
+    /// Shortbread (<https://shortbread-tiles.org/>): 26 layers, see [`crate::vector::shortbread`].
+    #[default]
+    Shortbread,
+    /// The five layers of this module ([`LAYERS`]).
+    EqualTiles,
+}
+
+impl Schema {
+    pub fn from_name(name: &str) -> Option<Schema> {
+        match name {
+            "shortbread" => Some(Schema::Shortbread),
+            "equaltiles" => Some(Schema::EqualTiles),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Schema::Shortbread => "shortbread",
+            Schema::EqualTiles => "equaltiles",
+        }
+    }
+
+    /// The layers, in the order they are written into a tile; a feature's layer is its index here.
+    pub fn layers(self) -> &'static [&'static str] {
+        match self {
+            Schema::Shortbread => &crate::vector::shortbread::LAYERS,
+            Schema::EqualTiles => &LAYERS,
+        }
+    }
+}
+
 /// What a feature is: its layer, properties and Norder range (`max` [`u8::MAX`]: to the run's
 /// highest).
 #[derive(Debug, Clone, PartialEq)]

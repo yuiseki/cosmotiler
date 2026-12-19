@@ -540,11 +540,17 @@ pub fn encode(features: &[TileFeature], props: &[Props]) -> Result<Vec<u8>> {
     encode_with(features, props, MltProfile::default())
 }
 
-/// A tile's features as MLT, with the given profile.
+/// A tile's features as MLT, with the given profile, in the EqualTiles layers ([`LAYERS`]).
 pub fn encode_with(features: &[TileFeature], props: &[Props], profile: MltProfile) -> Result<Vec<u8>> {
+    encode_layers(features, props, profile, &LAYERS)
+}
+
+/// A tile's features as MLT, with the given profile; a feature's layer is named by its index in
+/// `layers`.
+pub fn encode_layers(features: &[TileFeature], props: &[Props], profile: MltProfile, layers: &[&str]) -> Result<Vec<u8>> {
     let mut out = vec![];
     let cfg = profile.config();
-    for (li, name) in LAYERS.iter().enumerate() {
+    for (li, name) in layers.iter().enumerate() {
         let fs: Vec<&TileFeature> = features.iter().filter(|f| f.layer as usize == li).collect();
         if fs.is_empty() {
             continue;
