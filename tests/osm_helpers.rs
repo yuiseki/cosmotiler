@@ -63,3 +63,8 @@ fn header_bounds_are_read() {
 fn no_header_bounds_is_none() {
     assert!(equaltiles_builder_rs::osm::header_bounds(std::path::Path::new("tests/fixtures/no-bounds.osm.pbf")).unwrap().is_none());
 }
+
+#[test]
+fn find_first_relation_offset_handles_header_only_pbf() {
+    assert!(equaltiles_builder_rs::osm::find_first_relation_offset(std::path::Path::new("tests/fixtures/bounds-only.osm.pbf")).unwrap().is_none());
+}

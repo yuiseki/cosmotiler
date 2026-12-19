@@ -35,3 +35,51 @@ fn the_file_goes_when_the_store_is_dropped() {
     drop(s);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn dense_nodes_are_compact_and_handle_large_gaps_and_negative_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = NodeStore::create(dir.path()).unwrap();
+    // Negative IDs, dense consecutive run, and a >u32::MAX chunk gap.
+    let mut input = vec![
+        (-1000i64, -100, -200),
+        (-65, -65, 65),
+        (-64, -64, 64),
+        (-1, -1, 1),
+    ];
+    for i in 0..5000i64 {
+        input.push((i, (i as i32) * 3, -(i as i32) * 5));
+    }
+    // Huge jump (> 64 * u32::MAX) to force a new page on delta overflow.
+    let far = (1i64 << 40) + 123;
+    input.push((far, 139_7000000, 35_6800000));
+    input.push((far + 1, 139_8000000, 35_6900000));
+
+    w.append(&input).unwrap();
+    let s = w.finish().unwrap();
+    assert_eq!(s.len(), input.len() as u64);
+
+    // Verify file size is well below the old 16 bytes/node for dense data (expect ~8.5 B/node).
+    let file_size = std::fs::read_dir(dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .metadata()
+        .unwrap()
+        .len();
+    assert!(
+        file_size < (input.len() as u64) * 10,
+        "expected <10 B/node for dense nodes, got {} bytes for {} nodes ({:.2} B/node)",
+        file_size,
+        input.len(),
+        file_size as f64 / input.len() as f64
+    );
+
+    for &(id, lon, lat) in &input {
+        assert_eq!(s.get_raw(id), Some([lon, lat]), "mismatch for id {id}");
+    }
+    for missing in [-1001, -999, -2, 5000, 10_000, far - 1, far + 2] {
+        assert_eq!(s.get_raw(missing), None, "unexpected hit for id {missing}");
+    }
+}

@@ -5,7 +5,7 @@
 //! buffers together pass a limit, they are appended to the buckets' files (opened, written,
 //! closed: a planet has tens of thousands of buckets). They are read back by bucket.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ const BUFFER_LIMIT: usize = 512 << 20;
 
 pub struct Spill {
     dir: PathBuf,
-    buffers: BTreeMap<(u8, u8, u32), Vec<u8>>,
+    buffers: HashMap<(u8, u8, u32), Vec<u8>>,
     buffered: usize,
     on_disk: std::collections::BTreeSet<(u8, u8, u32)>,
     done: bool,
@@ -52,7 +52,7 @@ impl Spill {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = cache.join(format!("pieces-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
-        Ok(Spill { dir, buffers: BTreeMap::new(), buffered: 0, on_disk: Default::default(), done: false, pieces: 0, bytes: 0 })
+        Ok(Spill { dir, buffers: HashMap::new(), buffered: 0, on_disk: Default::default(), done: false, pieces: 0, bytes: 0 })
     }
 
     pub fn add(&mut self, pieces: Vec<Piece>) -> Result<()> {

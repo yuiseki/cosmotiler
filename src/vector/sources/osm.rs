@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use osmpbf::{Blob, BlobReader, BlobType, PrimitiveBlock, RelMemberType};
+use osmpbf::{Blob, BlobReader, BlobType, ByteOffset, PrimitiveBlock, RelMemberType};
 use rayon::prelude::*;
 
 pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_open, contains};
@@ -66,11 +66,61 @@ fn tags_of<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, &'
 /// memory of the read.
 const BATCH: usize = 64;
 
-/// Decode the PBF's data blocks in parallel and map each with `f`, results in file order.
-fn blocks<T: Send>(path: &Path, f: impl Fn(&PrimitiveBlock) -> T + Sync) -> Result<Vec<T>> {
+/// Locate the first `OsmData` block that contains relations via binary search over `OsmData` blob
+/// offsets (scanning headers without reading or decompressing blob payloads).
+///
+/// Standard OSM PBF files store elements in `nodes -> ways -> relations` order, so skipping all
+/// node and way blocks avoids decompressing >95% of a planet PBF during Pass 1.
+/// Returns `Ok(None)` when the file has no relation blocks at all.
+pub fn find_first_relation_offset(path: &Path) -> Result<Option<ByteOffset>> {
+    let mut reader = BlobReader::seekable_from_path(path)?;
+    let mut offsets: Vec<ByteOffset> = vec![];
+    while let Some(res) = reader.next_header_skip_blob() {
+        let (header, off) = res?;
+        if matches!(header.blob_type(), BlobType::OsmData) {
+            if let Some(off) = off {
+                offsets.push(off);
+            }
+        }
+    }
+    if offsets.is_empty() {
+        return Ok(None);
+    }
+    let has_rels = |r: &mut BlobReader<std::io::BufReader<std::fs::File>>, off: ByteOffset| -> Result<bool> {
+        let blob = r.blob_from_offset(off)?;
+        let blk = blob.to_primitiveblock()?;
+        Ok(blk.groups().any(|g| g.relations().next().is_some()))
+    };
+    // If the first block already has relations, scan from the beginning.
+    if has_rels(&mut reader, offsets[0])? {
+        return Ok(Some(offsets[0]));
+    }
+    // Standard PBF order puts relations at the tail. If the last block has no relations, fall back
+    // to scanning from 0 only for tiny files; for large standard files there are no relations.
+    if !has_rels(&mut reader, *offsets.last().unwrap())? {
+        if offsets.len() <= 64 {
+            return Ok(Some(offsets[0]));
+        }
+        return Ok(None);
+    }
+    let (mut lo, mut hi) = (0usize, offsets.len() - 1);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if has_rels(&mut reader, offsets[mid])? {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(Some(offsets[lo]))
+}
+
+/// Decode `OsmData` blocks from `start` onwards in parallel and map each with `f`, in file order.
+fn blocks_from<T: Send>(path: &Path, start: ByteOffset, f: impl Fn(&PrimitiveBlock) -> T + Sync) -> Result<Vec<T>> {
     let mut out = vec![];
     let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
-    let mut reader = BlobReader::from_path(path)?;
+    let mut reader = BlobReader::seekable_from_path(path)?;
+    reader.seek(start)?;
     loop {
         let next = reader.next();
         let done = next.is_none();
@@ -132,30 +182,33 @@ fn intern_and_spill(interner: &mut PropsInterner, mut pieces: Vec<Piece>, props:
 /// they are read, so neither node locations nor way node lists stay in memory.
 pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
-    // Pass 1: multipolygon relations that are areas.
+    // Pass 1: multipolygon relations that are areas (seek straight to relation blocks).
     let t_p1 = Instant::now();
-    let per_block = blocks(path, |block| {
-        let mut rels = vec![];
-        let mut n = 0u64;
-        for g in block.groups() {
-            for r in g.relations() {
-                n += 1;
-                let t = tags_of(r.tags());
-                if Tags::get(t.as_slice(), "type") != Some("multipolygon") {
-                    continue;
-                }
-                let Some(class) = schema::area(t.as_slice()) else { continue };
-                let (mut outer, mut inner) = (vec![], vec![]);
-                for m in r.members() {
-                    if m.member_type == RelMemberType::Way {
-                        if m.role().unwrap_or("") == "inner" { inner.push(m.member_id) } else { outer.push(m.member_id) }
+    let per_block = match find_first_relation_offset(path)? {
+        Some(start) => blocks_from(path, start, |block| {
+            let mut rels = vec![];
+            let mut n = 0u64;
+            for g in block.groups() {
+                for r in g.relations() {
+                    n += 1;
+                    let t = tags_of(r.tags());
+                    if Tags::get(t.as_slice(), "type") != Some("multipolygon") {
+                        continue;
                     }
+                    let Some(class) = schema::area(t.as_slice()) else { continue };
+                    let (mut outer, mut inner) = (vec![], vec![]);
+                    for m in r.members() {
+                        if m.member_type == RelMemberType::Way {
+                            if m.role().unwrap_or("") == "inner" { inner.push(m.member_id) } else { outer.push(m.member_id) }
+                        }
+                    }
+                    rels.push(Relation { class, outer, inner });
                 }
-                rels.push(Relation { class, outer, inner });
             }
-        }
-        (rels, n)
-    })?;
+            (rels, n)
+        })?,
+        None => vec![],
+    };
     let mut rels: Vec<Relation> = vec![];
     for (r, n) in per_block {
         rels.extend(r);
