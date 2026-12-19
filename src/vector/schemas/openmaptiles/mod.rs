@@ -11,6 +11,7 @@
 
 mod aerodrome_label;
 mod aeroway;
+mod boundary;
 mod building;
 pub mod housenumber;
 mod landcover;
@@ -25,7 +26,7 @@ mod waterway;
 pub mod util;
 
 use crate::vector::props::TileProps;
-use crate::vector::schema::{Made, Schema, Shape};
+use crate::vector::schema::{Made, Member, Schema, Shape};
 use crate::vector::tiler::TileFeature;
 
 /// OpenMapTiles' layers, in the order of `openmaptiles.yaml`.
@@ -76,6 +77,7 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
     water_name::make(t, g, shape, out);
     poi::make(t, g, shape, out);
     place::make(t, g, shape, out);
+    boundary::make(t, g, out);
 }
 
 /// The OpenMapTiles schema.
@@ -100,6 +102,16 @@ impl Schema for OpenMapTiles {
         }
         if shape.line {
             each(t, Geom::Line, shape, &mut out);
+        }
+        out
+    }
+    fn reads_members(&self, t: &[(&str, &str)]) -> bool {
+        boundary::reads(t)
+    }
+    fn way_in(&self, t: &[(&str, &str)], shape: Shape, rels: &[Member<'_>]) -> Made {
+        let mut out = self.way(t, shape);
+        if shape.line && !rels.is_empty() {
+            boundary::way_in(t, Geom::Line, rels, &mut out);
         }
         out
     }

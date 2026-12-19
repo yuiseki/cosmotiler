@@ -76,6 +76,8 @@ pub const KEYS: &[&str] = &[
     "indoor",
     "capital",
     "iso_a2",
+    "claimed_by",
+    "disputed_name",
     "name:af",
     "name:am",
     "name:ar",

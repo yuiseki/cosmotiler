@@ -110,6 +110,15 @@ impl Draw {
     }
 }
 
+/// A relation a way is a member of, as the schema reads it with the way: see
+/// [`Schema::reads_members`].
+#[derive(Debug, Clone, Copy)]
+pub struct Member<'a> {
+    pub id: i64,
+    pub role: &'a str,
+    pub tags: &'a [(&'a str, &'a str)],
+}
+
 /// The features an object gives: each one's class and how it is drawn from the object.
 pub type Made = Vec<(Class, Draw)>;
 
@@ -123,6 +132,18 @@ pub trait Schema: Sync {
     fn node(&self, tags: &[(&str, &str)]) -> Made;
     /// What a way gives, of the given shape (its area 0 until known, see [`Schema::measures_area`]).
     fn way(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
+    /// Whether the schema reads the member ways of this relation with it (route and boundary
+    /// relations): they are then given to [`Schema::way_in`].
+    fn reads_members(&self, tags: &[(&str, &str)]) -> bool {
+        let _ = tags;
+        false
+    }
+    /// What a way gives, with the relations it is a member of that the schema reads (see
+    /// [`Schema::reads_members`]); [`Schema::way`] by default.
+    fn way_in(&self, tags: &[(&str, &str)], shape: Shape, relations: &[Member<'_>]) -> Made {
+        let _ = relations;
+        self.way(tags, shape)
+    }
     /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
     /// read as areas (which are then not assembled).
     fn relation(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
