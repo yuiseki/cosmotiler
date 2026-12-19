@@ -10,8 +10,9 @@
 cargo build --release
 
 # Vector (default: Web Mercator XYZ, one PMTiles archive, MLT + gzip; `vector` subcommand is optional)
-./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles [--schema shortbread|equaltiles] [--min-zoom 4] [--max-zoom 14] [--cache DIR] [--profile]
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles [--schema shortbread|openmaptiles|protomaps|equaltiles] [--min-zoom 4] [--max-zoom 14] [--cache DIR] [--profile]
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --natural-earth DIR --min-zoom 0
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema protomaps --natural-earth natural_earth_vector.gpkg.zip --landcover daylight-landcover.gpkg --qrank qrank.csv.gz --min-zoom 0 --max-zoom 15
 
 # Vector (HEALPix multi-face bundle)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--min-zoom 4] [--max-zoom 14] [--cache DIR] [--profile]
@@ -22,8 +23,8 @@ Vector tiles go up to zoom (Norder) 14 by default, as Planetiler's, and up to 16
 (`--max-zoom 16`). `--min-order` and `--max-order` are the same options under their old names.
 
 OpenStreetMap and GeoJSON are written in the [Shortbread](https://shortbread-tiles.org/) schema
-(CC0, 26 layers) unless `--schema` names another (`openmaptiles`: 16 layers; `equaltiles`: five
-layers). A GeoJSON feature's
+(CC0, 26 layers) unless `--schema` names another (`openmaptiles`: 16 layers; `protomaps`: 10 layers;
+`equaltiles`: five layers). A GeoJSON feature's
 `layer` property, or `--layer`, names a layer of the schema.
 
 ## Schemas
@@ -41,11 +42,13 @@ Shortbread is the default and the reference each schema is tested against is kep
 |---|---|---|---|
 | shortbread (default) | `schemas/shortbread.rs` | 26 | Planetiler's `shortbread.spec.yml` (67 examples) |
 | openmaptiles | `schemas/openmaptiles/` | 16 | Planetiler's tiles of the same extract (`examples/layer_stats.rs`) |
+| protomaps | `schemas/protomaps/` | 10 | cases of its own tests (`tests/protomaps.rs`) and the tiles its Planetiler profile makes of the same extract |
 | equaltiles | `schemas/equaltiles.rs` | 5 | its own unit tests |
 
 A schema may also read ways with the relations they belong to (`reads_members`, `way_in`: route
 and boundary relations), work across the features of a tile (`tile`: ranking labels on a grid),
-and read Natural Earth (`natural_earth_tables`, `natural_earth`).
+read Natural Earth (`natural_earth_tables`, `natural_earth`), land cover polygons
+(`reads_landcover`, `landcover`) and Wikidata's QRank (`reads_qrank`, `keep_qrank`).
 
 OpenMapTiles draws zooms 0 to 5 from Natural Earth (oceans, lakes, glaciers, urban areas, rivers,
 borders) and ranks countries, states and major cities by it, as Planetiler does. Give
@@ -59,7 +62,18 @@ parts per layer, zoom and value; lines by length with `--length`), what differs 
 cosmotiler does not do yet: it has no tile buffers (labels near a tile's edge are ranked within
 their tile only), joins lines only within a tile, and does not merge polygons at low zooms.
 
-Protomaps is to come the same way.
+Protomaps (the basemap of `protomaps/basemaps` 4.15.2, ported from its Planetiler profile,
+BSD-3-Clause) draws zooms 0 to 5 from Natural Earth (land, oceans, lakes, Antarctic glaciers,
+borders), land cover up to zoom 7 from Daylight's, and brings stations, airports, parks, peaks,
+attractions and universities forward by QRank. Give the files its profile downloads:
+`--natural-earth natural_earth_vector.gpkg` (or the `.gpkg.zip` as published, unzipped once into
+`--cache`), `--landcover daylight-landcover.gpkg` and `--qrank qrank.csv.gz`; `none` goes without
+any of them. GeoPackages are read by cosmotiler's own reader of SQLite's file format
+(`sources/gpkg.rs`). Land and sea from zoom 6 are made from coastlines, where Protomaps reads
+osmdata.openstreetmap.de's polygons. Not done: Overture Maps as a source, the `pgf:` encodings of
+Devanagari names, places' `ref:*` attributes, merging nearby polygons and simplifying motorway
+links at low zooms; a road is placed in a country by its first point (Protomaps: the whole line
+must lie in it).
 
 ```sh
 # Imagery (single or multi-file GeoTIFF mosaic -> Web Mercator XYZ .pmtiles or HEALPix bundle)
