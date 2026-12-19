@@ -606,7 +606,7 @@ pub fn encode_layers(features: &[TileFeature], props: &[Props], profile: MltProf
         // by the first value found.
         let mut kinds: Vec<Option<PropKind>> = vec![None; KEYS.len()];
         for f in &fs {
-            for a in &props[f.props as usize].attrs {
+            for a in props[f.props as usize].attrs.iter().filter(|a| !a.key.starts_with('_')) {
                 let k = &mut kinds[key_id(a.key) as usize];
                 if k.is_none() {
                     *k = Some(match a.val {

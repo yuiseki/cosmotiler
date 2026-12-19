@@ -21,6 +21,7 @@
 
 pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, Val};
 pub use crate::vector::schemas::equaltiles::EqualTiles;
+pub use crate::vector::schemas::openmaptiles::OpenMapTiles;
 pub use crate::vector::schemas::shortbread::Shortbread;
 use crate::vector::tiler::TileFeature;
 
@@ -141,8 +142,8 @@ pub trait Schema: Sync {
 }
 
 /// The schemas there are, Shortbread first.
-pub fn all() -> [&'static dyn Schema; 2] {
-    [&Shortbread, &EqualTiles]
+pub fn all() -> [&'static dyn Schema; 3] {
+    [&Shortbread, &OpenMapTiles, &EqualTiles]
 }
 
 /// The schema of that name.

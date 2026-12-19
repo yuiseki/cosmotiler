@@ -1,0 +1,106 @@
+//! The OpenMapTiles schema (<https://openmaptiles.org/schema/>, 3.16; code BSD-3-Clause, design
+//! CC-BY 4.0): 16 layers.
+//!
+//! Written in Rust from the layer definitions of OpenMapTiles (`layers/*/mapping.yaml` and their
+//! SQL) as Planetiler's OpenMapTiles profile reads them, and measured against the tiles Planetiler
+//! makes of the same extract (`examples/layer_stats.rs`). One module per layer; each gives what a
+//! node, way or relation makes in it.
+//!
+//! Not yet here: Natural Earth below zoom 6, `name:latin` transliterated from other scripts, and
+//! the ocean from the water polygons file (the sea is made from coastlines, as in Shortbread).
+
+mod aerodrome_label;
+mod aeroway;
+mod building;
+pub mod housenumber;
+pub mod util;
+
+use crate::vector::props::Props;
+use crate::vector::schema::{Made, Schema, Shape};
+use crate::vector::tiler::TileFeature;
+
+/// OpenMapTiles' layers, in the order of `openmaptiles.yaml`.
+pub const LAYERS: [&str; 16] = [
+    "water",
+    "waterway",
+    "landcover",
+    "landuse",
+    "mountain_peak",
+    "park",
+    "boundary",
+    "aeroway",
+    "transportation",
+    "building",
+    "water_name",
+    "transportation_name",
+    "place",
+    "housenumber",
+    "poi",
+    "aerodrome_label",
+];
+
+/// The number of a layer in [`LAYERS`].
+pub fn layer(name: &str) -> u8 {
+    LAYERS.iter().position(|l| *l == name).unwrap_or_else(|| panic!("no OpenMapTiles layer {name:?}")) as u8
+}
+
+/// What an object is to OpenMapTiles' tables: a point, a line or a polygon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Geom {
+    Point,
+    Line,
+    Polygon,
+}
+
+/// Every layer, given an object's tags and what it is drawn as, adds what it makes of it.
+fn each(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
+    aeroway::make(t, g, out);
+    building::make(t, g, out);
+    aerodrome_label::make(t, g, out);
+    housenumber::make(t, g, out);
+    let _ = shape;
+}
+
+/// The OpenMapTiles schema.
+pub struct OpenMapTiles;
+
+impl Schema for OpenMapTiles {
+    fn name(&self) -> &'static str {
+        "openmaptiles"
+    }
+    fn layers(&self) -> &'static [&'static str] {
+        &LAYERS
+    }
+    fn node(&self, t: &[(&str, &str)]) -> Made {
+        let mut out = vec![];
+        each(t, Geom::Point, Shape::point(), &mut out);
+        out
+    }
+    fn way(&self, t: &[(&str, &str)], shape: Shape) -> Made {
+        let mut out = vec![];
+        if shape.polygon {
+            each(t, Geom::Polygon, shape, &mut out);
+        }
+        if shape.line {
+            each(t, Geom::Line, shape, &mut out);
+        }
+        out
+    }
+    fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
+        let mut out = vec![];
+        if matches!(util::v(t, "type"), Some("multipolygon")) {
+            each(t, Geom::Polygon, shape, &mut out);
+        }
+        out
+    }
+    fn measures_area(&self) -> bool {
+        false
+    }
+    fn geojson_layer(&self) -> &'static str {
+        "landuse"
+    }
+    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &[Props]) -> Vec<TileFeature> {
+        let _ = (zoom, max_zoom);
+        housenumber::tile(features, props)
+    }
+}

@@ -7,7 +7,8 @@
 //!
 //! With two archives it prints, per layer, the features at each zoom and of each value of the keys,
 //! in both, with the ratio of the first to the second: the measure a schema is brought to agree
-//! with another tiler's output by.
+//! with another tiler's output by. `--parts` counts the parts of multi-geometries one by one, so
+//! that tilers that merge features differently can be compared.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -104,7 +105,7 @@ struct Stats {
     by_value: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-fn stats(path: &str, keys: &[String]) -> Result<Stats> {
+fn stats(path: &str, keys: &[String], parts: bool) -> Result<Stats> {
     let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
     let (ts, comp, data) = tiles(&b)?;
     let mut decoded: HashMap<u64, FeatureCollection> = HashMap::new();
@@ -120,12 +121,23 @@ fn stats(path: &str, keys: &[String]) -> Result<Stats> {
         }
         for f in &decoded[&off].features {
             let layer = f.properties.get("_layer").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-            *s.by_zoom.entry(layer.clone()).or_default().entry(z).or_default() += 1;
+            let n = if parts {
+                use geo_types::Geometry as G;
+                match &f.geometry {
+                    G::MultiPoint(m) => m.0.len(),
+                    G::MultiLineString(m) => m.0.len(),
+                    G::MultiPolygon(m) => m.0.len(),
+                    _ => 1,
+                }
+            } else {
+                1
+            } as u64;
+            *s.by_zoom.entry(layer.clone()).or_default().entry(z).or_default() += n;
             let vals = s.by_value.entry(layer).or_default();
             for k in keys {
                 if let Some(v) = f.properties.get(k.as_str()) {
                     let v = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-                    *vals.entry(format!("{k}={v}")).or_default() += 1;
+                    *vals.entry(format!("{k}={v}")).or_default() += n;
                 }
             }
         }
@@ -141,9 +153,12 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut keys: Vec<String> = KEYS.iter().map(|s| s.to_string()).collect();
     let mut files = vec![];
+    let mut parts = false;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--keys" {
+        if args[i] == "--parts" {
+            parts = true;
+        } else if args[i] == "--keys" {
             keys = args.get(i + 1).context("--keys a,b")?.split(',').map(str::to_string).collect();
             i += 1;
         } else {
@@ -151,9 +166,9 @@ fn main() -> Result<()> {
         }
         i += 1;
     }
-    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2]")?, &keys)?;
+    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts]")?, &keys, parts)?;
     let b = match files.get(1) {
-        Some(p) => stats(p, &keys)?,
+        Some(p) => stats(p, &keys, parts)?,
         None => Stats::default(),
     };
     let layers: std::collections::BTreeSet<&String> = a.by_zoom.keys().chain(b.by_zoom.keys()).collect();

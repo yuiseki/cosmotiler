@@ -13,7 +13,7 @@ use cosmotiler::tiler;
 #[test]
 fn shortbread_comes_first_and_is_the_default() {
     let names: Vec<_> = schema::all().iter().map(|s| s.name()).collect();
-    assert_eq!(names, ["shortbread", "equaltiles"]);
+    assert_eq!(names, ["shortbread", "openmaptiles", "equaltiles"]);
     assert_eq!(schema::default_schema().name(), "shortbread");
     for s in schema::all() {
         assert_eq!(schema::by_name(s.name()).unwrap().name(), s.name());
@@ -110,4 +110,31 @@ fn shortbread_thins_place_labels_below_the_top_zoom_and_others_leave_tiles_alone
     assert_eq!(Shortbread.tile(14, 14, fs(), &props).len(), 2);
     assert_eq!(EqualTiles.tile(10, 14, fs(), &props).len(), 2);
     assert_eq!(Named.tile(10, 14, fs(), &props).len(), 2);
+}
+
+#[test]
+fn openmaptiles_reads_lengths_names_and_house_numbers_as_planetiler_does() {
+    use cosmotiler::openmaptiles::util::{meters, names, only_latin, remove_latin};
+    use cosmotiler::openmaptiles::housenumber::display;
+    assert_eq!(meters("12"), Some(12.0));
+    assert_eq!(meters("12 m"), Some(12.0));
+    assert_eq!(meters("1.5km"), Some(1500.0));
+    assert_eq!(meters("10 ft"), Some(3.048));
+    assert!((meters("15'3\"").unwrap() - (15.0 * 0.3048 + 3.0 * 0.0254)).abs() < 1e-9);
+    assert_eq!(meters("about 30m"), Some(30.0));
+    assert_eq!(meters("tall"), None);
+    assert!(only_latin("Rue de l'Église 12"));
+    assert!(!only_latin("東京駅"));
+    assert_eq!(remove_latin("東京 (Tokyo)").as_deref(), Some("東京"));
+    assert_eq!(display("1;3;5"), "1–5");
+    assert_eq!(display("2a;2c"), "2a–2c");
+    assert_eq!(display("7"), "7");
+    let mut p = Props::new();
+    names(&mut p, &[("name", "東京"), ("name:en", "Tokyo"), ("name:ja", "東京"), ("name:xx-bad", "x")]);
+    assert_eq!(p.str("name_en"), Some("Tokyo"));
+    assert_eq!(p.str("name_de"), Some("東京"));
+    assert_eq!(p.str("name:latin"), Some("Tokyo"));
+    assert_eq!(p.str("name:nonlatin"), Some("東京"));
+    assert_eq!(p.str("name_int"), Some("Tokyo"));
+    assert_eq!(p.str("name:ja"), Some("東京"));
 }
