@@ -5,7 +5,7 @@ use super::{Geom, layer};
 use crate::vector::props::Props;
 use crate::vector::schema::{Class, Draw, Made};
 
-pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
+pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: crate::vector::schema::Shape, ne: &super::natural_earth::Index, out: &mut Made) {
     match g {
         Geom::Point => {
             let Some(c) = is(t, "natural", &["peak", "volcano", "saddle"]) else { return };
@@ -21,6 +21,10 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
             }
             let sort = m.map_or(0, |m| m as i64) + if v(t, "wikipedia").is_some() { 10_000 } else { 0 } + if named { 10_000 } else { 0 };
             p.set("_sort", sort, 0);
+            // Peaks in the United States are in feet there.
+            if shape.at.is_some_and(|at| super::natural_earth::Index::in_region(&ne.us, at)) {
+                p.set("customary_ft", 1i64, 0);
+            }
             out.push((Class { layer: layer("mountain_peak"), props: p, min: 7, max: u8::MAX, min_px: None }, Draw::Point));
         }
         Geom::Line => {

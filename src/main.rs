@@ -44,7 +44,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -70,6 +70,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut mlt_profile = tiler::MltProfile::default();
     let mut schema_opt: Option<&'static dyn Schema> = None;
     let mut spill_memory = 0usize;
+    let mut natural_earth: Option<String> = None;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -81,6 +82,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             "--profile" => { profile = true; }
+            "--natural-earth" => { natural_earth = Some(args.get(i + 1).context("--natural-earth DIR|none")?.clone()); i += 1; }
             "--schema" => {
                 let name = args.get(i + 1).context("--schema NAME")?;
                 let known = || schemas::all().iter().map(|s| s.name()).collect::<Vec<_>>().join(", ");
@@ -109,7 +111,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -164,7 +166,24 @@ fn run_vector(args: &[String]) -> Result<()> {
         props
     } else {
         let t_read = Instant::now();
-        let (props, st) = osm::read_schema(schema, proj, &input, &cache, min, max, &mut spill)?;
+        // Natural Earth first: the schema joins some of it with OpenStreetMap.
+        let ne = match (schema.natural_earth_tables().is_empty(), natural_earth.as_deref()) {
+            (true, _) | (false, Some("none")) => vec![],
+            (false, None) => bail!(
+                "the {} schema draws low zooms from Natural Earth and ranks places by it: give --natural-earth DIR (the folder of its ne_*.zip files: {}), or --natural-earth none to go without",
+                schema.name(),
+                schema.natural_earth_tables().join(", ")
+            ),
+            (false, Some(dir)) => {
+                let t_ne = Instant::now();
+                // Within the extract's bounds, as Planetiler reads it.
+                let within = osm::header_bounds(&input)?;
+                let (fs, records) = cosmotiler::natural_earth::read_for(schema, std::path::Path::new(dir), within)?;
+                eprintln!("natural earth: {} tables, {records} records -> {} features in {:.2?}", schema.natural_earth_tables().len(), fs.len(), t_ne.elapsed());
+                fs
+            }
+        };
+        let (props, st) = osm::read_schema_with(schema, proj, &input, &cache, min, max, ne, &mut spill)?;
         d_read = t_read.elapsed();
         eprintln!(
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",

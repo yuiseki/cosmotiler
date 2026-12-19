@@ -8,6 +8,7 @@
 use super::util::{is, names, v};
 use super::{Geom, layer};
 use crate::vector::props::Props;
+use super::natural_earth::Index;
 use crate::vector::schema::{Class, Draw, Made, Shape};
 
 /// A rank from an area in Web Mercator (the world 1 by 1): 1 for the largest.
@@ -36,7 +37,7 @@ fn point(t: &[(&str, &str)], p: Props, min: u8, max: u8) -> (Class, Draw) {
     (Class { layer: layer("place"), props: p, min, max, min_px: None }, Draw::Point)
 }
 
-pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
+pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, ne: &Index, out: &mut Made) {
     let named = v(t, "name").is_some();
     match g {
         Geom::Point if named => {
@@ -51,11 +52,21 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
                 }
                 Some("country") => {
                     let Some(iso) = v(t, "country_code_iso3166_1_alpha_2").or_else(|| v(t, "ISO3166-1:alpha2")).or_else(|| v(t, "ISO3166-1")) else { return };
-                    let rank = 6;
+                    // Rank 6 unless Natural Earth's country there says lower.
+                    let rank = shape.at.and_then(|at| ne.country(at)).map_or(7, |c| c.rank).clamp(1, 6);
                     p.set("iso_a2", iso, 0);
                     p.set("class", "country", 0);
                     p.set("rank", rank, 0);
                     out.push(point(t, p, (rank - 1) as u8, u8::MAX));
+                }
+                // Only states Natural Earth has (with its rank), to keep spurious ones out.
+                Some(pl @ ("state" | "province")) => {
+                    let Some(state) = shape.at.and_then(|at| ne.state(at)) else { return };
+                    let rank = state.rank.clamp(1, 6);
+                    p.set("class", pl, 0);
+                    p.set("rank", rank, 0);
+                    p.set("_sort", -rank, 0);
+                    out.push(point(t, p, 2, u8::MAX));
                 }
                 Some("island") => {
                     p.set("class", "island", 0);
@@ -64,7 +75,14 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
                 }
                 Some(pl @ ("city" | "town" | "village" | "hamlet" | "borough" | "suburb" | "quarter" | "neighbourhood" | "isolated_dwelling")) => {
                     let ty = type_order(pl);
-                    let min = if ty <= 1 {
+                    // Cities, towns and villages Natural Earth has nearby by the same name are
+                    // ranked by it, and shown from lower zooms.
+                    let rank = if matches!(pl, "city" | "town" | "village") { shape.at.and_then(|at| ne.city_rank(at, t)) } else { None };
+                    let min = if rank == Some(1) {
+                        2
+                    } else if let Some(r) = rank.filter(|r| *r <= 8) {
+                        (r - 1).max(3) as u8
+                    } else if ty <= 1 {
                         7
                     } else if ty <= 2 {
                         8
@@ -87,7 +105,10 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
                     let population = v(t, "population").and_then(|x| x.trim().parse::<i64>().ok()).unwrap_or(0);
                     let name_len = v(t, "name").map_or(0, |n| n.encode_utf16().count() as i64).min(31);
                     // Rank (none, last), place type, population (more first), shorter names first.
-                    let sort = -((15 << 50) + (ty << 45)) + ((population.max(1) as f64).log2() * 1000.0) as i64 * 64 - name_len;
+                    if let Some(r) = rank {
+                        p.set("rank", r, 0);
+                    }
+                    let sort = -((rank.unwrap_or(15).clamp(0, 15) << 50) + (ty << 45)) + ((population.max(1) as f64).log2() * 1000.0) as i64 * 64 - name_len;
                     p.set("_sort", sort, 0);
                     p.set("_grid", true, 0);
                     out.push(point(t, p, min, u8::MAX));

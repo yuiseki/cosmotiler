@@ -61,6 +61,8 @@ pub struct Shape {
     pub area_m2: f64,
     /// For a polygon, its area in Web Mercator, the world being 1 by 1 (Planetiler's area).
     pub area_world: f64,
+    /// Where it is (longitude, latitude): a node's location, a way's first node; when known.
+    pub at: Option<[f64; 2]>,
 }
 
 impl Shape {
@@ -81,6 +83,7 @@ impl Shape {
             polygon: closed && area_tag != Some("no") && points >= 4,
             area_m2,
             area_world: 0.0,
+            at: None,
         }
     }
 }
@@ -130,6 +133,11 @@ pub trait Schema: Sync {
     fn layers(&self) -> &'static [&'static str];
     /// What a node gives.
     fn node(&self, tags: &[(&str, &str)]) -> Made;
+    /// What a node gives, knowing where it is (longitude, latitude); [`Schema::node`] by default.
+    fn node_at(&self, tags: &[(&str, &str)], at: [f64; 2]) -> Made {
+        let _ = at;
+        self.node(tags)
+    }
     /// What a way gives, of the given shape (its area 0 until known, see [`Schema::measures_area`]).
     fn way(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
     /// Whether the schema reads the member ways of this relation with it (route and boundary
@@ -143,6 +151,17 @@ pub trait Schema: Sync {
     fn way_in(&self, tags: &[(&str, &str)], shape: Shape, relations: &[Member<'_>]) -> Made {
         let _ = relations;
         self.way(tags, shape)
+    }
+    /// The Natural Earth tables the schema reads (`ne_10m_lakes`, ...), none by default.
+    fn natural_earth_tables(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// What a Natural Earth record gives, from its attributes and geometry (longitude/latitude;
+    /// the parts of a line, or one area, or a point). The schema may also keep what it joins
+    /// with OpenStreetMap later: tables are read before the OpenStreetMap data.
+    fn natural_earth(&self, table: &str, tags: &[(&str, &str)], geom: &[crate::vector::geom::Geom]) -> Made {
+        let _ = (table, tags, geom);
+        vec![]
     }
     /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
     /// read as areas (which are then not assembled).
@@ -171,7 +190,9 @@ pub trait Schema: Sync {
 
 /// The schemas there are, Shortbread first.
 pub fn all() -> [&'static dyn Schema; 3] {
-    [&Shortbread, &OpenMapTiles, &EqualTiles]
+    // OpenMapTiles keeps what it reads from Natural Earth: one for the process.
+    static OPENMAPTILES: OpenMapTiles = OpenMapTiles::new();
+    [&Shortbread, &OPENMAPTILES, &EqualTiles]
 }
 
 /// The schema of that name.

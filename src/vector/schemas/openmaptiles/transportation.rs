@@ -8,6 +8,7 @@
 use super::util::{brunnel, truthy, v};
 use super::{Geom, layer};
 use crate::vector::props::Props;
+use super::natural_earth::Index;
 use crate::vector::schema::{Class, Draw, Made, Member, Shape};
 
 /// A route relation as Planetiler reads it.
@@ -92,13 +93,47 @@ pub fn route<'a>(t: &[(&'a str, &'a str)]) -> Option<Route<'a>> {
     })
 }
 
+/// The start of a British road number (`^[ABM][0-9ABM()]+`), or an Irish one (`^[MNRL][0-9]+`).
+fn ref_prefix<'a>(r: &'a str, first: &[u8], rest: impl Fn(u8) -> bool) -> Option<&'a str> {
+    let b = r.as_bytes();
+    if b.len() < 2 || !first.contains(&b[0]) || !rest(b[1]) {
+        return None;
+    }
+    let n = 1 + b[1..].iter().take_while(|c| rest(**c)).count();
+    Some(&r[..n])
+}
+
 /// The distinct routes a way belongs to, in Planetiler's order (network type, network, length
-/// and text of `ref`).
-pub fn routes<'a>(rels: &[Member<'a>]) -> Vec<Route<'a>> {
+/// and text of `ref`); in Great Britain and Ireland also the network its `ref` names (by where
+/// the way starts, in Natural Earth's country).
+pub fn routes<'a>(t: &[(&'a str, &'a str)], rels: &[Member<'a>], at: Option<[f64; 2]>, ne: &Index) -> Vec<Route<'a>> {
     let mut out: Vec<Route<'a>> = vec![];
     for r in rels.iter().filter_map(|m| route(m.tags)) {
         if !out.contains(&r) {
             out.push(r);
+        }
+    }
+    if let (Some(r), Some(at)) = (v(t, "ref"), at) {
+        let hw = v(t, "highway");
+        let mut add = |r: &'a str, ty: Option<&str>, network: Option<&'static str>| out.push(Route { network_type: ty.map(nt), network, r#ref: r, name: None, colour: None, rank: -1 });
+        if let Some(m) = ref_prefix(r, b"ABM", |c| c.is_ascii_digit() || matches!(c, b'A' | b'B' | b'M' | b'(' | b')'))
+            && Index::in_region(&ne.gb, at)
+        {
+            match hw {
+                Some("motorway") => add(m, Some("gb-motorway"), Some("omt-gb-motorway")),
+                Some("trunk") => add(m, Some("gb-trunk"), Some("omt-gb-trunk")),
+                Some("primary" | "secondary") => add(m, Some("gb-primary"), Some("omt-gb-primary")),
+                _ => add(m, None, None),
+            }
+        }
+        if let Some(m) = ref_prefix(r, b"MNRL", |c| c.is_ascii_digit())
+            && Index::in_region(&ne.ie, at)
+        {
+            match hw {
+                Some("motorway") => add(m, Some("ie-motorway"), Some("omt-ie-motorway")),
+                Some("trunk" | "primary") => add(m, Some("ie-national"), Some("omt-ie-national")),
+                _ => add(m, Some("ie-regional"), Some("omt-ie-regional")),
+            }
         }
     }
     out.sort_by(|a, b| {
@@ -404,7 +439,7 @@ fn other_line(t: &[(&str, &str)], mut p: Props, min: u8, oneway: bool) -> (Class
     line(p, min)
 }
 
-pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], out: &mut Made) {
+pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &Index, out: &mut Made) {
     match g {
         Geom::Line => {
             let highway = matches!(
@@ -418,7 +453,7 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>
             // A closed pier is drawn as a polygon.
             let pier_polygon = v(t, "man_made") == Some("pier") && shape.polygon;
             if highway && !pier_polygon {
-                highway_line(t, &routes(rels), out);
+                highway_line(t, &routes(t, rels, shape.at, ne), out);
             }
             railway_line(t, out);
             if matches!(v(t, "aerialway"), Some("chair_lift" | "drag_lift" | "platter" | "t-bar" | "gondola" | "cable_car" | "j-bar" | "mixed_lift")) {

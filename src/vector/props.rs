@@ -86,6 +86,7 @@ pub const KEYS: &[&str] = &[
     "access",
     "toll",
     "ramp",
+    "customary_ft",
     "ref_length",
     "route_1_network",
     "route_1_ref",

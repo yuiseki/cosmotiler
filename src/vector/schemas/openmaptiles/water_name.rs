@@ -14,7 +14,7 @@ pub fn zoom_for_size(area_world: f64, px: f64) -> u8 {
     (px / 256.0 / area_world.sqrt()).log2().ceil().clamp(0.0, 30.0) as u8
 }
 
-pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
+pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, ne: &super::natural_earth::Index, out: &mut Made) {
     match g {
         Geom::Point => {
             if (is(t, "place", &["ocean", "sea"]).is_none() && is(t, "natural", &["bay", "strait"]).is_none()) || v(t, "name").is_none_or(|n| n.trim().is_empty()) {
@@ -22,7 +22,8 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
             }
             let place = v(t, "place");
             let natural = v(t, "natural");
-            let rank = v(t, "rank").and_then(|r| r.trim().parse::<i64>().ok());
+            // The zoom from the Natural Earth sea of that name nearby, else from the rank tag.
+            let rank = shape.at.and_then(|at| ne.marine_rank(at, t)).or_else(|| v(t, "rank").and_then(|r| r.trim().parse::<i64>().ok()));
             let min = if place == Some("ocean") {
                 0
             } else if let Some(r) = rank {

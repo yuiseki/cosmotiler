@@ -8,7 +8,8 @@ use super::util::{names, truthy, v};
 use super::{Geom, layer};
 use crate::vector::props::{Props, TileProps, Val};
 use crate::vector::tiler::{EXTENT, TileFeature, TileGeom};
-use crate::vector::schema::{Class, Draw, Made, Member};
+use super::natural_earth::Index;
+use crate::vector::schema::{Class, Draw, Made, Member, Shape};
 
 /// The most routes a road's attributes list (`route_1_*` to `route_6_*`).
 pub const ROUTES: usize = 6;
@@ -25,8 +26,8 @@ fn line(p: Props, min: u8) -> (Class, Draw) {
     (Class { layer: layer("transportation_name"), props: p, min, max: u8::MAX, min_px: None }, Draw::Line)
 }
 
-fn road(t: &[(&str, &str)], rels: &[Member<'_>], out: &mut Made) {
-    let rs: Vec<Route<'_>> = routes(rels);
+fn road(t: &[(&str, &str)], rels: &[Member<'_>], at: Option<[f64; 2]>, ne: &Index, out: &mut Made) {
+    let rs: Vec<Route<'_>> = routes(t, rels, at, ne);
     let with_network = rs.iter().find(|r| r.network_type.is_some());
     let mut r#ref = v(t, "ref");
     if let Some(r) = with_network.filter(|r| !r.r#ref.is_empty()) {
@@ -97,11 +98,11 @@ fn road(t: &[(&str, &str)], rels: &[Member<'_>], out: &mut Made) {
     out.push(line(p, min));
 }
 
-pub(super) fn make(t: &[(&str, &str)], g: Geom, rels: &[Member<'_>], out: &mut Made) {
+pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &Index, out: &mut Made) {
     if g != Geom::Line {
         return;
     }
-    road(t, rels, out);
+    road(t, rels, shape.at, ne, out);
     let named = v(t, "name").is_some_and(|s| !s.is_empty());
     if named && matches!(v(t, "aerialway"), Some("chair_lift" | "drag_lift" | "platter" | "t-bar" | "gondola" | "cable_car" | "j-bar" | "mixed_lift")) {
         let mut p = Props::new();

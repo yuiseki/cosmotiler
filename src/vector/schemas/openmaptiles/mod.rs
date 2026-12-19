@@ -17,6 +17,7 @@ pub mod housenumber;
 mod landcover;
 mod landuse;
 mod mountain_peak;
+pub mod natural_earth;
 mod park;
 mod place;
 mod poi;
@@ -26,6 +27,8 @@ mod water;
 pub mod water_name;
 mod waterway;
 pub mod util;
+
+use std::sync::{Mutex, OnceLock};
 
 use crate::vector::props::TileProps;
 use crate::vector::schema::{Made, Member, Schema, Shape};
@@ -65,30 +68,50 @@ pub(crate) enum Geom {
 }
 
 /// Every layer, given an object's tags and what it is drawn as, adds what it makes of it.
-fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], out: &mut Made) {
+fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &natural_earth::Index, out: &mut Made) {
     aeroway::make(t, g, out);
     building::make(t, g, out);
     aerodrome_label::make(t, g, out);
     housenumber::make(t, g, out);
     landcover::make(t, g, out);
     landuse::make(t, g, out);
-    mountain_peak::make(t, g, out);
+    mountain_peak::make(t, g, shape, ne, out);
     park::make(t, g, shape, out);
     water::make(t, g, out);
     waterway::make(t, g, out);
-    water_name::make(t, g, shape, out);
+    water_name::make(t, g, shape, ne, out);
     poi::make(t, g, shape, out);
-    place::make(t, g, shape, out);
+    place::make(t, g, shape, ne, out);
     boundary::make(t, g, out);
-    transportation::make(t, g, shape, rels, out);
-    transportation_name::make(t, g, rels, out);
+    transportation::make(t, g, shape, rels, ne, out);
+    transportation_name::make(t, g, shape, rels, ne, out);
     if g == Geom::Line && !rels.is_empty() {
         boundary::way_in(t, g, rels, out);
     }
 }
 
-/// The OpenMapTiles schema.
-pub struct OpenMapTiles;
+/// The OpenMapTiles schema. It keeps what it joins from Natural Earth, read before the
+/// OpenStreetMap data: what is read after the first object was asked for is not used.
+pub struct OpenMapTiles {
+    reading: Mutex<Option<natural_earth::Index>>,
+    ne: OnceLock<natural_earth::Index>,
+}
+
+impl OpenMapTiles {
+    pub const fn new() -> OpenMapTiles {
+        OpenMapTiles { reading: Mutex::new(None), ne: OnceLock::new() }
+    }
+    /// What was read from Natural Earth, fixed from the first call on.
+    pub fn natural_earth_index(&self) -> &natural_earth::Index {
+        self.ne.get_or_init(|| self.reading.lock().unwrap().take().unwrap_or_default())
+    }
+}
+
+impl Default for OpenMapTiles {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Schema for OpenMapTiles {
     fn name(&self) -> &'static str {
@@ -99,8 +122,20 @@ impl Schema for OpenMapTiles {
     }
     fn node(&self, t: &[(&str, &str)]) -> Made {
         let mut out = vec![];
-        each(t, Geom::Point, Shape::point(), &[], &mut out);
+        each(t, Geom::Point, Shape::point(), &[], self.natural_earth_index(), &mut out);
         out
+    }
+    fn node_at(&self, t: &[(&str, &str)], at: [f64; 2]) -> Made {
+        let mut out = vec![];
+        each(t, Geom::Point, Shape { at: Some(at), ..Shape::point() }, &[], self.natural_earth_index(), &mut out);
+        out
+    }
+    fn natural_earth_tables(&self) -> &'static [&'static str] {
+        &natural_earth::TABLES
+    }
+    fn natural_earth(&self, table: &str, t: &[(&str, &str)], geom: &[crate::vector::geom::Geom]) -> Made {
+        self.reading.lock().unwrap().get_or_insert_with(Default::default).keep(table, t, geom);
+        natural_earth::draw(table, t)
     }
     fn way(&self, t: &[(&str, &str)], shape: Shape) -> Made {
         self.way_in(t, shape, &[])
@@ -110,18 +145,19 @@ impl Schema for OpenMapTiles {
     }
     fn way_in(&self, t: &[(&str, &str)], shape: Shape, rels: &[Member<'_>]) -> Made {
         let mut out = vec![];
+        let ne = self.natural_earth_index();
         if shape.polygon {
-            each(t, Geom::Polygon, shape, rels, &mut out);
+            each(t, Geom::Polygon, shape, rels, ne, &mut out);
         }
         if shape.line {
-            each(t, Geom::Line, shape, rels, &mut out);
+            each(t, Geom::Line, shape, rels, ne, &mut out);
         }
         out
     }
     fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
         let mut out = vec![];
         if matches!(util::v(t, "type"), Some("multipolygon" | "boundary")) {
-            each(t, Geom::Polygon, shape, &[], &mut out);
+            each(t, Geom::Polygon, shape, &[], self.natural_earth_index(), &mut out);
         }
         out
     }
@@ -143,9 +179,9 @@ impl Schema for OpenMapTiles {
         let _ = max_zoom;
         fs = util::label_grid(fs, props, layer("park"), 100.0, None, true);
         fs = util::label_grid(fs, props, layer("poi"), 64.0, None, true);
-        if zoom <= 12 {
-            fs = util::label_grid_of(fs, props, layer("place"), 128.0, place::grid_limit(zoom), Some(10), true);
-        }
+        // Places: a 128-pixel grid up to zoom 12; above, the whole tile is one group, ranked too.
+        let px = if zoom <= 12 { 128.0 } else { f64::MAX / 32.0 };
+        fs = util::label_grid_of(fs, props, layer("place"), px, place::grid_limit(zoom), Some(10), true);
         fs
     }
 }

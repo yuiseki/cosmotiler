@@ -288,6 +288,21 @@ pub fn read_schema(
     max: u8,
     out: &mut Spill,
 ) -> Result<(PropsTable, Stats)> {
+    read_schema_with(schema, proj, path, cache, min, max, vec![], out)
+}
+
+/// [`read_schema`], with features from elsewhere (Natural Earth) cut along with the sea.
+#[allow(clippy::too_many_arguments)]
+pub fn read_schema_with(
+    schema: &dyn Schema,
+    proj: &dyn crate::core::projection::TileProjection,
+    path: &Path,
+    cache: &Path,
+    min: u8,
+    max: u8,
+    extra: Vec<Feature>,
+    out: &mut Spill,
+) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas (seek straight to relation blocks).
     let t_p1 = Instant::now();
@@ -424,14 +439,14 @@ pub fn read_schema(
                         for n in g.dense_nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
                             if n.tags().next().is_some() {
-                                for (class, _) in schema.node(&tags_of(n.tags())) {
+                                for (class, _) in schema.node_at(&tags_of(n.tags()), [n.lon(), n.lat()]) {
                                     places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
                                 }
                             }
                         }
                         for n in g.nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
-                            for (class, _) in schema.node(&tags_of(n.tags())) {
+                            for (class, _) in schema.node_at(&tags_of(n.tags()), [n.lon(), n.lat()]) {
                                 places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
                             }
                         }
@@ -529,8 +544,10 @@ pub fn read_schema(
                             if !made.is_empty() {
                                 let pts: Vec<Pt> = raw.iter().map(|&[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7]).collect();
                                 let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
-                                let made = if schema.measures_area() && !polys.is_empty() {
-                                    schema.way_in(&t, Shape { area_world: area_world(&polys), ..shape(area_m2(&polys)) }, &rel_members)
+                                // Again with the area of a polygon and where the way starts.
+                                let made = if schema.measures_area() {
+                                    let (m2, world) = if polys.is_empty() { (0.0, 0.0) } else { (area_m2(&polys), area_world(&polys)) };
+                                    schema.way_in(&t, Shape { area_world: world, at: pts.first().copied(), ..shape(m2) }, &rel_members)
                                 } else {
                                     made
                                 };
@@ -698,6 +715,8 @@ pub fn read_schema(
     } else {
         vec![]
     };
+    let mut coast_feats = coast_feats;
+    coast_feats.extend(extra);
     stats.timings.late_assemble += t_la.elapsed();
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();

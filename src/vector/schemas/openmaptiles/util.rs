@@ -238,7 +238,8 @@ pub fn label_grid_of(features: Vec<TileFeature>, props: &mut TileProps<'_>, laye
         let TileGeom::Point([x, y]) = f.geom else { unreachable!() };
         let c = counts.entry(((x as f64 / cell).floor() as i64, (y as f64 / cell).floor() as i64)).or_insert(0);
         *c += 1;
-        if limit.is_some_and(|l| *c > l) {
+        // In a grid of marked points, those ranked already (by Natural Earth) are not limited.
+        if limit.is_some_and(|l| *c > l) && !(marked && props.get(f.props).get("rank").is_some()) {
             continue;
         }
         if let Some(base) = rank_base.filter(|_| props.get(f.props).get("rank").is_none()) {

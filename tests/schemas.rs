@@ -144,7 +144,7 @@ fn openmaptiles_reads_ways_with_their_route_and_boundary_relations() {
     use cosmotiler::openmaptiles::{OpenMapTiles, layer};
     use cosmotiler::schema::Member;
     let of = |made: &Made, name: &str| -> Vec<(Props, u8)> { made.iter().filter(|(c, _)| c.layer == layer(name)).map(|(c, _)| (c.props.clone(), c.min)).collect() };
-    let s = OpenMapTiles;
+    let s = OpenMapTiles::new();
 
     // A motorway of the Interstate network: network and ref from the relation, from zoom 4;
     // layer only from zoom 9.
