@@ -155,10 +155,13 @@ On 8 threads, `--min-order 4 --max-order 12`:
 | Kentucky (extract) | 9.3 million / 0.74 million | 34,813 | 51 MB | 2.35 s | 1.4 GB |
 | Superior (extract, large lakes) | 24.6 million / 1.1 million | 222,896 | 168 MB | 7.64 s | 2.1 GB |
 | Kanto (Geofabrik, 2026-09-06) | 63 million / 10 million | 20,488 | 133 MB | 19 s | 3.2 GB |
-| Japan (Geofabrik, 2026-04-23, Web Mercator) | 305 million / 44 million | 11,070 | 417 MB | 42 s | 8.0 GB peak RSS (~2.4 GB anon) |
-| Japan (Geofabrik, 2026-04-23, HEALPix) | 305 million / 44 million | 219,199 | 896 MB | 48 s | 5.6 GB peak RSS (~1.5 GB anon) |
-| US (2026-12-18, Web Mercator, 16 threads) | 1.62 billion / 164 million | 281,475 | 2.8 GB | 5 min 34 s | 13.4 GB peak RSS (~2.6 GB anon, runs in 16 GB) |
-| Planet (2026-08-31, HEALPix, 16 threads) | 10.8 billion / 1.21 billion | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (~7.5 GB anon, runs in 40 GB) |
+| Japan (Geofabrik, 2026-04-23, Web Mercator, EqualTiles z4-12) | 305 million / 44 million | 11,070 | 417 MB | 42 s | 8.0 GB peak RSS (~2.4 GB anon) |
+| Japan (Geofabrik, 2026-04-23, HEALPix, EqualTiles z4-12) | 305 million / 44 million | 219,199 | 896 MB | 48 s | 5.6 GB peak RSS (~1.5 GB anon) |
+| Japan (Geofabrik, 2026-04-23, Web Mercator, Shortbread z0-14) | 305 million / 44 million | 2,752,731 | 1.2 GB | 1 min 38 s | 5.7 GB peak RSS (~1.6 GB anon) |
+| US (2026-12-18, Web Mercator, EqualTiles z4-12, 16 threads) | 1.62 billion / 164 million | 281,475 | 2.8 GB | 5 min 34 s | 13.4 GB peak RSS (~2.6 GB anon, runs in 16 GB) |
+| Planet (2026-08-31, HEALPix, EqualTiles z4-12, 16 threads) | 10.8 billion / 1.21 billion | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (~7.5 GB anon, runs in 40 GB) |
+
+On the same `japan-260423.osm.pbf` input with 8 threads and an 8 GB memory limit (Shortbread, zoom 0-14, MLT): Cosmotiler finished in **1 min 38 s** (8 min 32 s CPU, 1.2 GB, 5.7 GB peak RSS) vs Planetiler 0.12.0 (`--tile-format=mlt`) in **3 min 32 s** (26 min 14 s CPU, 1.2 GB): 2.17x faster wall time and 3.08x less CPU time. On Tokyo 23 wards (89 MB PBF, Shortbread z0-14, MLT): Cosmotiler finished in **2.89 s** (29 MB, 448 tiles) vs Planetiler MLT in **16 s** (30 MB, 449 tiles).
 
 ## Not yet
 
@@ -170,9 +173,9 @@ On 8 threads, `--min-order 4 --max-order 12`:
   degree between coastline ends (a way missing) are joined.
 - Simplification may make rings touch or cross; tiles are not validated.
 - Non-WGS84 (projected CRS) GeoTIFFs and multi-file GeoTIFF mosaics / COGs.
-- Web Mercator: zooms are taken as Norders, so the EqualTiles layers keep their ranges (earth only
-  up to zoom 9, landuse 6-10) where web maps need data at every zoom up to the maximum; the PMTiles
-  header has the world as bounds and center; imagery and DEM are HEALPix only.
+- Web Mercator: with `--schema equaltiles`, zooms are taken as Norders, so the EqualTiles layers
+  keep their ranges (earth only up to zoom 9, landuse 6-10) where web maps need data at every zoom
+  up to the maximum; imagery and DEM are HEALPix only.
 - Shortbread: what Planetiler's profile leaves as TODO (z-order, minimum sizes and lengths of
   features, disputed boundaries from relations) is not done either. The ocean ends at the
   extract's box, and without coastlines there is none.
