@@ -28,7 +28,28 @@ pub fn water(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> Vec<Polygon> {
     if chains.is_empty() {
         return vec![];
     }
-    water_of(&land_counted(chains, b, gap).0, b)
+    let land = land_counted(chains.clone(), b, gap).0;
+    water_from(chains, &land, b, gap)
+}
+
+/// Water from the coastlines `chains` that made `land` in the box. Where coasts run to the edge,
+/// it is made as the land is, with the coastlines turned round (water on their left): it then
+/// meets the edge without holes along it. Else it is what the land leaves of the box
+/// ([`water_of`]), which tells a box of sea with islands from one of land with lakes.
+pub fn water_from(chains: Vec<Vec<Pt>>, land: &[Polygon], b: &Rect, gap: f64) -> Vec<Polygon> {
+    let box_area = (b.x1 - b.x0) * (b.y1 - b.y0);
+    let to_edge = land.iter().any(|(o, _)| o.iter().any(|&p| on_edge(p, b)) && signed_area(o) < box_area * (1.0 - 1e-12));
+    if !to_edge {
+        return water_of(land, b);
+    }
+    let turned = chains
+        .into_iter()
+        .map(|mut c| {
+            c.reverse();
+            c
+        })
+        .collect();
+    land_counted(turned, b, gap).0
 }
 
 /// What `land` (made by [`land_counted`] in the box `b`) leaves of the box.

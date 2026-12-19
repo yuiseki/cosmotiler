@@ -172,3 +172,12 @@ fn land_and_water_cover_the_box_once_between_them() {
         assert!(both.iter().all(|&c| c == 1), "{name}: {:?}", both.iter().filter(|&&c| c != 1).count());
     }
 }
+
+#[test]
+fn water_beside_an_open_coast_has_no_hole_along_the_box_edge() {
+    // A hole along the edge draws a hairline there (as seen around Monaco at zoom 13).
+    let w = water(vec![vec![[0.0, 5.0], [5.0, 6.0], [10.0, 5.0]]], &B, GAP);
+    assert_eq!(w.len(), 1);
+    assert!(w[0].1.is_empty(), "{w:?}");
+    assert!((signed_area(&w[0].0) - 55.0).abs() < 1e-9);
+}

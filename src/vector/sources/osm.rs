@@ -687,12 +687,14 @@ pub fn read_schema(
         let coastline = coast_writer.read_all()?;
         stats.coastlines = coastline.len() as u64;
         let any_coast = !coastline.is_empty();
+        // Shortbread makes its water from the same coastlines.
+        let chains = if schema == Schema::Shortbread { coastline.clone() } else { vec![] };
         let (land, inside) = crate::coast::land_counted(coastline, &b, crate::coast::GAP);
         stats.coast_ends_inside = inside as u64;
         match schema {
             Schema::EqualTiles => Some(Feature { class: schema::earth(), geom: Geom::Area(land) }),
             Schema::Shortbread if any_coast => {
-                let water = crate::coast::water_of(&land, &b);
+                let water = crate::coast::water_from(chains, &land, &b, crate::coast::GAP);
                 (!water.is_empty()).then(|| Feature { class: from_out(shortbread::ocean()).0, geom: Geom::Area(water) })
             }
             Schema::Shortbread => None,
