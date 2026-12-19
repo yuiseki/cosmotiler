@@ -4,7 +4,7 @@
 
 - **Vector (MLT)**: OpenStreetMap `.osm.pbf` and GeoJSON / GeoJSONSeq (`.geojson`, `.geojsonl`, `.ndjson`, `.json`) → MLT + gzip PMTiles (Web Mercator XYZ archives or multi-face HEALPix bundles)
 - **Imagery**: Geographic / planetographic and projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic, U8 / U16 / Float32 RGB) on any `ReferenceBody` (Earth, Moon, Mars, or custom ellipsoids) → PNG / WebP / JPEG PMTiles (Web Mercator XYZ or HEALPix)
-- **DEM**: Single-band geographic / projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) on any `ReferenceBody` → Terrarium or Mapbox Terrain-RGB PNG PMTiles (Web Mercator XYZ or HEALPix)
+- **DEM**: Single-band geographic / projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) on any `ReferenceBody` → **[Mapterhorn](https://mapterhorn.com/)-compatible Terrain-RGB lossless WebP (Terrarium, 512×512 default)** PMTiles (PNG and Mapbox Terrain-RGB also supported; Web Mercator XYZ or HEALPix)
 
 ```sh
 cargo build --release
@@ -53,8 +53,8 @@ lines, ranking labels on a grid, merging polygons at low zooms), and sources bey
 ./target/release/cosmotiler imagery WAC_HAPKE_3BAND_*.TIF out/moon.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 ./target/release/cosmotiler imagery hrsc_globalmosaic.rgb.tif out/mars.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 
-# DEM (GeoTIFF -> Terrarium / Mapbox Terrain-RGB PNG)
-./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium] [--tile-size 256] [--resampling bilinear]
+# DEM (Mapterhorn-compatible Terrarium lossless WebP, 512x512 default; PNG and Mapbox also supported)
+./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear]
 ```
 
 Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming GeoJSONSeq / NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization such as Daylight Landcover / ESA WorldCover `tree` → `forest`, `shrub`/`grass` → `grass`), `name`/`NAME`, `ref`, `min_order`, and `max_order` are mapped into vector tile layers.
@@ -99,7 +99,7 @@ b = 3,376,200 m), and `CustomBody`. When reading projected GeoTIFFs, Cosmotiler 
 
 - `src/core/`: shared primitives: pluggable reference bodies / ellipsoids ([`body.rs`](src/core/body.rs)), pluggable tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and generic PMTiles bundle / XYZ archive / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
 - `src/vector/`: vector tiling pipeline: geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), the schema trait and registry ([`schema.rs`](src/vector/schema.rs)) and the schemas (`src/vector/schemas/`), properties ([`props.rs`](src/vector/props.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, compressed node store, disk-backed member/coastline stores, coastline builder, GeoJSON).
-- `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency): body-agnostic georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), planetary & Earth GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Terrarium/Mapbox DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
+- `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency): body-agnostic georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), planetary & Earth GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Mapterhorn Terrarium lossless WebP/PNG DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
 
 ## What it does
 
@@ -150,7 +150,7 @@ b = 3,376,200 m), and `CustomBody`. When reading projected GeoTIFFs, Cosmotiler 
 ### Raster pipeline (Imagery / DEM)
 1. Read one or more GeoTIFFs in parallel (no GDAL dependency): geographic CRS or projected Equirectangular (`CT_Equirectangular` with planetary `GeogSemiMajorAxis`, standard parallel, central meridian, and `[180..360]` eastern-hemisphere normalization), plus `GDAL_NODATA` handling for imagery alpha and DEM nodata.
 2. Prune tiles top-down from zoom/Norder 0 to `max-zoom` against the mosaic bounds in the selected `TileProjection` (`WebMercator` or `Healpix`), then inverse-project each pixel via `to_lon_lat` and sample in parallel (bilinear or nearest, ignoring nodata).
-3. Build `max-zoom - 1` down to `min-zoom` by 2×2 pyramid downsampling (alpha-weighted for imagery, valid-only mean for DEM), encode (PNG/WebP/JPEG or Terrarium/Mapbox RGB), and write either a single clustered XYZ `.pmtiles` archive or a multi-face HEALPix bundle (`face{f}.pmtiles` + `index.json`).
+3. Build `max-zoom - 1` down to `min-zoom` by 2×2 pyramid downsampling (alpha-weighted for imagery, valid-only mean for DEM), encode (PNG/WebP/JPEG for imagery; Mapterhorn Terrarium 512×512 lossless WebP by default for DEM, or PNG / Mapbox), and write either a single clustered XYZ `.pmtiles` archive or a multi-face HEALPix bundle (`face{f}.pmtiles` + `index.json`).
 
 ## Tests, Profiling & Benchmarks
 

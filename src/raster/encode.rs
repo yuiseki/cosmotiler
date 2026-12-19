@@ -1,11 +1,11 @@
-//! Imagery (PNG / JPEG / WebP) and DEM (Terrarium / Mapbox Terrain-RGB PNG) tile encoders.
+//! Imagery (PNG / JPEG / WebP) and DEM (Mapterhorn Terrarium lossless WebP / PNG) tile encoders.
 
 use std::io::Cursor;
 
 use anyhow::Result;
 use image::{ColorType, ImageEncoder, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder, codecs::webp::WebPEncoder};
 
-use crate::core::bundle::{DemEncoding, ImageFormat};
+use crate::core::bundle::{DemEncoding, DemFormat, ImageFormat};
 
 /// Encode an RGBA8 tile (`size * size * 4` bytes) into PNG, JPEG, or WebP.
 pub fn encode_imagery(rgba: &[u8], size: u32, format: ImageFormat) -> Result<Vec<u8>> {
@@ -59,10 +59,20 @@ pub fn decode_dem_pixel(rgb: [u8; 3], encoding: DemEncoding) -> f32 {
     }
 }
 
-/// Encode a DEM tile (`size * size` optional elevations) as a lossless PNG.
-/// Missing (`None`) pixels are encoded as transparent (`alpha = 0`, 0m RGB); if all pixels are
-/// valid, writes compact RGB8 PNG.
+/// Encode a DEM tile (`size * size` optional elevations) as lossless WebP (Mapterhorn default).
 pub fn encode_dem(elevs: &[Option<f32>], size: u32, encoding: DemEncoding) -> Result<Vec<u8>> {
+    encode_dem_with_format(elevs, size, encoding, DemFormat::Webp)
+}
+
+/// Encode a DEM tile (`size * size` optional elevations) as lossless WebP (Mapterhorn) or PNG.
+/// Missing (`None`) pixels are encoded as transparent (`alpha = 0`, 0m RGB); if all pixels are
+/// valid, writes compact RGB8.
+pub fn encode_dem_with_format(
+    elevs: &[Option<f32>],
+    size: u32,
+    encoding: DemEncoding,
+    format: DemFormat,
+) -> Result<Vec<u8>> {
     let has_nodata = elevs.iter().any(Option::is_none);
     let mut out = Vec::with_capacity((size * size) as usize);
     if has_nodata {
@@ -77,13 +87,19 @@ pub fn encode_dem(elevs: &[Option<f32>], size: u32, encoding: DemEncoding) -> Re
                 None => rgba.extend_from_slice(&[zero[0], zero[1], zero[2], 0]),
             }
         }
-        PngEncoder::new(&mut out).write_image(&rgba, size, size, ColorType::Rgba8.into())?;
+        match format {
+            DemFormat::Webp => WebPEncoder::new_lossless(&mut out).write_image(&rgba, size, size, ColorType::Rgba8.into())?,
+            DemFormat::Png => PngEncoder::new(&mut out).write_image(&rgba, size, size, ColorType::Rgba8.into())?,
+        }
     } else {
         let mut rgb = Vec::with_capacity(elevs.len() * 3);
         for &e in elevs {
             rgb.extend_from_slice(&encode_dem_pixel(e.unwrap(), encoding));
         }
-        PngEncoder::new(&mut out).write_image(&rgb, size, size, ColorType::Rgb8.into())?;
+        match format {
+            DemFormat::Webp => WebPEncoder::new_lossless(&mut out).write_image(&rgb, size, size, ColorType::Rgb8.into())?,
+            DemFormat::Png => PngEncoder::new(&mut out).write_image(&rgb, size, size, ColorType::Rgb8.into())?,
+        }
     }
     Ok(out)
 }

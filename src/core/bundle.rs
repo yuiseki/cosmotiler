@@ -1,6 +1,6 @@
 //! One PMTiles archive per face and the bundle's index.json (SPEC.md sections 6 and 7).
 //!
-//! Supports vector (MLT + gzip), imagery (PNG / JPEG / WebP), and DEM (Terrarium / Mapbox RGB PNG).
+//! Supports vector (MLT + gzip), imagery (PNG / JPEG / WebP), and DEM (Mapterhorn Terrarium lossless WebP or PNG).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -40,10 +40,35 @@ impl ImageFormat {
     }
 }
 
-/// Elevation RGB encoding for DEM tiles (stored as lossless PNG).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Lossless image container for DEM tiles (Mapterhorn lossless WebP by default, or PNG).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DemFormat {
+    #[default]
+    Webp,
+    Png,
+}
+
+impl DemFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DemFormat::Webp => "webp",
+            DemFormat::Png => "png",
+        }
+    }
+
+    pub fn tile_type(self) -> TileType {
+        match self {
+            DemFormat::Webp => TileType::Webp,
+            DemFormat::Png => TileType::Png,
+        }
+    }
+}
+
+/// Elevation RGB encoding for DEM tiles (Terrarium by default for Mapterhorn compatibility).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DemEncoding {
     /// Terrarium: elevation (m) = (R * 256 + G + B / 256) - 32768.
+    #[default]
     Terrarium,
     /// Mapbox Terrain-RGB: elevation (m) = -10000 + ((R * 65536 + G * 256 + B) * 0.1).
     Mapbox,
@@ -63,7 +88,7 @@ impl DemEncoding {
 pub enum TileKind {
     VectorMlt { layers: Vec<String>, extent: u32 },
     Imagery { format: ImageFormat, tile_size: u32 },
-    Dem { encoding: DemEncoding, tile_size: u32 },
+    Dem { encoding: DemEncoding, format: DemFormat, tile_size: u32 },
 }
 
 impl TileKind {
@@ -71,7 +96,7 @@ impl TileKind {
         match self {
             TileKind::VectorMlt { .. } => "mlt",
             TileKind::Imagery { format, .. } => format.as_str(),
-            TileKind::Dem { .. } => "png",
+            TileKind::Dem { format, .. } => format.as_str(),
         }
     }
 
@@ -87,7 +112,7 @@ impl TileKind {
         match self {
             TileKind::VectorMlt { .. } => TileType::Mlt,
             TileKind::Imagery { format, .. } => format.tile_type(),
-            TileKind::Dem { .. } => TileType::Png,
+            TileKind::Dem { format, .. } => format.tile_type(),
         }
     }
 
@@ -142,10 +167,10 @@ impl BundleSpec {
         }
     }
 
-    pub fn dem(encoding: DemEncoding, tile_size: u32, min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
+    pub fn dem(encoding: DemEncoding, format: DemFormat, tile_size: u32, min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
         Self {
-            name: "EqualTiles DEM".to_string(),
-            kind: TileKind::Dem { encoding, tile_size },
+            name: "Cosmotiler DEM".to_string(),
+            kind: TileKind::Dem { encoding, format, tile_size },
             min_order,
             max_order,
             attribution: attribution.into(),
@@ -293,7 +318,7 @@ impl FaceWriters {
                     meta.insert("healpix".into(), healpix(("tileSize", json!(tile_size))));
                 }
             }
-            TileKind::Dem { encoding, tile_size } => {
+            TileKind::Dem { encoding, tile_size, .. } => {
                 meta.insert("type".into(), json!("baselayer"));
                 meta.insert("encoding".into(), json!(encoding.as_str()));
                 if self.xyz.is_none() {
@@ -411,7 +436,7 @@ pub fn write_index_with_spec(dir: &Path, faces: &[FaceSummary], spec: &BundleSpe
         TileKind::Imagery { tile_size, .. } => {
             index.insert("tileSize".into(), json!(tile_size));
         }
-        TileKind::Dem { encoding, tile_size } => {
+        TileKind::Dem { encoding, tile_size, .. } => {
             index.insert("tileSize".into(), json!(tile_size));
             index.insert("encoding".into(), json!(encoding.as_str()));
         }

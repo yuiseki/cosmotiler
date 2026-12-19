@@ -123,15 +123,32 @@ fn build_regional_dem_bundle_prunes_empty_faces_and_writes_terrarium() {
 
     let idx: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.path().join("index.json")).unwrap()).unwrap();
     assert_eq!(idx["kind"], "dem");
-    assert_eq!(idx["format"], "png");
+    assert_eq!(idx["format"], "webp");
     assert_eq!(idx["encoding"], "terrarium");
     assert_eq!(idx["tileSize"], 32);
 
-    // Also check encode_dem with and without nodata.
-    let png_solid = encode_dem(&[Some(100.0); 16], 4, DemEncoding::Terrarium).unwrap();
-    let png_alpha = encode_dem(&[Some(100.0), None, Some(200.0), None], 2, DemEncoding::Mapbox).unwrap();
+    // Mapterhorn default: lossless WebP roundtrips Terrarium elevation bits exactly (with and without nodata).
+    use cosmotiler::core::bundle::DemFormat;
+    use cosmotiler::raster::encode::encode_dem_with_format;
+    let webp_solid = encode_dem(&[Some(3776.25); 16], 4, DemEncoding::Terrarium).unwrap();
+    assert_eq!(&webp_solid[..4], b"RIFF");
+    assert_eq!(&webp_solid[8..12], b"WEBP");
+    let dec_solid = image::load_from_memory(&webp_solid).unwrap().to_rgba8();
+    let px = dec_solid.get_pixel(0, 0).0;
+    assert_eq!(px[3], 255);
+    assert!((decode_dem_pixel([px[0], px[1], px[2]], DemEncoding::Terrarium) - 3776.25).abs() < 0.01);
+
+    let webp_alpha = encode_dem(&[Some(100.5), None, Some(-420.25), None], 2, DemEncoding::Terrarium).unwrap();
+    assert_eq!(&webp_alpha[..4], b"RIFF");
+    let dec_alpha = image::load_from_memory(&webp_alpha).unwrap().to_rgba8();
+    assert_eq!(dec_alpha.get_pixel(1, 0).0[3], 0);
+    let p0 = dec_alpha.get_pixel(0, 0).0;
+    assert_eq!(p0[3], 255);
+    assert!((decode_dem_pixel([p0[0], p0[1], p0[2]], DemEncoding::Terrarium) - 100.5).abs() < 0.01);
+
+    // PNG container remains supported as an explicit option.
+    let png_solid = encode_dem_with_format(&[Some(100.0); 16], 4, DemEncoding::Terrarium, DemFormat::Png).unwrap();
     assert_eq!(&png_solid[..8], b"\x89PNG\r\n\x1a\n");
-    assert_eq!(&png_alpha[..8], b"\x89PNG\r\n\x1a\n");
 }
 
 #[test]

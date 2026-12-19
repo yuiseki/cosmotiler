@@ -7,9 +7,9 @@ use std::path::Path;
 use anyhow::Result;
 use rayon::prelude::*;
 
-use crate::core::bundle::{BundleSpec, DemEncoding, FaceSummary, FaceWriters, ImageFormat};
+use crate::core::bundle::{BundleSpec, DemEncoding, DemFormat, FaceSummary, FaceWriters, ImageFormat};
 use crate::core::projection::{Healpix, TileProjection};
-use crate::raster::encode::{encode_dem, encode_imagery};
+use crate::raster::encode::{encode_dem_with_format, encode_imagery};
 use crate::raster::grid::{DemSource, ImagerySource, LonLatBounds, Resampling};
 
 /// Options for raster tiling (shared between Imagery and DEM).
@@ -275,7 +275,7 @@ fn downsample_imagery_level(children: &BTreeMap<(u8, u32, u32), Vec<u8>>, size: 
         .collect()
 }
 
-/// Render a HEALPix DEM bundle (Terrarium or Mapbox Terrain-RGB PNG) from `src` into `out_dir`.
+/// Render a HEALPix DEM bundle (Mapterhorn lossless WebP by default) from `src` into `out_dir`.
 pub fn build_dem(
     src: &dyn DemSource,
     encoding: DemEncoding,
@@ -283,7 +283,7 @@ pub fn build_dem(
     out_dir: &Path,
     cache_dir: &Path,
 ) -> Result<RasterStats> {
-    build_dem_with(&Healpix, false, src, encoding, opts, out_dir, cache_dir)
+    build_dem_with(&Healpix, false, src, encoding, DemFormat::Webp, opts, out_dir, cache_dir)
 }
 
 /// Render DEM tiles in `proj` (single XYZ `.pmtiles` when `xyz` is true, else a multi-face bundle
@@ -293,12 +293,13 @@ pub fn build_dem_with(
     xyz: bool,
     src: &dyn DemSource,
     encoding: DemEncoding,
+    format: DemFormat,
     opts: &RasterOptions,
     out: &Path,
     cache_dir: &Path,
 ) -> Result<RasterStats> {
     let b = src.bounds();
-    let mut spec = BundleSpec::dem(encoding, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
+    let mut spec = BundleSpec::dem(encoding, format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
     if xyz {
         spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
     }
@@ -326,7 +327,7 @@ pub fn build_dem_with(
     for z in (min_z..=max_z).rev() {
         let encoded: Vec<((u8, u32, u32), Vec<u8>)> = level
             .par_iter()
-            .map(|(&k, elevs)| Ok((k, encode_dem(elevs, size, encoding)?)))
+            .map(|(&k, elevs)| Ok((k, encode_dem_with_format(elevs, size, encoding, format)?)))
             .collect::<Result<_>>()?;
         let y_max = (1u32 << z) - 1;
         for ((face, ix, iy), bytes) in encoded {
