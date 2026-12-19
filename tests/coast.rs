@@ -181,3 +181,37 @@ fn water_beside_an_open_coast_has_no_hole_along_the_box_edge() {
     assert!(w[0].1.is_empty(), "{w:?}");
     assert!((signed_area(&w[0].0) - 55.0).abs() < 1e-9);
 }
+
+#[test]
+fn water_from_large_coastline_with_many_islands_is_exact_and_fast() {
+    // Open coastline going east->west at y ~= 1.0 (land on the left = below, sea above)
+    // with 4000 vertices, plus 1000 islands in the sea (y in [2..9]).
+    let mut coast = Vec::with_capacity(4001);
+    for i in 0..=4000 {
+        let x = 10.0 * (1.0 - i as f64 / 4000.0);
+        let y = 1.0 + 0.1 * (x * 5.0).sin();
+        coast.push([x, y]);
+    }
+    let mut chains = vec![coast];
+    for row in 0..25 {
+        for col in 0..40 {
+            let cx = 0.25 + col as f64 * 0.24;
+            let cy = 2.0 + row as f64 * 0.28;
+            let r = 0.04;
+            chains.push(vec![
+                [cx - r, cy - r],
+                [cx + r, cy - r],
+                [cx + r, cy + r],
+                [cx - r, cy + r],
+                [cx - r, cy - r],
+            ]);
+        }
+    }
+    let l = land(chains.clone(), &B);
+    let w = water(chains, &B, GAP);
+    assert_eq!(l.len(), 1001);
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].1.len(), 1000);
+    let both: Vec<i32> = covered(&l, &B, 40).iter().zip(covered(&w, &B, 40)).map(|(a, b)| a + b).collect();
+    assert!(both.iter().all(|&c| c == 1), "uncovered or double-covered cells: {}", both.iter().filter(|&&c| c != 1).count());
+}

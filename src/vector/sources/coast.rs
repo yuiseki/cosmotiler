@@ -10,7 +10,104 @@
 //! cut them away. Those ends are taken out to the nearest edge, a guess that can cross land and
 //! other coasts; `land_counted` says how many there were.
 
+use rayon::prelude::*;
+
 use crate::vector::geom::{Polygon, Pt, Rect, assemble_open, clip_line, contains, signed_area};
+
+/// Flat Y-band spatial index for fast exact point-in-ring tests on large coastline polygons
+/// (e.g. planet-scale ocean polygons with tens of millions of vertices queried by ~700k islands).
+struct RingIndex {
+    bb: Rect,
+    y0: f64,
+    inv_dy: f64,
+    /// CSR offsets per Y-band (`nbands + 1` entries); empty when the ring is small enough for direct scan.
+    offsets: Vec<u32>,
+    /// Edge start indices into the ring (`ring[e] -> ring[e + 1]`).
+    edges: Vec<u32>,
+}
+
+impl RingIndex {
+    fn build(ring: &[Pt]) -> Self {
+        let mut bb = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+        for p in ring {
+            bb.x0 = bb.x0.min(p[0]);
+            bb.y0 = bb.y0.min(p[1]);
+            bb.x1 = bb.x1.max(p[0]);
+            bb.y1 = bb.y1.max(p[1]);
+        }
+        let n_edges = ring.len().saturating_sub(1);
+        if n_edges < 256 || bb.y1 <= bb.y0 {
+            return Self { bb, y0: bb.y0, inv_dy: 0.0, offsets: Vec::new(), edges: Vec::new() };
+        }
+        let nbands = (n_edges / 16).clamp(64, 4096);
+        let inv_dy = nbands as f64 / (bb.y1 - bb.y0);
+        let band_of = |y: f64| -> usize {
+            (((y - bb.y0) * inv_dy).floor() as isize).clamp(0, nbands as isize - 1) as usize
+        };
+        let mut counts = vec![0u32; nbands];
+        for i in 0..n_edges {
+            let (ay, by) = (ring[i][1], ring[i + 1][1]);
+            if ay == by {
+                continue;
+            }
+            let (ymin, ymax) = if ay < by { (ay, by) } else { (by, ay) };
+            let b0 = band_of(ymin);
+            let b1 = band_of(ymax);
+            for c in &mut counts[b0..=b1] {
+                *c += 1;
+            }
+        }
+        let mut offsets = Vec::with_capacity(nbands + 1);
+        let mut total = 0u32;
+        offsets.push(0);
+        for c in &counts {
+            total += *c;
+            offsets.push(total);
+        }
+        let mut edges = vec![0u32; total as usize];
+        let mut write_pos = offsets[..nbands].to_vec();
+        for i in 0..n_edges {
+            let (ay, by) = (ring[i][1], ring[i + 1][1]);
+            if ay == by {
+                continue;
+            }
+            let (ymin, ymax) = if ay < by { (ay, by) } else { (by, ay) };
+            let b0 = band_of(ymin);
+            let b1 = band_of(ymax);
+            let idx = i as u32;
+            for b in b0..=b1 {
+                let pos = write_pos[b] as usize;
+                edges[pos] = idx;
+                write_pos[b] += 1;
+            }
+        }
+        Self { bb, y0: bb.y0, inv_dy, offsets, edges }
+    }
+
+    #[inline]
+    fn contains(&self, ring: &[Pt], p: Pt) -> bool {
+        if p[0] < self.bb.x0 || p[0] > self.bb.x1 || p[1] < self.bb.y0 || p[1] > self.bb.y1 {
+            return false;
+        }
+        if self.offsets.is_empty() {
+            return contains(ring, p);
+        }
+        let nbands = self.offsets.len() - 1;
+        let band = (((p[1] - self.y0) * self.inv_dy).floor() as isize).clamp(0, nbands as isize - 1) as usize;
+        let start = self.offsets[band] as usize;
+        let end = self.offsets[band + 1] as usize;
+        let mut inside = false;
+        for &ei in &self.edges[start..end] {
+            let i = ei as usize;
+            let a = ring[i];
+            let b = ring[i + 1];
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
 
 /// Ends of coastlines inside the box closer than this (in the box's units: degrees for an extract)
 /// are joined, end to start, as a way left out between them. Gaps of up to 0.02 degree were seen
@@ -66,18 +163,31 @@ pub fn water_of(land: &[Polygon], b: &Rect) -> Vec<Polygon> {
             water.push(((h, vec![]), a));
         }
     }
+    // Build spatial indices for land-hole water polygons (index 1..).
+    let indices: Vec<RingIndex> = water[1..].par_iter().map(|((r, _), _)| RingIndex::build(r)).collect();
+    let mut full_box_land = false;
+    let mut non_full: Vec<&Vec<Pt>> = Vec::with_capacity(land.len());
     for (o, _) in land {
         if signed_area(o) >= box_area * (1.0 - 1e-12) {
-            // The whole box is land: nothing of the box is water.
-            water[0].1 = 0.0;
-            continue;
+            full_box_land = true;
+        } else {
+            non_full.push(o);
         }
-        // In the smallest hole of the land that holds it, else in the box.
-        let p0 = o[0];
-        let k = (1..water.len())
-            .filter(|&k| contains(&water[k].0.0, p0))
-            .min_by(|&a, &c| water[a].1.total_cmp(&water[c].1))
-            .unwrap_or(0);
+    }
+    if full_box_land {
+        water[0].1 = 0.0;
+    }
+    let owners: Vec<usize> = non_full
+        .par_iter()
+        .map(|o| {
+            let p0 = o[0];
+            (1..water.len())
+                .filter(|&k| indices[k - 1].contains(&water[k].0.0, p0))
+                .min_by(|&a, &c| water[a].1.total_cmp(&water[c].1))
+                .unwrap_or(0)
+        })
+        .collect();
+    for (o, k) in non_full.into_iter().zip(owners) {
         water[k].0.1.push(turned(o));
     }
     water.into_iter().filter(|(_, a)| *a > 0.0).map(|(p, _)| p).collect()
@@ -105,26 +215,27 @@ pub fn land_counted(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, 
         outers.push(box_ring);
     }
     outers.extend(close_along_box(open, b));
-    let mut polys: Vec<(Polygon, Rect)> = outers
-        .into_iter()
-        .map(|o| {
-            let mut bb = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
-            for p in &o {
-                bb.x0 = bb.x0.min(p[0]);
-                bb.y0 = bb.y0.min(p[1]);
-                bb.x1 = bb.x1.max(p[0]);
-                bb.y1 = bb.y1.max(p[1]);
+    let mut polys: Vec<Polygon> = outers.into_iter().map(|o| (o, vec![])).collect();
+    if !holes.is_empty() && !polys.is_empty() {
+        let indices: Vec<RingIndex> = polys.par_iter().map(|(o, _)| RingIndex::build(o)).collect();
+        let owners: Vec<Option<usize>> = holes
+            .par_iter()
+            .map(|h| {
+                let p0 = h[0];
+                polys
+                    .iter()
+                    .enumerate()
+                    .find(|&(idx, (o, _))| indices[idx].contains(o, p0))
+                    .map(|(idx, _)| idx)
+            })
+            .collect();
+        for (h, owner) in holes.into_iter().zip(owners) {
+            if let Some(idx) = owner {
+                polys[idx].1.push(h);
             }
-            ((o, vec![]), bb)
-        })
-        .collect();
-    for h in holes {
-        let p0 = h[0];
-        if let Some((p, _)) = polys.iter_mut().find(|((o, _), bb)| p0[0] >= bb.x0 && p0[0] <= bb.x1 && p0[1] >= bb.y0 && p0[1] <= bb.y1 && contains(o, p0)) {
-            p.1.push(h);
         }
     }
-    (polys.into_iter().map(|(p, _)| p).collect(), inside_ends)
+    (polys, inside_ends)
 }
 
 fn on_edge(p: Pt, b: &Rect) -> bool {
