@@ -49,8 +49,9 @@ lines, ranking labels on a grid, merging polygons at low zooms), and sources bey
 # Imagery (single or multi-file GeoTIFF mosaic -> Web Mercator XYZ .pmtiles or HEALPix bundle)
 ./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 6] [--format webp] [--tile-size 256] [--resampling bilinear]
 
-# Planetary imagery (e.g. NASA LRO LROC WAC Hapke 400m Moon GeoTIFF mosaic, Equirectangular CRS)
+# Planetary imagery (e.g. NASA LRO Moon 400m mosaic, ESA/DLR HRSC Mars Float32 RGB GeoTIFF)
 ./target/release/cosmotiler imagery WAC_HAPKE_3BAND_*.TIF out/moon.pmtiles --min-zoom 0 --max-zoom 6 --format webp
+./target/release/cosmotiler imagery hrsc_globalmosaic.rgb.tif out/mars.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 
 # DEM (GeoTIFF -> Terrarium / Mapbox Terrain-RGB PNG)
 ./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium] [--tile-size 256] [--resampling bilinear]
@@ -173,6 +174,8 @@ Raster (16 threads, WebP, 256×256, bilinear):
 | NASA Blue Marble 500m (8 GeoTIFFs, Earth) | 3.73 Gpx (86,400 × 43,200) | Web Mercator z0-6 | 5,461 | 282 MB | 34.5 s (30.8 s decode, 2.5 s tile) | 20.5 GB |
 | NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs, Moon) | 291 Mpx (8 × 6,841 × 5,321) | Web Mercator z0-6 | 3,109 | 275 MB | 1.77 s (0.30 s decode, 1.46 s tile) | 2.4 GB |
 | NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs, Moon) | 291 Mpx (8 × 6,841 × 5,321) | HEALPix Norder 0-5 | 15,612 | 1.12 GB | 7.98 s (0.29 s decode, 7.59 s tile) | 5.0 GB |
+| ESA/DLR HRSC Global Color (Float32 RGB GeoTIFF, Mars) | 56.9 Mpx (10,670 × 5,335) | Web Mercator z0-6 | 5,461 | 130 MB | 2.97 s (0.79 s decode, 2.18 s tile) | 1.7 GB |
+| ESA/DLR HRSC Global Color (Float32 RGB GeoTIFF, Mars) | 56.9 Mpx (10,670 × 5,335) | HEALPix Norder 0-5 | 16,380 | 390 MB | 7.50 s (0.78 s decode, 6.70 s tile) | 4.1 GB |
 
 ## Not yet
 

@@ -275,3 +275,31 @@ fn projected_equirectangular_moon_geotiff_converts_meters_to_lon_lat_and_applies
     // Top-right (-112.5, 52.5) is valid.
     assert_eq!(grid.sample(-112.5, 52.5, Resampling::Nearest), Some([120, 125, 130, 255]));
 }
+
+#[test]
+fn read_imagery_geotiff_reads_float32_rgb_with_nodata() {
+    use cosmotiler::raster::geotiff::read_imagery_geotiff;
+    use cosmotiler::raster::grid::ImagerySource;
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGB32Float;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mars_f32.tif");
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(f).unwrap();
+        let mut img = enc.new_image::<RGB32Float>(2, 1).unwrap();
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[180.0f64, 180.0, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, -180.0, 90.0, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::GdalNodata, "-1e+32").unwrap();
+        // Left pixel: nodata; Right pixel: Mars ochre (0.8, 0.4, 0.2)
+        let pixels: Vec<f32> = vec![-1e32, -1e32, -1e32, 0.8, 0.4, 0.2];
+        img.write_data(&pixels).unwrap();
+    }
+
+    let grid = read_imagery_geotiff(&path).unwrap();
+    assert_eq!((grid.width, grid.height), (2, 1));
+    assert_eq!(grid.sample(-90.0, 0.0, Resampling::Nearest), Some([0, 0, 0, 0]));
+    assert_eq!(grid.sample(90.0, 0.0, Resampling::Nearest), Some([204, 102, 51, 255]));
+}

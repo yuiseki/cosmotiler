@@ -161,7 +161,8 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
     let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
     let transform = read_geotransform(&mut dec, w as usize, h as usize)?;
-    let nodata_u8 = read_nodata(&mut dec).and_then(|v| {
+    let nodata_f32 = read_nodata(&mut dec);
+    let nodata_u8 = nodata_f32.and_then(|v| {
         if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
             Some(v as u8)
         } else {
@@ -172,6 +173,20 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
     let img = dec.read_image()?;
     let n = (w as usize) * (h as usize);
     let mut rgba = Vec::with_capacity(n * 4);
+
+    let is_f32_nodata = |x: f32| -> bool {
+        !x.is_finite() || nodata_f32.is_some_and(|nd| (x - nd).abs() <= nd.abs().max(1.0) * 1e-5)
+    };
+    let f32_scale = |vals: &[f32]| -> f32 {
+        let mut max_v = 0.0f32;
+        for &x in vals {
+            if !is_f32_nodata(x) && x > max_v {
+                max_v = x;
+            }
+        }
+        if max_v <= 2.0 { 255.0 } else { 1.0 }
+    };
+    let f32_to_u8 = |x: f32, scale: f32| -> u8 { (x * scale).clamp(0.0, 255.0).round() as u8 };
 
     let to_u8 = |v: u16| (v >> 8) as u8;
     match (color, img) {
@@ -219,6 +234,47 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
             for g in v {
                 let b = to_u8(g);
                 rgba.extend_from_slice(&[b, b, b, 255]);
+            }
+        }
+        (_, DecodingResult::F32(v)) if v.len() == n * 3 => {
+            let scale = f32_scale(&v);
+            for c in v.chunks_exact(3) {
+                if is_f32_nodata(c[0]) || is_f32_nodata(c[1]) || is_f32_nodata(c[2]) {
+                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                } else {
+                    rgba.extend_from_slice(&[
+                        f32_to_u8(c[0], scale),
+                        f32_to_u8(c[1], scale),
+                        f32_to_u8(c[2], scale),
+                        255,
+                    ]);
+                }
+            }
+        }
+        (_, DecodingResult::F32(v)) if v.len() == n * 4 => {
+            let scale = f32_scale(&v);
+            for c in v.chunks_exact(4) {
+                if is_f32_nodata(c[0]) || is_f32_nodata(c[1]) || is_f32_nodata(c[2]) || is_f32_nodata(c[3]) {
+                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                } else {
+                    rgba.extend_from_slice(&[
+                        f32_to_u8(c[0], scale),
+                        f32_to_u8(c[1], scale),
+                        f32_to_u8(c[2], scale),
+                        f32_to_u8(c[3], scale),
+                    ]);
+                }
+            }
+        }
+        (_, DecodingResult::F32(v)) if v.len() == n => {
+            let scale = f32_scale(&v);
+            for g in v {
+                if is_f32_nodata(g) {
+                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                } else {
+                    let b = f32_to_u8(g, scale);
+                    rgba.extend_from_slice(&[b, b, b, 255]);
+                }
             }
         }
         (ct, _) => bail!("unsupported imagery GeoTIFF color type: {ct:?}"),
