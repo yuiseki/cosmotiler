@@ -1,5 +1,5 @@
-//! Pure-Rust GeoTIFF reader for geographic (WGS84 / planetary) and projected Equirectangular
-//! Imagery and DEM rasters.
+//! Pure-Rust GeoTIFF reader for geographic and projected Equirectangular Imagery and DEM rasters
+//! on any [`ReferenceBody`](crate::core::body::ReferenceBody).
 
 use std::fs::File;
 use std::io::BufReader;
@@ -10,6 +10,7 @@ use tiff::ColorType;
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
+use crate::core::body::{self, CustomBody, ReferenceBody};
 use crate::raster::grid::{DemGrid, GeoTransform, RgbaGrid};
 
 /// Read raw affine transform in the file's native CRS units (degrees or metres).
@@ -39,18 +40,20 @@ fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>)
     bail!("GeoTIFF is missing ModelPixelScale/ModelTiepoint (33550/33922) or ModelTransformation (34264)")
 }
 
-/// Convert a raw GeoTIFF affine transform into geographic `(lon, lat)` degrees.
+/// Convert a raw GeoTIFF affine transform into geographic/planetographic `(lon, lat)` degrees.
 /// Supports:
-/// - Geographic CRS (degrees, e.g. WGS84 EPSG:4326 or planetary geographic)
+/// - Geographic / planetographic CRS (degrees)
 /// - Projected Equirectangular / Equidistant Cylindrical (`ProjCoordTransGeoKey = 17`),
-///   using the planetary semi-major axis (`GeogSemiMajorAxisGeoKey = 2057`), standard parallel,
-///   central meridian, and false easting/northing from the GeoKey directory.
+///   building a [`CustomBody`] from embedded GeoKeys (`GeogSemiMajorAxisGeoKey = 2057`,
+///   `GeogSemiMinorAxisGeoKey = 2058`, `GeogInvFlatteningGeoKey = 2059`) or falling back to
+///   `fallback_body`.
 /// Also normalizes `[180..360]` eastern-hemisphere tiles (common in PDS planetary mosaics) into
 /// `[-180..0]`.
 fn read_geotransform<R: std::io::Read + std::io::Seek>(
     dec: &mut Decoder<R>,
     width: usize,
     height: usize,
+    fallback_body: &dyn ReferenceBody,
 ) -> Result<GeoTransform> {
     let mut tf = read_raw_geotransform(dec)?;
 
@@ -58,7 +61,9 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
         let doubles = dec.get_tag_f64_vec(Tag::GeoDoubleParamsTag).unwrap_or_default();
         let mut model_type: Option<u16> = None;
         let mut coord_trans: Option<u16> = None;
-        let mut semi_major: f64 = 6_378_137.0;
+        let mut semi_major: Option<f64> = None;
+        let mut semi_minor: Option<f64> = None;
+        let mut inv_flattening: Option<f64> = None;
         let mut std_parallel_1_deg: f64 = 0.0;
         let mut center_lon_deg: f64 = 0.0;
         let mut false_easting: f64 = 0.0;
@@ -82,7 +87,9 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
                 match key_id {
                     1024 if loc == 0 => model_type = Some(val),  // GTModelTypeGeoKey
                     3075 if loc == 0 => coord_trans = Some(val), // ProjCoordTransGeoKey
-                    2057 => if let Some(v) = get_double(loc, val) { semi_major = v; }, // GeogSemiMajorAxisGeoKey
+                    2057 => if let Some(v) = get_double(loc, val) { semi_major = Some(v); }, // GeogSemiMajorAxisGeoKey
+                    2058 => if let Some(v) = get_double(loc, val) { semi_minor = Some(v); }, // GeogSemiMinorAxisGeoKey
+                    2059 => if let Some(v) = get_double(loc, val) { inv_flattening = Some(v); }, // GeogInvFlatteningGeoKey
                     3078 => if let Some(v) = get_double(loc, val) { std_parallel_1_deg = v; }, // ProjStdParallel1GeoKey
                     3080 | 3088 => if let Some(v) = get_double(loc, val) { center_lon_deg = v; }, // ProjNatOriginLong / ProjCenterLong
                     3082 => if let Some(v) = get_double(loc, val) { false_easting = v; }, // ProjFalseEastingGeoKey
@@ -97,18 +104,45 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
             match coord_trans {
                 // 17 = CT_Equirectangular (Equidistant Cylindrical)
                 Some(17) => {
+                    let embedded = semi_major.map(|a| {
+                        if let Some(b) = semi_minor {
+                            CustomBody { name: "geotiff".into(), semi_major: a, semi_minor: b }
+                        } else if let Some(inv_f) = inv_flattening {
+                            CustomBody::from_inv_flattening("geotiff", a, inv_f)
+                        } else {
+                            CustomBody::sphere("geotiff", a)
+                        }
+                    });
+                    let ref_body: &dyn ReferenceBody = match embedded.as_ref() {
+                        Some(b) => b,
+                        None => fallback_body,
+                    };
+                    let r = ref_body.semi_major_axis();
                     let cos_phi1 = std_parallel_1_deg.to_radians().cos();
-                    if semi_major <= 0.0 || cos_phi1.abs() < 1e-12 {
-                        bail!("invalid Equirectangular projection parameters (R={semi_major}, phi1={std_parallel_1_deg})");
+                    if r <= 0.0 || cos_phi1.abs() < 1e-12 {
+                        bail!("invalid Equirectangular projection parameters (R={r}, phi1={std_parallel_1_deg})");
                     }
-                    let rad_to_deg = 180.0 / std::f64::consts::PI;
-                    let sx = rad_to_deg / (semi_major * cos_phi1);
-                    let sy = rad_to_deg / semi_major;
+                    let (origin_lon, origin_lat) = ref_body.equirectangular_to_lon_lat(
+                        tf.origin_lon,
+                        tf.origin_lat,
+                        std_parallel_1_deg,
+                        center_lon_deg,
+                        false_easting,
+                        false_northing,
+                    );
+                    let (lon1, lat1) = ref_body.equirectangular_to_lon_lat(
+                        tf.origin_lon + tf.pixel_lon,
+                        tf.origin_lat + tf.pixel_lat,
+                        std_parallel_1_deg,
+                        center_lon_deg,
+                        false_easting,
+                        false_northing,
+                    );
                     tf = GeoTransform {
-                        origin_lon: center_lon_deg + (tf.origin_lon - false_easting) * sx,
-                        origin_lat: (tf.origin_lat - false_northing) * sy,
-                        pixel_lon: tf.pixel_lon * sx,
-                        pixel_lat: tf.pixel_lat * sy,
+                        origin_lon,
+                        origin_lat,
+                        pixel_lon: lon1 - origin_lon,
+                        pixel_lat: lat1 - origin_lat,
                     };
                 }
                 Some(other) => {
@@ -134,12 +168,17 @@ fn read_nodata<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Option
         .and_then(|s| s.trim().trim_end_matches('\0').parse::<f32>().ok())
 }
 
-/// Read an imagery raster file: GeoTIFF (`.tif`/`.tiff`) with embedded georeferencing, or a global
-/// equirectangular image (`.jpg`/`.jpeg`/`.png`/`.webp`, assumed `[-180..180, -90..90]`).
+/// Read an imagery raster file using the default reference body as fallback when GeoKeys omit one.
 pub fn read_imagery_file(path: &Path) -> Result<RgbaGrid> {
+    read_imagery_file_on(path, body::default_body())
+}
+
+/// Read an imagery raster file on `fallback_body`: GeoTIFF (`.tif`/`.tiff`) with embedded
+/// georeferencing, or a global equirectangular image (`.jpg`/`.jpeg`/`.png`/`.webp`).
+pub fn read_imagery_file_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Result<RgbaGrid> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if matches!(ext.as_str(), "tif" | "tiff") {
-        return read_imagery_geotiff(path);
+        return read_imagery_geotiff_on(path, fallback_body);
     }
     let img = image::open(path).with_context(|| format!("opening image {}", path.display()))?.to_rgba8();
     let (w, h) = img.dimensions();
@@ -157,10 +196,16 @@ pub fn read_imagery_file(path: &Path) -> Result<RgbaGrid> {
 
 /// Read a geographic or projected Equirectangular GeoTIFF as an RGBA8 imagery grid.
 pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
+    read_imagery_geotiff_on(path, body::default_body())
+}
+
+/// Read a geographic or projected Equirectangular GeoTIFF as an RGBA8 imagery grid, using
+/// `fallback_body` if projected GeoKeys do not embed an ellipsoid.
+pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Result<RgbaGrid> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
-    let transform = read_geotransform(&mut dec, w as usize, h as usize)?;
+    let transform = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
     let nodata_f32 = read_nodata(&mut dec);
     let nodata_u8 = nodata_f32.and_then(|v| {
         if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
@@ -287,10 +332,16 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
 
 /// Read a single-band geographic or projected Equirectangular GeoTIFF as an f32 DEM elevation grid (meters).
 pub fn read_dem_geotiff(path: &Path) -> Result<DemGrid> {
+    read_dem_geotiff_on(path, body::default_body())
+}
+
+/// Read a single-band geographic or projected Equirectangular GeoTIFF as an f32 DEM elevation grid
+/// (meters), using `fallback_body` if projected GeoKeys do not embed an ellipsoid.
+pub fn read_dem_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Result<DemGrid> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
-    let transform = read_geotransform(&mut dec, w as usize, h as usize)?;
+    let transform = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
     let nodata = read_nodata(&mut dec);
     let img = dec.read_image()?;
     let n = (w as usize) * (h as usize);

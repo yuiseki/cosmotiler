@@ -1,0 +1,46 @@
+use cosmotiler::core::body::{self, CustomBody, Mars, Moon, ReferenceBody, Wgs84};
+
+#[test]
+fn builtin_bodies_have_expected_radii_and_lookup() {
+    assert_eq!(body::by_name("wgs84").unwrap().name(), "wgs84");
+    assert_eq!(body::by_name("earth").unwrap().name(), "wgs84");
+    assert_eq!(body::by_name("moon").unwrap().name(), "moon");
+    assert_eq!(body::by_name("mars").unwrap().name(), "mars");
+    assert!(body::by_name("pluto").is_none());
+
+    assert!((Wgs84.mean_radius() - 6_371_008.7714).abs() < 1e-3);
+    assert_eq!(Moon.flattening(), 0.0);
+    assert!(Mars.flattening() > 0.005 && Mars.flattening() < 0.007);
+}
+
+#[test]
+fn equirectangular_roundtrips_for_any_reference_body() {
+    let custom = CustomBody::sphere("ceres", 469_730.0);
+    let bodies: [&dyn ReferenceBody; 4] = [&Wgs84, &Moon, &Mars, &custom];
+    for b in bodies {
+        let (x, y) = b.lon_lat_to_equirectangular(45.0, -30.0, 0.0, 0.0, 0.0, 0.0);
+        let (lon, lat) = b.equirectangular_to_lon_lat(x, y, 0.0, 0.0, 0.0, 0.0);
+        assert!((lon - 45.0).abs() < 1e-9, "body={}", b.name());
+        assert!((lat - -30.0).abs() < 1e-9, "body={}", b.name());
+    }
+}
+
+#[test]
+fn planetodetic_and_planetocentric_latitude_roundtrip_on_ellipsoid() {
+    // On a sphere they are identical.
+    assert!((Moon.planetodetic_to_planetocentric_lat(45.0) - 45.0).abs() < 1e-12);
+    // On Mars / WGS84 (oblate), planetocentric latitude has smaller magnitude than planetodetic.
+    let pc = Mars.planetodetic_to_planetocentric_lat(45.0);
+    assert!(pc < 45.0 && pc > 44.5, "pc={pc}");
+    let back = Mars.planetocentric_to_planetodetic_lat(pc);
+    assert!((back - 45.0).abs() < 1e-12);
+}
+
+#[test]
+fn polygon_area_scales_with_body_radius_squared() {
+    let square = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let a_earth = Wgs84.polygon_area_m2(&square, &[]);
+    let a_moon = Moon.polygon_area_m2(&square, &[]);
+    let expected_ratio = (Wgs84.mean_radius() / Moon.mean_radius()).powi(2);
+    assert!((a_earth / a_moon - expected_ratio).abs() / expected_ratio < 1e-9);
+}

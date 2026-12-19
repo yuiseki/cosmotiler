@@ -629,11 +629,9 @@ fn convex(r: &[Pt]) -> bool {
     true
 }
 
-/// A polygon's area on the sphere (mean Earth radius 6,371,008.8 m) in m², from rings of
-/// longitude/latitude in degrees, holes subtracted (the sign of each ring is ignored, holes are
-/// the rings after the first of each polygon).
-pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
-    const R: f64 = 6_371_008.8;
+/// A single polygon's area on a sphere of radius `radius_m` (metres) in m², from rings of
+/// longitude/latitude in degrees, holes subtracted.
+pub fn spherical_area_m2_with_radius(outer: &[[f64; 2]], holes: &[Vec<[f64; 2]>], radius_m: f64) -> f64 {
     let ring = |r: &[[f64; 2]]| -> f64 {
         let mut s = 0.0;
         for w in r.windows(2) {
@@ -641,7 +639,19 @@ pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
             let (l2, p2) = (w[1][0].to_radians(), w[1][1].to_radians());
             s += (l2 - l1) * (p1.sin() + p2.sin()) / 2.0;
         }
-        (s * R * R).abs()
+        (s * radius_m * radius_m).abs()
     };
-    polys.iter().map(|(o, hs)| ring(o) - hs.iter().map(|h| ring(h)).sum::<f64>()).sum()
+    ring(outer) - holes.iter().map(|h| ring(h)).sum::<f64>()
+}
+
+/// Polygons' total area on a sphere of radius `radius_m` (metres) in m².
+pub fn area_m2_with_radius(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)], radius_m: f64) -> f64 {
+    polys.iter().map(|(o, hs)| spherical_area_m2_with_radius(o, hs, radius_m)).sum()
+}
+
+/// Polygons' total area in m² using Planetiler's rounded Earth mean radius (6,371,008.8 m).
+/// For arbitrary celestial bodies, use [`area_m2_with_radius`] or
+/// [`ReferenceBody::polygon_area_m2`](crate::core::body::ReferenceBody::polygon_area_m2).
+pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
+    area_m2_with_radius(polys, 6_371_008.8)
 }

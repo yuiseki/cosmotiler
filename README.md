@@ -1,10 +1,10 @@
 # Cosmotiler
 
-**Cosmotiler** is a planet-scale, performance-first map tile builder written in Rust with **[MapLibre Tile (MLT)](https://github.com/maplibre/maplibre-tile-spec)** as a first-class primitive. It supports arbitrary tile projections behind a unified `TileProjection` trait as well as both vector and raster pipelines:
+**Cosmotiler** is a planet-scale, performance-first map tile builder written in Rust with **[MapLibre Tile (MLT)](https://github.com/maplibre/maplibre-tile-spec)** as a first-class primitive. It abstracts tile projections (`TileProjection`), reference celestial bodies / ellipsoids (`ReferenceBody`), and vector schemas (`Schema`) as pluggable traits across both vector and raster pipelines:
 
 - **Vector (MLT)**: OpenStreetMap `.osm.pbf` and GeoJSON / GeoJSONSeq (`.geojson`, `.geojsonl`, `.ndjson`, `.json`) → MLT + gzip PMTiles (Web Mercator XYZ archives or multi-face HEALPix bundles)
-- **Imagery**: Geographic (WGS84 / planetary) and projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) → PNG / WebP / JPEG PMTiles (Web Mercator XYZ or HEALPix)
-- **DEM**: Single-band geographic / projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) → Terrarium or Mapbox Terrain-RGB PNG PMTiles (Web Mercator XYZ or HEALPix)
+- **Imagery**: Geographic / planetographic and projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic, U8 / U16 / Float32 RGB) on any `ReferenceBody` (Earth, Moon, Mars, or custom ellipsoids) → PNG / WebP / JPEG PMTiles (Web Mercator XYZ or HEALPix)
+- **DEM**: Single-band geographic / projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) on any `ReferenceBody` → Terrarium or Mapbox Terrain-RGB PNG PMTiles (Web Mercator XYZ or HEALPix)
 
 ```sh
 cargo build --release
@@ -84,11 +84,22 @@ closing areas along face edges, simplifying, spilling, and encoding are shared a
   [EqualTiles](https://equaltiles.org) `SPEC.md` and can be viewed with
   [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles).
 
+## Reference Bodies
+
+`src/core/body.rs` defines the `ReferenceBody` trait (semi-major axis, semi-minor axis, flattening,
+mean radius, Equirectangular projection transforms, planetodetic/planetocentric latitude conversion,
+and surface area). Earth (`Wgs84`) is not hardcoded as a special primitive; it is one implementation
+alongside `Moon` (IAU 2015 sphere, R = 1,737,400 m), `Mars` (IAU 2015 ellipsoid, a = 3,396,190 m,
+b = 3,376,200 m), and `CustomBody`. When reading projected GeoTIFFs, Cosmotiler builds a
+`CustomBody` directly from the embedded GeoKeys (`GeogSemiMajorAxisGeoKey`,
+`GeogSemiMinorAxisGeoKey`, `GeogInvFlatteningGeoKey`) and falls back to `--body` (`wgs84`/`earth`,
+`moon`, `mars`) only when those tags are absent.
+
 ## Architecture
 
-- `src/core/`: shared primitives: pluggable tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and generic PMTiles bundle / XYZ archive / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
+- `src/core/`: shared primitives: pluggable reference bodies / ellipsoids ([`body.rs`](src/core/body.rs)), pluggable tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and generic PMTiles bundle / XYZ archive / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
 - `src/vector/`: vector tiling pipeline: geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), the schema trait and registry ([`schema.rs`](src/vector/schema.rs)) and the schemas (`src/vector/schemas/`), properties ([`props.rs`](src/vector/props.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, compressed node store, disk-backed member/coastline stores, coastline builder, GeoJSON).
-- `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency): georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), WGS84 GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Terrarium/Mapbox DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
+- `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency): body-agnostic georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), planetary & Earth GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Terrarium/Mapbox DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
 
 ## What it does
 

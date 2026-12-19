@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use cosmotiler::core::body::{self, ReferenceBody};
 use cosmotiler::core::bundle::{self, DemEncoding, ImageFormat};
 use cosmotiler::core::projection::{Healpix, TileProjection, WebMercator};
-use cosmotiler::raster::geotiff::{read_dem_geotiff, read_imagery_file};
+use cosmotiler::raster::geotiff::{read_dem_geotiff_on, read_imagery_file_on};
 use cosmotiler::raster::grid::{DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
 use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_with};
 use cosmotiler::vector::schema::{self as schemas, Schema};
@@ -45,8 +46,8 @@ fn main() -> Result<()> {
             eprintln!(
                 "usage:\n  \
                  cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
-                 cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
-                 cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
+                 cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
+                 cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
             Ok(())
         }
@@ -391,11 +392,19 @@ fn prepare_output(out: &std::path::Path, mercator: bool) -> Result<()> {
     Ok(())
 }
 
+fn parse_body(s: &str) -> Result<&'static dyn ReferenceBody> {
+    body::by_name(s).with_context(|| {
+        let known = body::all().iter().map(|b| b.name()).collect::<Vec<_>>().join(", ");
+        format!("unknown --body {s:?} (expected one of: {known}, or earth)")
+    })
+}
+
 fn run_imagery(args: &[String]) -> Result<()> {
     let mut pos = vec![];
     let mut opts = RasterOptions::default();
     let mut format = ImageFormat::Png;
     let mut mercator = true;
+    let mut ref_body: &'static dyn ReferenceBody = body::default_body();
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -413,6 +422,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
                 i += 1;
             }
             "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
+            "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
@@ -421,7 +431,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
@@ -438,7 +448,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
     let t = Instant::now();
     let grids = inputs
         .par_iter()
-        .map(|p| read_imagery_file(p))
+        .map(|p| read_imagery_file_on(p, ref_body))
         .collect::<Result<Vec<_>>>()?;
     let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
     eprintln!(
@@ -475,6 +485,7 @@ fn run_dem(args: &[String]) -> Result<()> {
     let mut opts = RasterOptions::default();
     let mut encoding = DemEncoding::Terrarium;
     let mut mercator = true;
+    let mut ref_body: &'static dyn ReferenceBody = body::default_body();
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -491,6 +502,7 @@ fn run_dem(args: &[String]) -> Result<()> {
                 i += 1;
             }
             "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
+            "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
@@ -499,7 +511,7 @@ fn run_dem(args: &[String]) -> Result<()> {
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
@@ -516,7 +528,7 @@ fn run_dem(args: &[String]) -> Result<()> {
     let t = Instant::now();
     let grids = inputs
         .par_iter()
-        .map(|p| read_dem_geotiff(p))
+        .map(|p| read_dem_geotiff_on(p, ref_body))
         .collect::<Result<Vec<_>>>()?;
     let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
     eprintln!(

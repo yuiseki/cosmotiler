@@ -1,4 +1,4 @@
-//! Georeferenced raster grids and resampling (WGS84 longitude/latitude).
+//! Georeferenced raster grids and resampling in body-agnostic longitude/latitude degrees.
 
 /// Geographic bounding box in degrees (`west <= east`, `south <= north`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,7 +47,7 @@ pub enum Resampling {
     Bilinear,
 }
 
-/// Affine mapping between pixel coordinates `(col, row)` and WGS84 `(lon, lat)`.
+/// Affine mapping between pixel coordinates `(col, row)` and geographic/planetographic `(lon, lat)` degrees.
 /// Pixel `(0, 0)` upper-left corner sits at `(origin_lon, origin_lat)`; typically `pixel_lat < 0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GeoTransform {
@@ -91,7 +91,7 @@ pub trait DemSource: Send + Sync {
     fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<f32>;
 }
 
-/// In-memory RGBA8 raster grid in WGS84 equirectangular coordinates.
+/// In-memory RGBA8 raster grid in longitude/latitude equirectangular coordinates.
 #[derive(Debug, Clone)]
 pub struct RgbaGrid {
     pub width: usize,
@@ -186,7 +186,7 @@ impl ImagerySource for RgbaGrid {
     }
 }
 
-/// In-memory f32 elevation raster grid in WGS84 equirectangular coordinates (meters).
+/// In-memory f32 elevation raster grid in longitude/latitude equirectangular coordinates (meters).
 #[derive(Debug, Clone)]
 pub struct DemGrid {
     pub width: usize,
