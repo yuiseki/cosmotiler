@@ -14,7 +14,7 @@ use anyhow::{Result, bail};
 use osmpbf::{Blob, BlobReader, BlobType, ByteOffset, PrimitiveBlock, RelMemberType};
 use rayon::prelude::*;
 
-pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_open, contains};
+pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_closed, assemble_open, contains, group_rings};
 use crate::vector::geom::{Pt, Rect, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::NodeStore;
@@ -620,30 +620,11 @@ pub fn read_schema_with(
         let assembled: Vec<Option<Vec<Feature>>> = chunk
             .par_iter()
             .map(|r| {
-                let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
-                    let parts: Option<Vec<Vec<Pt>>> = ids.iter().map(|&id| members.get(id)).collect();
-                    assemble(parts?)
-                };
-                let (Some(outer), Some(inner)) = (rings(&r.outer), rings(&r.inner)) else {
-                    return None;
-                };
-                let mut polys: Vec<(Polygon, Rect)> = outer
-                    .into_iter()
-                    .map(|o| {
-                        let o = ccw(o, true);
-                        let bb = ring_bbox(&o);
-                        ((o, vec![]), bb)
-                    })
-                    .collect();
-                for h in inner {
-                    let p0 = h[0];
-                    // The hole goes to the outer ring that holds its first point.
-                    if let Some((p, _)) = polys.iter_mut().find(|((o, _), bb)| p0[0] >= bb.x0 && p0[0] <= bb.x1 && p0[1] >= bb.y0 && p0[1] <= bb.y1 && contains(o, p0)) {
-                        p.1.push(ccw(h, false));
-                    }
-                }
-                let polys: Vec<Polygon> = polys.into_iter().map(|(p, _)| p).collect();
-                // No outer ring (no way of it in the file): nothing to draw, as one not closed.
+                // As Planetiler: the rings that close, of the member ways in the file whatever
+                // their roles, nested by what holds what.
+                let ways = r.outer.iter().chain(&r.inner).filter_map(|&id| members.get(id)).collect();
+                let polys: Vec<Polygon> = group_rings(assemble_closed(ways));
+                // No outer ring that closes (none of its ways in the file, say): nothing to draw.
                 if polys.is_empty() {
                     return None;
                 }
@@ -753,15 +734,4 @@ pub fn header_bounds(path: &Path) -> Result<Option<Rect>> {
         }
     }
     Ok(None)
-}
-
-fn ring_bbox(ring: &[Pt]) -> Rect {
-    let mut r = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
-    for p in ring {
-        r.x0 = r.x0.min(p[0]);
-        r.y0 = r.y0.min(p[1]);
-        r.x1 = r.x1.max(p[0]);
-        r.y1 = r.y1.max(p[1]);
-    }
-    r
 }
