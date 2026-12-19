@@ -168,8 +168,9 @@ fn read_geojsonseq_with_record_separator() {
     assert_eq!(st.features_in, 2);
     assert_eq!(st.skipped, 1);
     assert_eq!(props.len(), 1);
-    assert_eq!(props[0].kind, "forest");
-    assert_eq!(props[0].kind_detail.as_deref(), Some("tree"));
+    let p0 = props.get(0);
+    assert_eq!(p0.kind, "forest");
+    assert_eq!(p0.kind_detail.as_deref(), Some("tree"));
     assert!(spill.pieces > 0);
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -282,7 +282,12 @@ pub fn sweep(cache: &Path) -> Result<u64> {
     for e in entries {
         let e = e?;
         let name = e.file_name().to_string_lossy().to_string();
-        let pid = if let Some(rest) = name.strip_prefix("nodes-").or_else(|| name.strip_prefix("pieces-")) {
+        let pid = if let Some(rest) = name
+            .strip_prefix("nodes-")
+            .or_else(|| name.strip_prefix("pieces-"))
+            .or_else(|| name.strip_prefix("members-"))
+            .or_else(|| name.strip_prefix("coasts-"))
+        {
             rest.split('-').next().and_then(|p| p.parse::<u32>().ok())
         } else if name.starts_with("face") && name.ends_with(".tiles") {
             name.trim_end_matches(".tiles").rsplit('-').next().and_then(|p| p.parse::<u32>().ok())

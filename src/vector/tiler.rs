@@ -11,7 +11,7 @@ use mlt_core::{GeometryType, LayerWriter, PropKind};
 
 use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify};
 use crate::project::{TOL, project_line, project_polygon};
-use crate::schema::{LAYERS, Props};
+use crate::schema::{LAYERS, Props, PropsLookup};
 
 pub const EXTENT: f64 = 4096.0;
 /// Simplification tolerance, in pixels of the tile's 4096 grid.
@@ -137,16 +137,15 @@ pub fn pieces_of(f: &FaceFeature, min_order: u8, max_order: u8) -> impl Iterator
 }
 
 /// Pieces to tiles: properties as written at each Norder, pieces of a tile together and merged.
-pub fn group(mut pieces: Vec<Piece>, props: &[Props]) -> Tiled {
+pub fn group<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> Tiled {
     // Properties as written at each Norder (names only from name_min), one entry per distinct set.
     let mut table: Vec<Props> = vec![];
     let mut ids: HashMap<Props, u32> = HashMap::new();
     let mut at: HashMap<(u32, bool), u32> = HashMap::new();
     for (key, f) in pieces.iter_mut() {
-        let p = &props[f.props as usize];
-        let named = key.0 >= p.name_min;
+        let named = key.0 >= props.name_min(f.props);
         f.props = *at.entry((f.props, named)).or_insert_with(|| {
-            let q = p.at(key.0);
+            let q = props.at(f.props, key.0);
             *ids.entry(q.clone()).or_insert_with(|| {
                 table.push(q);
                 (table.len() - 1) as u32

@@ -51,8 +51,8 @@ impl NodeStore {
         self.count == 0
     }
 
-    /// Longitude and latitude of a node, in degrees.
-    pub fn get(&self, id: i64) -> Option<Pt> {
+    /// Raw longitude and latitude of a node, in 1e-7 degrees.
+    pub fn get_raw(&self, id: i64) -> Option<[i32; 2]> {
         let map = self.map.as_ref()?;
         // The last index entry not above id: its page holds id if anything does.
         let page = self.index.partition_point(|&x| x <= id).checked_sub(1)?;
@@ -71,10 +71,15 @@ impl NodeStore {
             } else {
                 let lon = i32::from_le_bytes(r[8..12].try_into().unwrap());
                 let lat = i32::from_le_bytes(r[12..16].try_into().unwrap());
-                return Some([lon as f64 * 1e-7, lat as f64 * 1e-7]);
+                return Some([lon, lat]);
             }
         }
         None
+    }
+
+    /// Longitude and latitude of a node, in degrees.
+    pub fn get(&self, id: i64) -> Option<Pt> {
+        self.get_raw(id).map(|[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7])
     }
 }
 

@@ -5,7 +5,6 @@
 //! separators). Polygon rings are automatically closed and normalized to counter-clockwise outer
 //! rings and clockwise holes before projecting to HEALPix faces.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -15,7 +14,7 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::vector::geom::{Feature, Geom, Polygon, Pt, signed_area};
-use crate::schema::{self, Class, LAYERS, Props};
+use crate::schema::{self, Class, LAYERS, Props, PropsInterner, PropsTable};
 use crate::spill::Spill;
 use crate::tiler::{self, Piece};
 
@@ -65,29 +64,12 @@ struct BlockOut {
     across_faces: u64,
 }
 
-#[derive(Default)]
-struct Interner {
-    ids: HashMap<Props, u32>,
-    table: Vec<Props>,
-}
-
-impl Interner {
-    fn add(&mut self, mut pieces: Vec<Piece>, props: Vec<Props>, out: &mut Spill) -> Result<()> {
-        let map: Vec<u32> = props
-            .into_iter()
-            .map(|p| {
-                let n = self.table.len() as u32;
-                *self.ids.entry(p.clone()).or_insert_with(|| {
-                    self.table.push(p);
-                    n
-                })
-            })
-            .collect();
-        for (_, f) in pieces.iter_mut() {
-            f.props = map[f.props as usize];
-        }
-        out.add(pieces)
+fn intern_and_spill(interner: &mut PropsInterner, mut pieces: Vec<Piece>, props: Vec<Props>, out: &mut Spill) -> Result<()> {
+    let map: Vec<u32> = props.iter().map(|p| interner.intern(p)).collect();
+    for (_, f) in pieces.iter_mut() {
+        f.props = map[f.props as usize];
     }
+    out.add(pieces)
 }
 
 fn cut_features(fs: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
@@ -105,7 +87,7 @@ fn cut_features(fs: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     }
 }
 
-fn flush_batch(batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut Interner, out: &mut Spill, stats: &mut Stats) -> Result<()> {
+fn flush_batch(batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut PropsInterner, out: &mut Spill, stats: &mut Stats) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
@@ -120,16 +102,16 @@ fn flush_batch(batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut Intern
     batch.clear();
     for o in outs {
         stats.across_faces += o.across_faces;
-        interner.add(o.pieces, o.props, out)?;
+        intern_and_spill(interner, o.pieces, o.props, out)?;
     }
     Ok(())
 }
 
 /// Read a GeoJSON or GeoJSONSeq file and cut all features into tile pieces of Norder `min`..=`max`,
 /// spilled to `out`. Returns the interned property table and read statistics.
-pub fn read(path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> Result<(Vec<Props>, Stats)> {
+pub fn read(path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
-    let mut interner = Interner::default();
+    let mut interner = PropsInterner::default();
     let mut batch: Vec<Feature> = Vec::with_capacity(BATCH);
 
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -146,7 +128,7 @@ pub fn read(path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> R
         let n = reader.read_line(&mut first_line)?;
         if n == 0 {
             // Empty file.
-            return Ok((interner.table, stats));
+            return Ok((interner.into_table(), stats));
         }
         let trimmed = first_line.trim_start_matches('\u{1e}').trim();
         if !trimmed.is_empty() {
@@ -206,8 +188,9 @@ pub fn read(path: &Path, min: u8, max: u8, opts: &Options, out: &mut Spill) -> R
         }
     }
 
-    stats.features = interner.table.len() as u64;
-    Ok((interner.table, stats))
+    let table = interner.into_table();
+    stats.features = table.len() as u64;
+    Ok((table, stats))
 }
 
 fn process_line(line: &str, min: u8, max: u8, opts: &Options, batch: &mut Vec<Feature>, stats: &mut Stats) -> Result<()> {

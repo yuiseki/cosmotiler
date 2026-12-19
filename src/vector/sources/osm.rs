@@ -5,7 +5,7 @@
 //! disk and turns ways into tile pieces as it reads them. Kept in memory: the pieces, the ways of
 //! those relations and the coastlines (as coordinates), and the properties.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -15,9 +15,10 @@ use rayon::prelude::*;
 
 pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_open, contains};
 use crate::vector::geom::{Pt, Rect, signed_area};
+use crate::members::{CoastStore, MemberStore};
 use crate::nodes::NodeStore;
 use crate::spill::Spill;
-use crate::schema::{self, Class, Props, Tags};
+use crate::schema::{self, Class, Props, PropsInterner, PropsTable, Tags};
 use crate::tiler::{Piece, pieces_of, project_one};
 
 #[derive(Debug, Default)]
@@ -96,8 +97,8 @@ struct BlockOut {
     pieces: Vec<Piece>,
     props: Vec<Props>,
     across_faces: u64,
-    coastline: Vec<Vec<Pt>>,
-    members: Vec<(i64, Vec<Pt>)>,
+    coastline: Vec<Vec<[i32; 2]>>,
+    members: Vec<(i64, Vec<[i32; 2]>)>,
     ways: u64,
     missing: u64,
 }
@@ -115,30 +116,13 @@ fn cut_features(features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     }
 }
 
-/// Properties of all pieces in one table, without repeats.
-#[derive(Default)]
-struct Interner {
-    table: Vec<Props>,
-    ids: HashMap<Props, u32>,
-}
-
-impl Interner {
-    fn add(&mut self, mut pieces: Vec<Piece>, props: Vec<Props>, out: &mut Spill) -> Result<()> {
-        let map: Vec<u32> = props
-            .into_iter()
-            .map(|p| {
-                let n = self.table.len() as u32;
-                *self.ids.entry(p.clone()).or_insert_with(|| {
-                    self.table.push(p);
-                    n
-                })
-            })
-            .collect();
-        for (_, f) in pieces.iter_mut() {
-            f.props = map[f.props as usize];
-        }
-        out.add(pieces)
+/// Intern batch-local properties into a compact [`PropsInterner`] and spill pieces.
+fn intern_and_spill(interner: &mut PropsInterner, mut pieces: Vec<Piece>, props: Vec<Props>, out: &mut Spill) -> Result<()> {
+    let map: Vec<u32> = props.iter().map(|p| interner.intern(p)).collect();
+    for (_, f) in pieces.iter_mut() {
+        f.props = map[f.props as usize];
     }
+    out.add(pieces)
 }
 
 /// Read the PBF and cut everything into tile pieces of Norder `min` to `max`, spilled to `out`.
@@ -146,7 +130,7 @@ impl Interner {
 ///
 /// Node locations go to a file in `cache` (see [`NodeStore`]); ways are turned into pieces as
 /// they are read, so neither node locations nor way node lists stay in memory.
-pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(Vec<Props>, Stats)> {
+pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas.
     let t_p1 = Instant::now();
@@ -179,16 +163,26 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
     }
     let member_ways: HashSet<i64> = rels.iter().flat_map(|r| r.outer.iter().chain(&r.inner).copied()).collect();
     stats.timings.pass1_relations = t_p1.elapsed();
+    eprintln!(
+        "pass 1 done: {} relations ({} multipolygons, {} member ways) in {:.2?} {}",
+        stats.relations,
+        rels.len(),
+        member_ways.len(),
+        stats.timings.pass1_relations,
+        crate::mem()
+    );
 
     // Pass 2: nodes to the store, then ways straight to pieces.
     let mut writer = Some(NodeStore::create(cache)?);
     let mut store: Option<NodeStore> = None;
-    let mut interner = Interner::default();
-    let mut coastline: Vec<Vec<Pt>> = vec![];
-    let mut members: HashMap<i64, Vec<Pt>> = HashMap::new();
+    let mut interner = PropsInterner::default();
+    let mut coast_writer = CoastStore::create(cache)?;
+    let mut member_writer = MemberStore::create(cache)?;
     let mut b = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
     let mut reader = BlobReader::from_path(path)?;
     let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
+    let mut last_log = Instant::now();
+    const LOG_EVERY: Duration = Duration::from_secs(30);
     loop {
         let t_rd = Instant::now();
         let next = reader.next();
@@ -253,7 +247,7 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             }
             stats.nodes += v.len() as u64;
             w.append(&v)?;
-            interner.add(o.pieces, o.props, out)?;
+            intern_and_spill(&mut interner, o.pieces, o.props, out)?;
         }
         stats.timings.pass2_nodes_write += t_nw.elapsed();
         let has_ways = decoded.iter().any(|blk| blk.groups().any(|g| g.ways().next().is_some()));
@@ -264,10 +258,19 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             let t_fin = Instant::now();
             store = Some(w.finish()?);
             stats.timings.pass2_nodes_write += t_fin.elapsed();
+            eprintln!(
+                "pass 2 nodes done: {} nodes (read {:.2?}, extract {:.2?}, write {:.2?}) {}",
+                stats.nodes,
+                stats.timings.pass2_read_decode,
+                stats.timings.pass2_nodes_extract,
+                stats.timings.pass2_nodes_write,
+                crate::mem()
+            );
+            last_log = Instant::now();
         }
         let s = store.as_ref().unwrap();
-        let coords = |refs: &[i64], missing: &mut u64| -> Option<Vec<Pt>> {
-            let r: Option<Vec<Pt>> = refs.iter().map(|&r| s.get(r)).collect();
+        let raw_coords = |refs: &[i64], missing: &mut u64| -> Option<Vec<[i32; 2]>> {
+            let r: Option<Vec<[i32; 2]>> = refs.iter().map(|&r| s.get_raw(r)).collect();
             if r.is_none() {
                 *missing += 1;
             }
@@ -299,16 +302,19 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
                         if class.is_none() && !member && !coast {
                             continue;
                         }
-                        let Some(pts) = coords(&refs, &mut o.missing) else { continue };
-                        if member {
-                            o.members.push((w.id(), pts.clone()));
-                        }
-                        if coast {
-                            o.coastline.push(pts.clone());
-                        }
+                        let Some(raw) = raw_coords(&refs, &mut o.missing) else { continue };
                         if let Some((class, is_area)) = class {
+                            let pts: Vec<Pt> = raw.iter().map(|&[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7]).collect();
                             let geom = if is_area { Geom::Area(vec![(ccw(pts, true), vec![])]) } else { Geom::Line(pts) };
                             fs.push(Feature { class, geom });
+                        }
+                        if member && coast {
+                            o.members.push((w.id(), raw.clone()));
+                            o.coastline.push(raw);
+                        } else if member {
+                            o.members.push((w.id(), raw));
+                        } else if coast {
+                            o.coastline.push(raw);
                         }
                     }
                 }
@@ -322,11 +328,30 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
             stats.ways += o.ways;
             stats.across_faces += o.across_faces;
             stats.missing_nodes += o.missing;
-            coastline.extend(o.coastline);
-            members.extend(o.members);
-            interner.add(o.pieces, o.props, out)?;
+            for c in o.coastline {
+                coast_writer.append(&c)?;
+            }
+            for (id, pts) in o.members {
+                member_writer.append(id, &pts)?;
+            }
+            intern_and_spill(&mut interner, o.pieces, o.props, out)?;
         }
         stats.timings.pass2_ways_spill += t_ws.elapsed();
+        if last_log.elapsed() >= LOG_EVERY {
+            eprintln!(
+                "pass 2 progress: {} ways, {} pieces ({} MB spilled), {} member ways ({} pts), {} coastlines ({} pts), {} props {}",
+                stats.ways,
+                out.pieces,
+                out.bytes >> 20,
+                member_writer.len(),
+                member_writer.points(),
+                coast_writer.len(),
+                coast_writer.points(),
+                interner.len(),
+                crate::mem()
+            );
+            last_log = Instant::now();
+        }
         if done {
             break;
         }
@@ -335,83 +360,107 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
         store = Some(w.finish()?);
     }
     drop(store);
+    let members = member_writer.finish()?;
     eprintln!(
         "pass 2 done: kept {} relation member ways ({} points), {} coastline ways ({} points) {}",
         members.len(),
-        members.values().map(Vec::len).sum::<usize>(),
-        coastline.len(),
-        coastline.iter().map(Vec::len).sum::<usize>(),
+        members.points(),
+        coast_writer.len(),
+        coast_writer.points(),
         crate::mem()
     );
 
-    // Relations and earth, from what was kept.
-    let t_la = Instant::now();
-    let assembled: Vec<Option<Feature>> = rels
-        .into_par_iter()
-        .map(|r| {
-            let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
-                let parts: Option<Vec<Vec<Pt>>> = ids.iter().map(|id| members.get(id).cloned()).collect();
-                assemble(parts?)
-            };
-            let (Some(outer), Some(inner)) = (rings(&r.outer), rings(&r.inner)) else {
-                return None;
-            };
-            let mut polys: Vec<(Polygon, Rect)> = outer
-                .into_iter()
-                .map(|o| {
-                    let o = ccw(o, true);
-                    let bb = ring_bbox(&o);
-                    ((o, vec![]), bb)
-                })
-                .collect();
-            for h in inner {
-                let p0 = h[0];
-                // The hole goes to the outer ring that holds its first point.
-                if let Some((p, _)) = polys.iter_mut().find(|((o, _), bb)| p0[0] >= bb.x0 && p0[0] <= bb.x1 && p0[1] >= bb.y0 && p0[1] <= bb.y1 && contains(o, p0)) {
-                    p.1.push(ccw(h, false));
+    // Relations, in bounded chunks so assembled geometries do not accumulate in RAM on planet builds.
+    const REL_CHUNK: usize = 4096;
+    for chunk in rels.chunks(REL_CHUNK) {
+        let t_la = Instant::now();
+        let assembled: Vec<Option<Feature>> = chunk
+            .par_iter()
+            .map(|r| {
+                let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
+                    let parts: Option<Vec<Vec<Pt>>> = ids.iter().map(|&id| members.get(id)).collect();
+                    assemble(parts?)
+                };
+                let (Some(outer), Some(inner)) = (rings(&r.outer), rings(&r.inner)) else {
+                    return None;
+                };
+                let mut polys: Vec<(Polygon, Rect)> = outer
+                    .into_iter()
+                    .map(|o| {
+                        let o = ccw(o, true);
+                        let bb = ring_bbox(&o);
+                        ((o, vec![]), bb)
+                    })
+                    .collect();
+                for h in inner {
+                    let p0 = h[0];
+                    // The hole goes to the outer ring that holds its first point.
+                    if let Some((p, _)) = polys.iter_mut().find(|((o, _), bb)| p0[0] >= bb.x0 && p0[0] <= bb.x1 && p0[1] >= bb.y0 && p0[1] <= bb.y1 && contains(o, p0)) {
+                        p.1.push(ccw(h, false));
+                    }
                 }
+                Some(Feature { class: r.class.clone(), geom: Geom::Area(polys.into_iter().map(|(p, _)| p).collect()) })
+            })
+            .collect();
+        let mut batch_feats = Vec::with_capacity(assembled.len());
+        for f in assembled {
+            match f {
+                Some(feat) => batch_feats.push(feat),
+                None => stats.broken_relations += 1,
             }
-            Some(Feature { class: r.class, geom: Geom::Area(polys.into_iter().map(|(p, _)| p).collect()) })
-        })
-        .collect();
-    let mut late = Vec::with_capacity(assembled.len() + 1);
-    for f in assembled {
-        match f {
-            Some(feat) => late.push(feat),
-            None => stats.broken_relations += 1,
         }
+        stats.timings.late_assemble += t_la.elapsed();
+
+        let t_lc = Instant::now();
+        let outs: Vec<BlockOut> = batch_feats
+            .par_chunks(64)
+            .map(|fs| {
+                let mut o = BlockOut::default();
+                cut_features(fs, min, max, &mut o);
+                o
+            })
+            .collect();
+        stats.timings.late_cut += t_lc.elapsed();
+
+        let t_ls = Instant::now();
+        for o in outs {
+            stats.across_faces += o.across_faces;
+            intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+        }
+        stats.timings.late_spill += t_ls.elapsed();
     }
+    drop(rels);
     drop(members);
+
     // Land is made in the extract's bounds when the header has them: coastlines beyond are cut
     // away. Else in the box of the data.
+    let t_la = Instant::now();
     if let Some(h) = header_bounds(path)? {
         b = h;
     }
-    if b.x0 <= b.x1 {
+    let earth_feat = if b.x0 <= b.x1 {
+        let coastline = coast_writer.read_all()?;
         stats.coastlines = coastline.len() as u64;
         let (land, inside) = crate::coast::land_counted(coastline, &b, crate::coast::GAP);
         stats.coast_ends_inside = inside as u64;
-        late.push(Feature { class: schema::earth(), geom: Geom::Area(land) });
-    }
-    stats.timings.late_assemble = t_la.elapsed();
-    let t_lc = Instant::now();
-    let outs: Vec<BlockOut> = late
-        .par_chunks(64)
-        .map(|fs| {
-            let mut o = BlockOut::default();
-            cut_features(fs, min, max, &mut o);
-            o
-        })
-        .collect();
-    stats.timings.late_cut = t_lc.elapsed();
-    let t_ls = Instant::now();
-    for o in outs {
+        Some(Feature { class: schema::earth(), geom: Geom::Area(land) })
+    } else {
+        None
+    };
+    stats.timings.late_assemble += t_la.elapsed();
+    if let Some(earth) = earth_feat {
+        let t_lc = Instant::now();
+        let mut o = BlockOut::default();
+        cut_features(&[earth], min, max, &mut o);
+        stats.timings.late_cut += t_lc.elapsed();
+        let t_ls = Instant::now();
         stats.across_faces += o.across_faces;
-        interner.add(o.pieces, o.props, out)?;
+        intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+        stats.timings.late_spill += t_ls.elapsed();
     }
-    stats.timings.late_spill = t_ls.elapsed();
-    stats.features = interner.table.len() as u64;
-    Ok((interner.table, stats))
+    let table = interner.into_table();
+    stats.features = table.len() as u64;
+    Ok((table, stats))
 }
 
 /// The ring turned counter-clockwise (or clockwise) in longitude/latitude.

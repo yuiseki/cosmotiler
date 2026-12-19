@@ -102,3 +102,77 @@ fn props_at_strips_name_and_ref_below_name_min() {
     assert_eq!(high.r#ref.as_deref(), Some("E1"));
     assert_eq!(high.name_min, 0);
 }
+
+#[test]
+fn props_interner_deduplicates_roundtrips_and_grows() {
+    use equaltiles_builder_rs::schema::{Props, PropsInterner};
+
+    let mut interner = PropsInterner::default();
+    let p1 = Props {
+        kind: "highway".into(),
+        kind_detail: Some("motorway".into()),
+        name: Some("Tomei".into()),
+        name_min: 9,
+        r#ref: Some("E1".into()),
+        layer: Some(2),
+        is_bridge: true,
+        is_tunnel: false,
+    };
+    let p2 = Props {
+        kind: "highway".into(),
+        kind_detail: Some("motorway".into()),
+        name: Some(String::new()), // empty string must stay distinct from None
+        name_min: 9,
+        r#ref: None,
+        layer: None,
+        is_bridge: false,
+        is_tunnel: true,
+    };
+    let p3 = Props {
+        kind: "highway".into(),
+        kind_detail: Some("motorway".into()),
+        name: None,
+        name_min: 9,
+        r#ref: None,
+        layer: None,
+        is_bridge: false,
+        is_tunnel: true,
+    };
+
+    let id1 = interner.intern(&p1);
+    let id1_dup = interner.intern(&p1);
+    let id2 = interner.intern(&p2);
+    let id3 = interner.intern(&p3);
+    assert_eq!(id1, id1_dup);
+    assert_ne!(id1, id2);
+    assert_ne!(id2, id3);
+
+    // Insert enough distinct entries to trigger multiple hash table resizes.
+    let mut ids = Vec::new();
+    for i in 0..2000u32 {
+        let p = Props {
+            kind: "minor_road".into(),
+            kind_detail: None,
+            name: Some(format!("Street {i}")),
+            name_min: 11,
+            r#ref: if i % 3 == 0 { Some(format!("R{i}")) } else { None },
+            layer: if i % 5 == 0 { Some(-1) } else { None },
+            is_bridge: i % 7 == 0,
+            is_tunnel: i % 11 == 0,
+        };
+        let id = interner.intern(&p);
+        assert_eq!(interner.intern(&p), id);
+        ids.push((id, p));
+    }
+
+    let table = interner.into_table();
+    assert_eq!(table.len(), 2003);
+    assert_eq!(table.get(id1), p1);
+    assert_eq!(table.get(id2), p2);
+    assert_eq!(table.get(id3), p3);
+    assert_eq!(table.at(id1, 8), p1.at(8));
+    assert_eq!(table.at(id1, 9), p1.at(9));
+    for (id, p) in ids {
+        assert_eq!(table.get(id), p);
+    }
+}

@@ -9,7 +9,7 @@ pub mod vector;
 pub use crate::core::bundle as archive;
 pub use crate::core::hpx;
 pub use crate::vector::{geom, project, schema, spill, tiler};
-pub use crate::vector::sources::{coast, geojson, nodes, osm};
+pub use crate::vector::sources::{coast, geojson, members, nodes, osm};
 
 /// Resident, peak and anonymous memory of this process, from /proc (Linux), for logs.
 pub fn mem() -> String {
