@@ -74,6 +74,8 @@ pub const KEYS: &[&str] = &[
     "brunnel",
     "level",
     "indoor",
+    "capital",
+    "iso_a2",
     "name:af",
     "name:am",
     "name:ar",
@@ -159,6 +161,7 @@ pub const KEYS: &[&str] = &[
     "_partition",
     "_has_name",
     "_sort",
+    "_grid",
 ];
 
 /// The position of a key in [`KEYS`].

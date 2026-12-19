@@ -218,11 +218,18 @@ pub fn elevation(p: &mut Props, ele: Option<&str>) {
 /// kept in each cell, and with `rank`, each kept point given its place in its cell as `rank`
 /// (unless it has one).
 pub fn label_grid(features: Vec<TileFeature>, props: &mut TileProps<'_>, layer: u8, px: f64, limit: Option<usize>, rank: bool) -> Vec<TileFeature> {
-    if !features.iter().any(|f| f.layer == layer && matches!(f.geom, TileGeom::Point(_))) {
+    label_grid_of(features, props, layer, px, limit, rank.then_some(0), false)
+}
+
+/// [`label_grid`], with ranks from `rank_base + 1`, and with `marked` only over the points that
+/// have a `_grid` attribute (the others are left as they are and do not count).
+pub fn label_grid_of(features: Vec<TileFeature>, props: &mut TileProps<'_>, layer: u8, px: f64, limit: Option<usize>, rank_base: Option<i64>, marked: bool) -> Vec<TileFeature> {
+    let takes = |f: &TileFeature, p: &TileProps<'_>| f.layer == layer && matches!(f.geom, TileGeom::Point(_)) && (!marked || p.get(f.props).get("_grid").is_some());
+    if !features.iter().any(|f| takes(f, props)) {
         return features;
     }
     let cell = (px * 16.0).max(1.0);
-    let (mut points, mut out): (Vec<TileFeature>, Vec<TileFeature>) = features.into_iter().partition(|f| f.layer == layer && matches!(f.geom, TileGeom::Point(_)));
+    let (mut points, mut out): (Vec<TileFeature>, Vec<TileFeature>) = features.into_iter().partition(|f| takes(f, props));
     let sort = |f: &TileFeature, p: &TileProps<'_>| p.get(f.props).int("_sort").unwrap_or(0);
     points.sort_by_key(|f| std::cmp::Reverse(sort(f, props)));
     let mut counts: HashMap<(i64, i64), usize> = HashMap::new();
@@ -234,8 +241,8 @@ pub fn label_grid(features: Vec<TileFeature>, props: &mut TileProps<'_>, layer: 
         if limit.is_some_and(|l| *c > l) {
             continue;
         }
-        if rank && props.get(f.props).get("rank").is_none() {
-            let n = *c;
+        if let Some(base) = rank_base.filter(|_| props.get(f.props).get("rank").is_none()) {
+            let n = base as usize + *c;
             f.props = match ranked.get(&(f.props, n)) {
                 Some(id) => *id,
                 None => {
