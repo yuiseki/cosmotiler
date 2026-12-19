@@ -7,6 +7,8 @@ use crate::vector::schema::{Class, Draw, Made, Shape};
 
 /// Protomaps' simplification tolerance for water lines, in pixels.
 pub const PIXEL_TOLERANCE: f64 = 0.2;
+/// The smallest polygon Protomaps keeps of earth and water, in square pixels.
+pub const MIN_AREA: f64 = 1.0;
 
 /// The land made from coastlines.
 pub fn land() -> Class {

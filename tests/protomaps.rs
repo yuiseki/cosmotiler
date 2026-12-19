@@ -245,3 +245,27 @@ fn boundary_relations_are_areas_as_in_planetiler() {
     }
     assert!(pm.relation(&[("type", "route"), ("route", "bus"), ("name", "1")], polygon(area, NOWHERE)).is_empty());
 }
+
+#[test]
+fn small_polygons_and_holes_go_as_planetiler_extracts_them() {
+    use cosmotiler::protomaps::filter_polygons;
+    use cosmotiler::tiler::{TileFeature, TileGeom};
+    // Squares of side d pixels (16 units each).
+    let sq = |x: i32, d: i32| vec![[x, 0], [x + d * 16, 0], [x + d * 16, d * 16], [x, d * 16], [x, 0]];
+    let water = LAYERS.iter().position(|l| *l == "water").unwrap() as u8;
+    let roads = LAYERS.iter().position(|l| *l == "roads").unwrap() as u8;
+    let fs = vec![
+        TileFeature { layer: water, props: 0, geom: TileGeom::Polygons(vec![(sq(0, 4)), sq(200, 1)].into_iter().map(|o| vec![o]).collect()) },
+        TileFeature { layer: water, props: 1, geom: TileGeom::Polygons(vec![vec![sq(400, 1)]]) },
+        TileFeature { layer: roads, props: 2, geom: TileGeom::Polygons(vec![vec![sq(600, 1)]]) },
+        // A hole of 1 px² is not larger than 1: it goes; one of 4 px² stays.
+        TileFeature { layer: water, props: 3, geom: TileGeom::Polygons(vec![vec![sq(1000, 10), sq(1016, 1), sq(1100, 2)]]) },
+    ];
+    let out = filter_polygons(fs, "water", 1.0);
+    assert_eq!(out.len(), 3);
+    let TileGeom::Polygons(ps) = &out[0].geom else { panic!() };
+    assert_eq!(ps.len(), 1);
+    assert_eq!(out[1].layer, roads);
+    let TileGeom::Polygons(ps) = &out[2].geom else { panic!() };
+    assert_eq!(ps[0].len(), 2);
+}

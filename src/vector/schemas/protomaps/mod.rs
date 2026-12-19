@@ -118,6 +118,60 @@ pub(crate) fn merge_lines(features: Vec<TileFeature>, layer_name: &str, opts: Li
     out
 }
 
+/// A ring's area in square pixels of a 256-pixel tile.
+fn ring_px2(r: &[[i32; 2]]) -> f64 {
+    let n = r.len();
+    let twice: i64 = (0..n).map(|i| r[i][0] as i64 * r[(i + 1) % n][1] as i64 - r[(i + 1) % n][0] as i64 * r[i][1] as i64).sum();
+    (twice as f64 / 2.0).abs() / 256.0
+}
+
+/// A ring's box, in square pixels.
+fn box_px2(r: &[[i32; 2]]) -> f64 {
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for p in r {
+        (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+    }
+    if x0 > x1 { 0.0 } else { (x1 - x0) as f64 * (y1 - y0) as f64 / 256.0 }
+}
+
+/// The polygons of a layer as Planetiler's `FeatureMerge.extractPolygons` keeps them after a
+/// merge: those whose outer ring is larger than `min_area` square pixels, with the holes larger
+/// than it (it compares holes with the same value).
+pub fn filter_polygons(features: Vec<TileFeature>, layer_name: &str, min_area: f64) -> Vec<TileFeature> {
+    keep_polygons(features, layer_name, |poly| {
+        if ring_px2(&poly[0]) <= min_area {
+            return None;
+        }
+        let mut p = vec![poly[0].clone()];
+        p.extend(poly[1..].iter().filter(|h| ring_px2(h) > min_area).cloned());
+        Some(p)
+    })
+}
+
+/// The polygons of a layer whose box is at least `min_area` square pixels, as Protomaps'
+/// `Area.filterArea` (which measures a feature's box: here each polygon's).
+pub fn filter_boxes(features: Vec<TileFeature>, layer_name: &str, min_area: f64) -> Vec<TileFeature> {
+    keep_polygons(features, layer_name, |poly| (min_area <= 0.0 || box_px2(&poly[0]) >= min_area).then(|| poly.clone()))
+}
+
+fn keep_polygons(features: Vec<TileFeature>, layer_name: &str, keep: impl Fn(&Vec<Vec<[i32; 2]>>) -> Option<Vec<Vec<[i32; 2]>>>) -> Vec<TileFeature> {
+    let l = layer(layer_name);
+    let mut out = Vec::with_capacity(features.len());
+    for mut f in features {
+        if f.layer == l
+            && let TileGeom::Polygons(ps) = &f.geom
+        {
+            let kept: Vec<_> = ps.iter().filter_map(&keep).collect();
+            if kept.is_empty() {
+                continue;
+            }
+            f.geom = TileGeom::Polygons(kept);
+        }
+        out.push(f);
+    }
+    out
+}
+
 pub struct Protomaps {
     qrank: OnceLock<QRank>,
 }
@@ -209,6 +263,22 @@ impl Schema for Protomaps {
         let _ = max_zoom;
         let mut fs = roads::tile(zoom, features, props);
         fs = merge_lines(fs, "water", LineMerge::line_strings(0.5, earth::PIXEL_TOLERANCE));
+        // Planetiler's mergeNearbyPolygons without the merging: what it then keeps by area.
+        fs = filter_polygons(fs, "water", earth::MIN_AREA);
+        fs = filter_polygons(fs, "earth", earth::MIN_AREA);
+        fs = filter_polygons(fs, "landcover", 1.0);
+        if zoom < 15 {
+            let min = match zoom {
+                ..=5 => 800.0,
+                6 => 600.0,
+                _ => 400.0,
+            } / 256.0;
+            fs = filter_boxes(fs, "landuse", min);
+            if zoom <= 6 {
+                fs = filter_polygons(fs, "landuse", 3.125);
+            }
+            fs = filter_polygons(fs, "buildings", 3.125);
+        }
         fs = merge_lines(fs, "boundaries", LineMerge::line_strings(0.0, if zoom < 6 { 0.2 } else { 0.4 }));
         fs = buildings::tile(zoom, fs, props);
         fs = pois::tile(zoom, fs, props);
