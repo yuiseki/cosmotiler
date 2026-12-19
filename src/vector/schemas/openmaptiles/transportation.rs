@@ -1,0 +1,451 @@
+//! `transportation`: roads, paths, railways, aerial ways, ferries, and pedestrian areas, bridges
+//! and piers as polygons.
+//!
+//! Route relations (`route=road|hiking`) give a road its network and a path its rank. Not yet
+//! here: the British and Irish networks Planetiler infers from `ref` inside those countries, the
+//! promotion of short trunk segments to zoom 5, and the merging of lines below zoom 14.
+
+use super::util::{brunnel, truthy, v};
+use super::{Geom, layer};
+use crate::vector::props::Props;
+use crate::vector::schema::{Class, Draw, Made, Member, Shape};
+
+/// A route relation as Planetiler reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route<'a> {
+    pub network_type: Option<u8>,
+    pub network: Option<&'a str>,
+    pub r#ref: &'a str,
+    pub name: Option<&'a str>,
+    pub colour: Option<&'a str>,
+    pub rank: i64,
+}
+
+/// Network types in Planetiler's order.
+pub const NETWORKS: [&str; 14] = [
+    "us-interstate",
+    "us-highway",
+    "us-state",
+    "ca-transcanada",
+    "ca-provincial-arterial",
+    "ca-provincial",
+    "gb-motorway",
+    "gb-trunk",
+    "gb-primary",
+    "ie-motorway",
+    "ie-national",
+    "ie-regional",
+    "e-road",
+    "a-road",
+];
+fn nt(name: &str) -> u8 {
+    NETWORKS.iter().position(|n| *n == name).unwrap() as u8
+}
+
+/// Whether a relation is a route whose member ways are read with it.
+pub fn reads(t: &[(&str, &str)]) -> bool {
+    route(t).is_some()
+}
+
+pub fn route<'a>(t: &[(&'a str, &'a str)]) -> Option<Route<'a>> {
+    if !matches!(v(t, "route"), Some("road" | "hiking")) {
+        return None;
+    }
+    let network = v(t, "network");
+    let r = v(t, "ref");
+    let chars = |s: &str| s.encode_utf16().count();
+    let network_type = match (network, r) {
+        (Some("US:I"), _) => Some(nt("us-interstate")),
+        (Some("US:US"), _) => Some(nt("us-highway")),
+        (Some(n), _) if n.len() == 5 && n.starts_with("US:") => Some(nt("us-state")),
+        (Some(n), _) if n.starts_with("CA:transcanada") => Some(nt("ca-transcanada")),
+        (Some("CA:QC:A"), _) => Some(nt("ca-provincial-arterial")),
+        (Some("CA:ON:primary"), r) => {
+            if r.is_some_and(|r| r.len() == 3 && r.starts_with('4')) || r == Some("QEW") {
+                Some(nt("ca-provincial-arterial"))
+            } else {
+                Some(nt("ca-provincial"))
+            }
+        }
+        (Some("CA:MB:PTH"), Some("75")) => Some(nt("ca-provincial-arterial")),
+        (Some("CA:AB:primary"), Some("2" | "3" | "4")) => Some(nt("ca-provincial-arterial")),
+        (Some("CA:BC"), Some("3" | "5" | "99")) => Some(nt("ca-provincial-arterial")),
+        (Some(n), _) if n.starts_with("CA:") && (chars(n) == 5 || (chars(n) >= 6 && n.chars().nth(5) == Some(':'))) => Some(nt("ca-provincial")),
+        _ => None,
+    };
+    let rank = match network.unwrap_or("") {
+        "iwn" | "nwn" | "rwn" => 1,
+        "lwn" => 2,
+        _ if v(t, "osmc:symbol").is_some() || v(t, "colour").is_some() => 2,
+        _ => 3,
+    };
+    if network.is_none() && rank >= 3 {
+        return None;
+    }
+    Some(Route {
+        network_type,
+        network,
+        r#ref: r.unwrap_or(""),
+        name: v(t, "name").filter(|s| !s.is_empty()),
+        colour: v(t, "colour").filter(|s| !s.is_empty()).or(v(t, "ref:colour").filter(|s| !s.is_empty())),
+        rank,
+    })
+}
+
+/// The distinct routes a way belongs to, in Planetiler's order (network type, network, length
+/// and text of `ref`).
+pub fn routes<'a>(rels: &[Member<'a>]) -> Vec<Route<'a>> {
+    let mut out: Vec<Route<'a>> = vec![];
+    for r in rels.iter().filter_map(|m| route(m.tags)) {
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out.sort_by(|a, b| {
+        let k = |r: &Route<'a>| -> (i32, &'a str, usize, &'a str) { (r.network_type.map_or(u8::MAX as i32 + 1, |n| n as i32), r.network.unwrap_or(""), r.r#ref.encode_utf16().count(), r.r#ref) };
+        k(a).cmp(&k(b))
+    });
+    out
+}
+
+/// The class of a road, path or construction, from OpenMapTiles' mapping.
+pub fn highway_class(t: &[(&str, &str)]) -> Option<&'static str> {
+    let hw = v(t, "highway");
+    let pt = v(t, "public_transport");
+    if hw.is_some_and(|s| !s.is_empty()) || pt.is_some_and(|s| !s.is_empty()) {
+        let base = |h: Option<&str>| -> Option<&'static str> {
+            Some(match h? {
+                "motorway" | "motorway_link" => "motorway",
+                "trunk" | "trunk_link" => "trunk",
+                "primary" | "primary_link" => "primary",
+                "secondary" | "secondary_link" => "secondary",
+                "tertiary" | "tertiary_link" => "tertiary",
+                "unclassified" | "residential" | "living_street" | "road" => "minor",
+                "pedestrian" | "path" | "footway" | "cycleway" | "steps" | "bridleway" | "corridor" => "path",
+                "service" => "service",
+                "track" => "track",
+                "raceway" => "raceway",
+                "busway" => "busway",
+                "bus_guideway" => "bus_guideway",
+                "shipway" => "ferry",
+                _ => return None,
+            })
+        };
+        if let Some(c) = base(hw) {
+            return Some(c);
+        }
+        if pt == Some("platform") {
+            return Some("path");
+        }
+        if hw == Some("construction") {
+            let c = v(t, "construction");
+            return Some(match c.unwrap_or("") {
+                "motorway" | "motorway_link" => "motorway_construction",
+                "trunk" | "trunk_link" => "trunk_construction",
+                "primary" | "primary_link" => "primary_construction",
+                "secondary" | "secondary_link" => "secondary_construction",
+                "tertiary" | "tertiary_link" => "tertiary_construction",
+                "" | "unclassified" | "residential" | "living_street" | "road" => "minor_construction",
+                "pedestrian" | "path" | "footway" | "cycleway" | "steps" | "bridleway" | "corridor" => "path_construction",
+                _ if pt == Some("platform") => "path_construction",
+                "service" => "service_construction",
+                "track" => "track_construction",
+                "raceway" => "raceway_construction",
+                _ => return None,
+            });
+        }
+        None
+    } else {
+        match v(t, "man_made") {
+            Some("bridge") => Some("bridge"),
+            Some("pier") => Some("pier"),
+            _ => None,
+        }
+    }
+}
+
+pub fn highway_subclass<'a>(class: &str, t: &[(&'a str, &'a str)]) -> Option<&'a str> {
+    if class == "path" { v(t, "public_transport").filter(|s| !s.is_empty()).or(v(t, "highway")) } else { None }
+}
+
+fn service(s: Option<&str>) -> Option<&'static str> {
+    ["spur", "yard", "siding", "crossover", "driveway", "alley", "parking_aisle"].into_iter().find(|x| Some(*x) == s)
+}
+
+fn surface(s: Option<&str>) -> Option<&'static str> {
+    const UNPAVED: [&str; 20] = [
+        "unpaved", "compacted", "dirt", "earth", "fine_gravel", "grass", "grass_paver", "gravel", "gravel_turf", "ground", "ice", "mud", "pebblestone", "salt", "sand", "snow", "woodchips", "rock", "clay", "laterite",
+    ];
+    const PAVED: [&str; 12] = ["paved", "asphalt", "cobblestone", "concrete", "concrete:lanes", "concrete:plates", "metal", "paving_stones", "sett", "unhewn_cobblestone", "wood", "grade1"];
+    let s = s?;
+    if PAVED.contains(&s) {
+        Some("paved")
+    } else if UNPAVED.contains(&s) {
+        Some("unpaved")
+    } else {
+        None
+    }
+}
+
+/// imposm3's direction: 1 for yes/true/1, -1 for -1, otherwise 0.
+fn direction(s: Option<&str>) -> i64 {
+    match s {
+        Some("yes" | "true" | "1") => 1,
+        Some("-1") => -1,
+        _ => 0,
+    }
+}
+
+fn long(t: &[(&str, &str)], k: &str) -> i64 {
+    v(t, k).and_then(|x| x.trim().parse::<i64>().ok()).unwrap_or(0)
+}
+
+fn min_zoom_for_class(class: &str) -> Option<u8> {
+    Some(match class {
+        "path" | "track" => 14,
+        "service" | "minor" => 13,
+        "raceway" => 12,
+        "tertiary" | "busway" | "bus_guideway" => 11,
+        "secondary" => 9,
+        "primary" => 7,
+        "trunk" => 6,
+        "motorway" => 4,
+        _ => return None,
+    })
+}
+
+fn line(p: Props, min: u8) -> (Class, Draw) {
+    (Class { layer: layer("transportation"), props: p, min, max: u8::MAX, min_px: None }, Draw::Line)
+}
+
+fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], out: &mut Made) {
+    if truthy(t, "area") {
+        return;
+    }
+    let Some(class) = highway_class(t) else { return };
+    let hw = v(t, "highway");
+    let link = |h: Option<&str>| h.is_some_and(|h| h.ends_with("_link"));
+    let route_rank = routes.iter().map(|r| r.rank).fold(3, i64::min);
+    let networks = || routes.iter().filter_map(|r| r.network_type);
+    let z5_trunk_networks = ["ca-transcanada", "ca-provincial-arterial", "us-interstate", "us-highway", "gb-motorway", "gb-trunk", "ie-motorway", "ie-national", "e-road", "a-road"].map(nt);
+    let z5_motorway_networks = [nt("gb-trunk"), nt("us-highway")];
+    let with_network_for_z4 = || networks().filter(|n| !z5_motorway_networks.contains(n)).any(|n| z5_trunk_networks.contains(&n));
+    let base = class.strip_suffix("_construction").unwrap_or(class);
+    let mut min = if v(t, "man_made") == Some("pier") {
+        Some(13)
+    } else if matches!(hw, Some("residential" | "unclassified")) {
+        Some(12)
+    } else {
+        match base {
+            "service" => Some(if matches!(service(v(t, "service")), Some("parking_aisle" | "driveway")) { 14 } else { 13 }),
+            "track" | "path" => Some(if route_rank == 1 {
+                12
+            } else if v(t, "name").is_some_and(|s| !s.is_empty()) || route_rank <= 2 || v(t, "sac_scale").is_some_and(|s| !s.is_empty()) {
+                13
+            } else {
+                14
+            }),
+            "trunk" => {
+                let z5 = hw == Some("trunk") && networks().any(|n| z5_trunk_networks.contains(&n));
+                if z5 && with_network_for_z4() { min_zoom_for_class("motorway") } else if z5 { Some(5) } else { min_zoom_for_class("trunk") }
+            }
+            "motorway" => {
+                if networks().next().is_none() || with_network_for_z4() {
+                    min_zoom_for_class("motorway")
+                } else {
+                    Some(5)
+                }
+            }
+            other => min_zoom_for_class(other),
+        }
+    };
+    if link(hw) || link(v(t, "construction")) {
+        min = min.map(|m| m.max(9));
+    }
+    let Some(min) = min else { return };
+    let ramp_tag = truthy(t, "ramp");
+    let expressway = truthy(t, "expressway") && hw != Some("motorway") && !(ramp_tag || link(hw));
+    let mut p = Props::new().with("class", class);
+    if let Some(s) = highway_subclass(class, t) {
+        p.set("subclass", s, 0);
+    }
+    if let Some(n) = routes.first().and_then(|r| r.network_type) {
+        p.set("network", NETWORKS[n as usize], 0);
+    }
+    if let Some(b) = brunnel(truthy(t, "bridge"), truthy(t, "tunnel"), truthy(t, "ford")) {
+        p.set("brunnel", b, 0);
+    }
+    if expressway {
+        p.set("expressway", 1i64, 8);
+    }
+    let l = long(t, "layer");
+    if l != 0 {
+        p.set("layer", l, 9);
+    }
+    for k in ["bicycle", "foot", "horse", "mtb_scale"] {
+        if let Some(x) = v(t, k).filter(|s| !s.is_empty()) {
+            p.set(k, x, 9);
+        }
+    }
+    if matches!(hw, Some("path" | "footway" | "cycleway" | "bridleway")) {
+        let official = match v(t, "informal") {
+            Some("yes") => Some(0i64),
+            Some("no") => Some(1),
+            _ if v(t, "operator").is_some_and(|s| !s.is_empty()) => Some(1),
+            _ => None,
+        };
+        if let Some(o) = official {
+            p.set("official", o, 9);
+        }
+    }
+    if matches!(v(t, "access"), Some("private" | "no")) {
+        p.set("access", "no", 9);
+    }
+    if truthy(t, "toll") {
+        p.set("toll", 1i64, 9);
+    }
+    // ramp: from zoom 9 for links, from 12 also for ramp=yes (always, for roads from zoom 12).
+    if min >= 12 {
+        if link(hw) || ramp_tag {
+            p.set("ramp", 1i64, 0);
+        }
+    } else if link(hw) {
+        p.set("ramp", 1i64, 9);
+    } else if ramp_tag {
+        p.set("ramp", 1i64, 12);
+    }
+    if let Some(s) = service(v(t, "service")) {
+        p.set("service", s, 12);
+    }
+    let oneway = direction(v(t, "oneway"));
+    if oneway != 0 {
+        p.set("oneway", oneway, 12);
+    }
+    if let Some(s) = surface(v(t, "surface").or(v(t, "tracktype"))) {
+        p.set("surface", s, 12);
+    }
+    if matches!(hw, Some("footway" | "steps")) {
+        if let Some(lv) = v(t, "level").and_then(|x| x.trim().parse::<i64>().ok()) {
+            p.set("level", lv, 0);
+        }
+        if truthy(t, "indoor") {
+            p.set("indoor", 1i64, 0);
+        }
+    }
+    out.push(line(p, min));
+}
+
+fn railway_line(t: &[(&str, &str)], out: &mut Made) {
+    let rw = v(t, "railway");
+    let class = match rw {
+        Some("rail" | "narrow_gauge" | "preserved" | "funicular") => "rail",
+        Some("subway" | "light_rail" | "monorail" | "tram") => "transit",
+        _ => return,
+    };
+    let svc = v(t, "service").filter(|s| !s.is_empty());
+    let min = if svc.is_some() {
+        14
+    } else if rw == Some("rail") {
+        if v(t, "usage") == Some("main") { 8 } else { 10 }
+    } else if rw == Some("narrow_gauge") {
+        10
+    } else if rw == Some("light_rail") {
+        11
+    } else {
+        14
+    };
+    let mut p = Props::new().with("class", class).with("subclass", rw.unwrap());
+    if let Some(s) = service(svc) {
+        p.set("service", s, 0);
+    }
+    if truthy(t, "ramp") {
+        p.set("ramp", 1i64, 0);
+    }
+    if let Some(b) = brunnel(truthy(t, "bridge"), truthy(t, "tunnel"), truthy(t, "ford")) {
+        p.set("brunnel", b, 10);
+    }
+    let l = long(t, "layer");
+    if l != 0 {
+        p.set("layer", l, 9);
+    }
+    out.push(line(p, min));
+}
+
+/// Attributes common to aerial ways and ferries.
+fn other_line(t: &[(&str, &str)], mut p: Props, min: u8, oneway: bool) -> (Class, Draw) {
+    if let Some(s) = service(v(t, "service")) {
+        p.set("service", s, 0);
+    }
+    if oneway {
+        let o = direction(v(t, "oneway"));
+        if o != 0 {
+            p.set("oneway", o, 0);
+        }
+    }
+    if truthy(t, "ramp") {
+        p.set("ramp", 1i64, 0);
+    }
+    if let Some(b) = brunnel(truthy(t, "bridge"), truthy(t, "tunnel"), truthy(t, "ford")) {
+        p.set("brunnel", b, 0);
+    }
+    let l = long(t, "layer");
+    if l != 0 {
+        p.set("layer", l, 0);
+    }
+    line(p, min)
+}
+
+pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], out: &mut Made) {
+    match g {
+        Geom::Line => {
+            let highway = matches!(
+                v(t, "highway"),
+                Some(
+                    "motorway" | "motorway_link" | "trunk" | "trunk_link" | "primary" | "primary_link" | "secondary" | "secondary_link" | "tertiary" | "tertiary_link" | "unclassified" | "residential" | "living_street" | "road" | "pedestrian" | "path" | "footway" | "cycleway" | "steps" | "bridleway" | "corridor" | "service" | "track" | "raceway" | "busway" | "bus_guideway" | "construction"
+                )
+            ) || v(t, "public_transport") == Some("platform")
+                || v(t, "man_made") == Some("pier")
+                || matches!(v(t, "service"), Some("driveway" | "parking_aisle"));
+            // A closed pier is drawn as a polygon.
+            let pier_polygon = v(t, "man_made") == Some("pier") && shape.polygon;
+            if highway && !pier_polygon {
+                highway_line(t, &routes(rels), out);
+            }
+            railway_line(t, out);
+            if matches!(v(t, "aerialway"), Some("chair_lift" | "drag_lift" | "platter" | "t-bar" | "gondola" | "cable_car" | "j-bar" | "mixed_lift")) {
+                let p = Props::new().with("class", "aerialway").with("subclass", v(t, "aerialway").unwrap());
+                out.push(other_line(t, p, 12, true));
+            }
+            if v(t, "route") == Some("ferry") {
+                out.push(other_line(t, Props::new().with("class", "ferry"), 4, false));
+            }
+        }
+        Geom::Polygon => {
+            let hw = v(t, "highway");
+            let man_made = v(t, "man_made");
+            let mapped = matches!(hw, Some("path" | "cycleway" | "bridleway" | "footway" | "corridor" | "pedestrian" | "steps")) || v(t, "public_transport") == Some("platform") || matches!(man_made, Some("bridge" | "pier"));
+            if !mapped {
+                return;
+            }
+            let l = long(t, "layer");
+            if !(matches!(man_made, Some("bridge" | "pier")) || (!shape.line && l >= 0)) {
+                return;
+            }
+            // Planetiler's class here ignores `construction`.
+            let t2: Vec<(&str, &str)> = t.iter().copied().filter(|(k, _)| *k != "construction").collect();
+            let Some(class) = highway_class(&t2) else { return };
+            let mut p = Props::new().with("class", class);
+            if let Some(s) = highway_subclass(class, t) {
+                p.set("subclass", s, 0);
+            }
+            if man_made == Some("bridge") {
+                p.set("brunnel", "bridge", 0);
+            }
+            if l != 0 {
+                p.set("layer", l, 0);
+            }
+            out.push((Class { layer: layer("transportation"), props: p, min: 13, max: u8::MAX, min_px: None }, Draw::Polygon));
+        }
+        Geom::Point => {}
+    }
+}

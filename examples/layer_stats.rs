@@ -7,7 +7,7 @@
 //!
 //! With two archives it prints, per layer, the features at each zoom and of each value of the keys,
 //! in both, with the ratio of the first to the second: the measure a schema is brought to agree
-//! with another tiler's output by. `--parts` counts the parts of multi-geometries one by one, so
+//! with another tiler's output by (`--zoom z` for one zoom only; `--length` compares lines by their length in pixels). `--parts` counts the parts of multi-geometries one by one, so
 //! that tilers that merge features differently can be compared.
 
 use std::collections::{BTreeMap, HashMap};
@@ -105,12 +105,15 @@ struct Stats {
     by_value: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-fn stats(path: &str, keys: &[String], parts: bool, buffer: bool) -> Result<Stats> {
+fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8>, length: bool) -> Result<Stats> {
     let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
     let (ts, comp, data) = tiles(&b)?;
     let mut decoded: HashMap<u64, FeatureCollection> = HashMap::new();
     let mut s = Stats::default();
     for (z, off, len) in ts {
+        if zoom.is_some_and(|only| only as u64 != z as u64) {
+            continue;
+        }
         if !decoded.contains_key(&off) {
             let raw = inflate(&b[(data + off) as usize..(data + off + len) as usize], comp)?;
             let mut parser = Parser::default();
@@ -150,7 +153,28 @@ fn stats(path: &str, keys: &[String], parts: bool, buffer: bool) -> Result<Stats
             if k == 0 {
                 continue;
             }
-            let n = if parts { k } else { 1 };
+            // With --length, lines count by their length in pixels inside the tile (each segment
+            // by its middle), and other geometries not at all.
+            let seg_px = |l: &geo_types::LineString<i32>| -> f64 {
+                l.0.windows(2)
+                    .filter(|w| {
+                        let (mx, my) = ((w[0].x + w[1].x) / 2, (w[0].y + w[1].y) / 2);
+                        buffer || ((0..extent).contains(&mx) && (0..extent).contains(&my))
+                    })
+                    .map(|w| (((w[1].x - w[0].x) as f64).powi(2) + ((w[1].y - w[0].y) as f64).powi(2)).sqrt() * 256.0 / extent as f64)
+                    .sum()
+            };
+            let n = if length {
+                match &f.geometry {
+                    G::LineString(l) => seg_px(l).round() as u64,
+                    G::MultiLineString(m) => m.0.iter().map(seg_px).sum::<f64>().round() as u64,
+                    _ => continue,
+                }
+            } else if parts {
+                k
+            } else {
+                1
+            };
             *s.by_zoom.entry(layer.clone()).or_default().entry(z).or_default() += n;
             let vals = s.by_value.entry(layer).or_default();
             for k in keys {
@@ -174,12 +198,19 @@ fn main() -> Result<()> {
     let mut files = vec![];
     let mut parts = false;
     let mut buffer = false;
+    let mut zoom: Option<u8> = None;
+    let mut length = false;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--parts" {
             parts = true;
         } else if args[i] == "--with-buffer" {
             buffer = true;
+        } else if args[i] == "--length" {
+            length = true;
+        } else if args[i] == "--zoom" {
+            zoom = Some(args.get(i + 1).context("--zoom z")?.parse()?);
+            i += 1;
         } else if args[i] == "--keys" {
             keys = args.get(i + 1).context("--keys a,b")?.split(',').map(str::to_string).collect();
             i += 1;
@@ -188,9 +219,9 @@ fn main() -> Result<()> {
         }
         i += 1;
     }
-    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer]")?, &keys, parts, buffer)?;
+    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer] [--zoom z] [--length]")?, &keys, parts, buffer, zoom, length)?;
     let b = match files.get(1) {
-        Some(p) => stats(p, &keys, parts, buffer)?,
+        Some(p) => stats(p, &keys, parts, buffer, zoom, length)?,
         None => Stats::default(),
     };
     let layers: std::collections::BTreeSet<&String> = a.by_zoom.keys().chain(b.by_zoom.keys()).collect();

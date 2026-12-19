@@ -20,6 +20,7 @@ mod mountain_peak;
 mod park;
 mod place;
 mod poi;
+mod transportation;
 mod water;
 pub mod water_name;
 mod waterway;
@@ -63,7 +64,7 @@ pub(crate) enum Geom {
 }
 
 /// Every layer, given an object's tags and what it is drawn as, adds what it makes of it.
-fn each(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
+fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], out: &mut Made) {
     aeroway::make(t, g, out);
     building::make(t, g, out);
     aerodrome_label::make(t, g, out);
@@ -78,6 +79,10 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
     poi::make(t, g, shape, out);
     place::make(t, g, shape, out);
     boundary::make(t, g, out);
+    transportation::make(t, g, shape, rels, out);
+    if g == Geom::Line && !rels.is_empty() {
+        boundary::way_in(t, g, rels, out);
+    }
 }
 
 /// The OpenMapTiles schema.
@@ -92,33 +97,29 @@ impl Schema for OpenMapTiles {
     }
     fn node(&self, t: &[(&str, &str)]) -> Made {
         let mut out = vec![];
-        each(t, Geom::Point, Shape::point(), &mut out);
+        each(t, Geom::Point, Shape::point(), &[], &mut out);
         out
     }
     fn way(&self, t: &[(&str, &str)], shape: Shape) -> Made {
-        let mut out = vec![];
-        if shape.polygon {
-            each(t, Geom::Polygon, shape, &mut out);
-        }
-        if shape.line {
-            each(t, Geom::Line, shape, &mut out);
-        }
-        out
+        self.way_in(t, shape, &[])
     }
     fn reads_members(&self, t: &[(&str, &str)]) -> bool {
-        boundary::reads(t)
+        boundary::reads(t) || transportation::reads(t)
     }
     fn way_in(&self, t: &[(&str, &str)], shape: Shape, rels: &[Member<'_>]) -> Made {
-        let mut out = self.way(t, shape);
-        if shape.line && !rels.is_empty() {
-            boundary::way_in(t, Geom::Line, rels, &mut out);
+        let mut out = vec![];
+        if shape.polygon {
+            each(t, Geom::Polygon, shape, rels, &mut out);
+        }
+        if shape.line {
+            each(t, Geom::Line, shape, rels, &mut out);
         }
         out
     }
     fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
         let mut out = vec![];
         if matches!(util::v(t, "type"), Some("multipolygon" | "boundary")) {
-            each(t, Geom::Polygon, shape, &mut out);
+            each(t, Geom::Polygon, shape, &[], &mut out);
         }
         out
     }
