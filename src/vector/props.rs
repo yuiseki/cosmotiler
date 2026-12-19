@@ -72,6 +72,8 @@ pub const KEYS: &[&str] = &[
     "rank",
     "intermittent",
     "brunnel",
+    "level",
+    "indoor",
     "name:af",
     "name:am",
     "name:ar",

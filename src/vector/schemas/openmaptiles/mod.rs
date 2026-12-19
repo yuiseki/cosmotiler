@@ -17,8 +17,9 @@ mod landcover;
 mod landuse;
 mod mountain_peak;
 mod park;
+mod poi;
 mod water;
-mod water_name;
+pub mod water_name;
 mod waterway;
 pub mod util;
 
@@ -72,6 +73,7 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
     water::make(t, g, out);
     waterway::make(t, g, out);
     water_name::make(t, g, shape, out);
+    poi::make(t, g, shape, out);
 }
 
 /// The OpenMapTiles schema.
@@ -121,6 +123,7 @@ impl Schema for OpenMapTiles {
             fs = util::label_grid(fs, props, layer("mountain_peak"), 100.0, Some(5), true);
         }
         let _ = max_zoom;
-        util::label_grid(fs, props, layer("park"), 100.0, None, true)
+        fs = util::label_grid(fs, props, layer("park"), 100.0, None, true);
+        util::label_grid(fs, props, layer("poi"), 64.0, None, true)
     }
 }
