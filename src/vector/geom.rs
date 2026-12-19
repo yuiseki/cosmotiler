@@ -443,6 +443,17 @@ fn clip_segment_closed(a: Pt, b: Pt, r: &Rect) -> Option<(Pt, Pt)> {
 
 /// Join way pieces end to end into closed rings. None if a ring cannot be closed.
 pub fn assemble(parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
+    join_rings(parts, false)
+}
+
+/// Join way pieces end to end into closed rings, leaving out the chains that do not close, as
+/// Planetiler builds multipolygons (`OsmMultipolygon`: "discard unclosed rings"), as of an
+/// extract that holds some of a relation's ways.
+pub fn assemble_closed(parts: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    join_rings(parts, true).unwrap_or_default()
+}
+
+fn join_rings(parts: Vec<Vec<Pt>>, drop_open: bool) -> Option<Vec<Vec<Pt>>> {
     let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
     let mut parts: Vec<Option<Vec<Pt>>> = parts.into_iter().map(Some).collect();
     let mut by_end: HashMap<(u64, u64), Vec<usize>> = HashMap::with_capacity(parts.len() * 2);
@@ -457,13 +468,16 @@ pub fn assemble(parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
         }
     }
     let mut rings = vec![];
-    for i in (0..parts.len()).rev() {
+    'ring: for i in (0..parts.len()).rev() {
         let Some(mut ring) = parts[i].take() else { continue };
         while ring.first() != ring.last() {
             let end = *ring.last()?;
-            let j = by_end
-                .get(&key(&end))
-                .and_then(|v| v.iter().copied().find(|&j| parts[j].is_some()))?;
+            let Some(j) = by_end.get(&key(&end)).and_then(|v| v.iter().copied().find(|&j| parts[j].is_some())) else {
+                if drop_open {
+                    continue 'ring;
+                }
+                return None;
+            };
             let mut next = parts[j].take().unwrap();
             if next.first() != Some(&end) {
                 next.reverse();
@@ -475,6 +489,80 @@ pub fn assemble(parts: Vec<Vec<Pt>>) -> Option<Vec<Vec<Pt>>> {
         }
     }
     Some(rings)
+}
+
+/// Closed rings made polygons as Planetiler's `OsmMultipolygon` makes them, whatever the members'
+/// roles: largest first, each ring's parent the smallest ring holding it, rings at odd depth
+/// holes and at even depth shells again. Shells are counter-clockwise, holes clockwise; the
+/// largest shell comes first.
+pub fn group_rings(rings: Vec<Vec<Pt>>) -> Vec<Polygon> {
+    let mut rings: Vec<(f64, Rect, Vec<Pt>)> = rings
+        .into_iter()
+        .filter(|r| r.len() >= 4)
+        .filter_map(|r| Some((signed_area(&r).abs(), ring_bbox(&r)?, r)))
+        .collect();
+    rings.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let n = rings.len();
+    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
+    // Whether ring `j` lies in ring `i`: its points that are not the other's lie inside.
+    let inside = |i: usize, j: usize| -> bool {
+        let (bi, bj) = (rings[i].1, rings[j].1);
+        if bj.x0 < bi.x0 || bj.x1 > bi.x1 || bj.y0 < bi.y0 || bj.y1 > bi.y1 {
+            return false;
+        }
+        let shared: std::collections::HashSet<(u64, u64)> = rings[i].2.iter().map(key).collect();
+        let mut tested = false;
+        for p in &rings[j].2 {
+            if shared.contains(&key(p)) {
+                continue;
+            }
+            if !contains(&rings[i].2, *p) {
+                return false;
+            }
+            tested = true;
+        }
+        // All its points are the other's: inside if the middle of an edge is.
+        tested || rings[j].2.windows(2).any(|w| {
+            let m = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
+            contains(&rings[i].2, m)
+        })
+    };
+    let mut parent: Vec<Option<usize>> = vec![None; n];
+    for i in 0..n {
+        for j in i + 1..n {
+            if inside(i, j) {
+                parent[j] = Some(i);
+            }
+        }
+    }
+    let depth = |mut i: usize| {
+        let mut d = 1;
+        while let Some(p) = parent[i] {
+            d += 1;
+            i = p;
+        }
+        d
+    };
+    let shell: Vec<bool> = (0..n).map(|i| depth(i) % 2 == 1).collect();
+    let mut index = vec![usize::MAX; n];
+    let mut out: Vec<Polygon> = vec![];
+    for (i, (_, _, r)) in rings.into_iter().enumerate() {
+        if shell[i] {
+            index[i] = out.len();
+            out.push((orient(r, true), vec![]));
+        } else if let Some(p) = parent[i] {
+            out[index[p]].1.push(orient(r, false));
+        }
+    }
+    out
+}
+
+/// A ring turned counter-clockwise (or clockwise).
+fn orient(mut r: Vec<Pt>, ccw: bool) -> Vec<Pt> {
+    if (signed_area(&r) > 0.0) != ccw {
+        r.reverse();
+    }
+    r
 }
 
 /// Join line pieces end to end where they meet: the closed rings, and the chains left open.
@@ -656,13 +744,25 @@ pub fn area_m2(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
     area_m2_with_radius(polys, 6_371_008.8)
 }
 
+/// Longitude/latitude to Web Mercator, the world being 1 by 1.
+fn merc(p: &[f64; 2]) -> [f64; 2] {
+    let lat = p[1].clamp(-85.051_128_78, 85.051_128_78).to_radians();
+    [p[0] / 360.0 + 0.5, 0.5 - (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln() / (2.0 * std::f64::consts::PI)]
+}
+
+/// The area of the box of polygons' outer rings in Web Mercator, the world being 1 by 1.
+pub fn bbox_area_world(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
+    let pts = polys.iter().flat_map(|(o, _)| o.iter()).map(merc);
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for [x, y] in pts {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    if x0 > x1 { 0.0 } else { (x1 - x0) * (y1 - y0) }
+}
+
 /// A polygon's area in Web Mercator with the world a 1 by 1 square (as Planetiler's
 /// `SourceFeature.area()`), from rings of longitude/latitude in degrees, holes subtracted.
 pub fn area_world(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
-    let merc = |p: &[f64; 2]| {
-        let lat = p[1].clamp(-85.051_128_78, 85.051_128_78).to_radians();
-        [p[0] / 360.0 + 0.5, 0.5 - (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln() / (2.0 * std::f64::consts::PI)]
-    };
     let ring = |r: &[[f64; 2]]| -> f64 {
         let pts: Vec<[f64; 2]> = r.iter().map(merc).collect();
         (pts.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>() / 2.0).abs()

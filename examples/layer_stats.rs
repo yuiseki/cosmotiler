@@ -8,7 +8,8 @@
 //! With two archives it prints, per layer, the features at each zoom and of each value of the keys,
 //! in both, with the ratio of the first to the second: the measure a schema is brought to agree
 //! with another tiler's output by (`--zoom z` for one zoom only; `--length` compares lines by their length in pixels). `--parts` counts the parts of multi-geometries one by one, so
-//! that tilers that merge features differently can be compared.
+//! that tilers that merge features differently can be compared. Archives of MVT tiles (tile
+//! type 1, such as Planetiler writes) are read as well as of MLT.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -45,6 +46,187 @@ fn inflate(b: &[u8], compression: u8) -> Result<Vec<u8>> {
     })
 }
 
+/// A feature as both formats are read into: its properties (with `_layer` and `_extent`) and its
+/// geometry in tile coordinates.
+struct Feat {
+    properties: BTreeMap<String, serde_json::Value>,
+    geometry: geo_types::Geometry<i32>,
+}
+
+/// The features of an MLT tile.
+fn read_mlt(raw: &[u8]) -> Result<Vec<Feat>> {
+    let mut parser = Parser::default();
+    let mut dec = Decoder::default();
+    let layers = parser.parse_layers(raw).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let parsed: Vec<_> = layers.into_iter().map(|l| l.decode_all(&mut dec)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let fc = FeatureCollection::from_layers(parsed, &mut dec).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(fc.features.into_iter().map(|f| Feat { properties: f.properties, geometry: f.geometry }).collect())
+}
+
+/// Protocol buffer fields of a message: (field, wire type, varint or bytes).
+fn fields(b: &[u8]) -> Result<Vec<(u64, u8, u64, &[u8])>> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        let key = varint(b, &mut i)?;
+        let (field, wire) = (key >> 3, (key & 7) as u8);
+        match wire {
+            0 => out.push((field, 0, varint(b, &mut i)?, &b[0..0])),
+            1 => {
+                out.push((field, 1, u64::from_le_bytes(b.get(i..i + 8).context("truncated")?.try_into()?), &b[0..0]));
+                i += 8;
+            }
+            2 => {
+                let n = varint(b, &mut i)? as usize;
+                out.push((field, 2, 0, b.get(i..i + n).context("truncated")?));
+                i += n;
+            }
+            5 => {
+                out.push((field, 5, u32::from_le_bytes(b.get(i..i + 4).context("truncated")?.try_into()?) as u64, &b[0..0]));
+                i += 4;
+            }
+            w => bail!("wire type {w} is not read here"),
+        }
+    }
+    Ok(out)
+}
+
+fn packed(b: &[u8]) -> Result<Vec<u32>> {
+    let mut i = 0;
+    let mut out = vec![];
+    while i < b.len() {
+        out.push(varint(b, &mut i)? as u32);
+    }
+    Ok(out)
+}
+
+/// The geometry of an MVT feature of type 1 (points), 2 (lines) or 3 (polygons).
+fn mvt_geometry(ty: u64, cmds: &[u32]) -> geo_types::Geometry<i32> {
+    use geo_types::{Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon};
+    let zz = |v: u32| ((v >> 1) as i32) ^ -((v & 1) as i32);
+    let (mut x, mut y) = (0i32, 0i32);
+    let mut parts: Vec<Vec<Coord<i32>>> = vec![];
+    let mut i = 0;
+    while i < cmds.len() {
+        let (id, count) = (cmds[i] & 7, cmds[i] >> 3);
+        i += 1;
+        match id {
+            1 | 2 => {
+                for k in 0..count as usize {
+                    let (Some(dx), Some(dy)) = (cmds.get(i + 2 * k), cmds.get(i + 2 * k + 1)) else { break };
+                    x += zz(*dx);
+                    y += zz(*dy);
+                    if id == 1 {
+                        parts.push(vec![]);
+                    }
+                    if let Some(p) = parts.last_mut() {
+                        p.push(Coord { x, y });
+                    }
+                }
+                i += 2 * count as usize;
+            }
+            7 => {
+                if let Some(p) = parts.last_mut()
+                    && let Some(f) = p.first().copied()
+                {
+                    p.push(f);
+                }
+            }
+            _ => break,
+        }
+    }
+    match ty {
+        1 => {
+            let pts: Vec<Point<i32>> = parts.into_iter().flatten().map(Point).collect();
+            if pts.len() == 1 { geo_types::Geometry::Point(pts[0]) } else { geo_types::Geometry::MultiPoint(MultiPoint(pts)) }
+        }
+        2 => {
+            let ls: Vec<LineString<i32>> = parts.into_iter().map(LineString).collect();
+            if ls.len() == 1 { geo_types::Geometry::LineString(ls.into_iter().next().unwrap()) } else { geo_types::Geometry::MultiLineString(MultiLineString(ls)) }
+        }
+        _ => {
+            // A ring whose area has the sign of the first starts a polygon; others are its holes.
+            let area = |r: &[Coord<i32>]| r.windows(2).map(|w| w[0].x as i64 * w[1].y as i64 - w[1].x as i64 * w[0].y as i64).sum::<i64>();
+            let mut polys: Vec<(LineString<i32>, Vec<LineString<i32>>)> = vec![];
+            let mut sign = 0i64;
+            for r in parts {
+                let a = area(&r).signum();
+                if a == 0 {
+                    continue;
+                }
+                if sign == 0 {
+                    sign = a;
+                }
+                if a == sign || polys.is_empty() {
+                    polys.push((LineString(r), vec![]));
+                } else {
+                    polys.last_mut().unwrap().1.push(LineString(r));
+                }
+            }
+            let ps: Vec<Polygon<i32>> = polys.into_iter().map(|(e, h)| Polygon::new(e, h)).collect();
+            if ps.len() == 1 { geo_types::Geometry::Polygon(ps.into_iter().next().unwrap()) } else { geo_types::Geometry::MultiPolygon(MultiPolygon(ps)) }
+        }
+    }
+}
+
+/// The features of an MVT tile.
+fn read_mvt(raw: &[u8]) -> Result<Vec<Feat>> {
+    use serde_json::Value as V;
+    let mut out = vec![];
+    for (f, _, _, layer) in fields(raw)? {
+        if f != 3 {
+            continue;
+        }
+        let lf = fields(layer)?;
+        let name = lf.iter().find(|x| x.0 == 1).map(|x| String::from_utf8_lossy(x.3).into_owned()).unwrap_or_default();
+        let extent = lf.iter().find(|x| x.0 == 5).map_or(4096, |x| x.2);
+        let keys: Vec<String> = lf.iter().filter(|x| x.0 == 3).map(|x| String::from_utf8_lossy(x.3).into_owned()).collect();
+        let mut values = vec![];
+        for v in lf.iter().filter(|x| x.0 == 4) {
+            let vf = fields(v.3)?;
+            let Some(&(k, _, n, b)) = vf.first() else {
+                values.push(V::Null);
+                continue;
+            };
+            values.push(match k {
+                1 => V::from(String::from_utf8_lossy(b).into_owned()),
+                2 => V::from(f32::from_bits(n as u32) as f64),
+                3 => V::from(f64::from_bits(n)),
+                4 => V::from(n as i64),
+                5 => V::from(n),
+                6 => V::from(((n >> 1) as i64) ^ -((n & 1) as i64)),
+                7 => V::from(n != 0),
+                _ => V::Null,
+            });
+        }
+        for feat in lf.iter().filter(|x| x.0 == 2) {
+            let ff = fields(feat.3)?;
+            let mut properties = BTreeMap::new();
+            properties.insert("_layer".to_string(), V::from(name.clone()));
+            properties.insert("_extent".to_string(), V::from(extent));
+            let (mut ty, mut cmds) = (0, vec![]);
+            for (k, _, n, b) in ff {
+                match k {
+                    2 => {
+                        for t in packed(b)?.chunks(2) {
+                            if let [ki, vi] = t
+                                && let (Some(key), Some(val)) = (keys.get(*ki as usize), values.get(*vi as usize))
+                            {
+                                properties.insert(key.clone(), val.clone());
+                            }
+                        }
+                    }
+                    3 => ty = n,
+                    4 => cmds = packed(b)?,
+                    _ => {}
+                }
+            }
+            out.push(Feat { properties, geometry: mvt_geometry(ty, &cmds) });
+        }
+    }
+    Ok(out)
+}
+
 fn zoom_of(id: u64) -> u8 {
     let (mut z, mut acc) = (0u8, 0u64);
     while acc + (1u64 << (2 * z)) <= id {
@@ -54,15 +236,52 @@ fn zoom_of(id: u64) -> u8 {
     z
 }
 
+/// A PMTiles tile id's (z, x, y): Hilbert order within each zoom.
+fn zxy(id: u64) -> (u8, u64, u64) {
+    let z = zoom_of(id);
+    let base: u64 = (0..z).map(|k| 1u64 << (2 * k)).sum();
+    let (n, mut t) = (1u64 << z, id - base);
+    let (mut x, mut y) = (0u64, 0u64);
+    let mut s = 1u64;
+    while s < n {
+        let rx = 1 & (t / 2);
+        let ry = 1 & (t ^ rx);
+        if ry == 0 {
+            if rx == 1 {
+                x = s - 1 - x;
+                y = s - 1 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        x += s * rx;
+        y += s * ry;
+        t /= 4;
+        s *= 2;
+    }
+    (z, x, y)
+}
+
+/// Every tile of the archive: (tile id, offset, length).
+fn tile_ids(b: &[u8]) -> Result<Vec<(u64, u64, u64)>> {
+    let mut out = vec![];
+    walk(b, &mut |id, off, len| out.push((id, off, len)))?;
+    Ok(out)
+}
+
 /// Every tile of the archive: (zoom, offset, length), one per tile id.
-fn tiles(b: &[u8]) -> Result<(Vec<(u8, u64, u64)>, u8, u64)> {
+fn tiles(b: &[u8]) -> Result<(Vec<(u8, u64, u64)>, u8, u64, bool)> {
+    let mut out = vec![];
+    walk(b, &mut |id, off, len| out.push((zoom_of(id), off, len)))?;
+    Ok((out, b[98], u64::from_le_bytes(b[56..64].try_into().unwrap()), b[99] == 1))
+}
+
+fn walk(b: &[u8], each: &mut dyn FnMut(u64, u64, u64)) -> Result<()> {
     if &b[..7] != b"PMTiles" || b[7] != 3 {
         bail!("not a PMTiles v3 archive");
     }
     let u = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
-    let (root, root_len, leaf, data) = (u(8), u(16), u(40), u(56));
-    let (internal, tile_c) = (b[97], b[98]);
-    let mut out = vec![];
+    let (root, root_len, leaf) = (u(8), u(16), u(40));
+    let internal = b[97];
     let mut stack = vec![(root, root_len)];
     let mut first = true;
     while let Some((off, len)) = stack.pop() {
@@ -89,12 +308,12 @@ fn tiles(b: &[u8]) -> Result<(Vec<(u8, u64, u64)>, u8, u64)> {
                 stack.push((offs[k], lens[k]));
             } else {
                 for r in 0..runs[k] {
-                    out.push((zoom_of(ids[k] + r), offs[k], lens[k]));
+                    each(ids[k] + r, offs[k], lens[k]);
                 }
             }
         }
     }
-    Ok((out, tile_c, data))
+    Ok(())
 }
 
 #[derive(Default)]
@@ -107,8 +326,8 @@ struct Stats {
 
 fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8>, length: bool) -> Result<Stats> {
     let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
-    let (ts, comp, data) = tiles(&b)?;
-    let mut decoded: HashMap<u64, FeatureCollection> = HashMap::new();
+    let (ts, comp, data, mvt) = tiles(&b)?;
+    let mut decoded: HashMap<u64, Vec<Feat>> = HashMap::new();
     let mut s = Stats::default();
     for (z, off, len) in ts {
         if zoom.is_some_and(|only| only as u64 != z as u64) {
@@ -116,13 +335,9 @@ fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8
         }
         if !decoded.contains_key(&off) {
             let raw = inflate(&b[(data + off) as usize..(data + off + len) as usize], comp)?;
-            let mut parser = Parser::default();
-            let mut dec = Decoder::default();
-            let layers = parser.parse_layers(&raw).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-            let parsed: Vec<_> = layers.into_iter().map(|l| l.decode_all(&mut dec)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!("{e:?}"))?;
-            decoded.insert(off, FeatureCollection::from_layers(parsed, &mut dec).map_err(|e| anyhow::anyhow!("{e:?}"))?);
+            decoded.insert(off, if mvt { read_mvt(&raw)? } else { read_mlt(&raw)? });
         }
-        for f in &decoded[&off].features {
+        for f in &decoded[&off] {
             let layer = f.properties.get("_layer").and_then(|v| v.as_str()).unwrap_or("?").to_string();
             let extent = f.properties.get("_extent").and_then(|v| v.as_f64()).unwrap_or(4096.0) as i32;
             // Whether a part's bounding box overlaps the tile itself.
@@ -188,6 +403,40 @@ fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8
     Ok(s)
 }
 
+/// Print a tile's features of a layer: the attributes asked for, and each part's points, ends
+/// and length in pixels.
+fn dump(path: &str, z: u8, x: u64, y: u64, layer: &str, keys: &[String]) -> Result<()> {
+    let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
+    let data = u64::from_le_bytes(b[56..64].try_into().unwrap());
+    let (comp, mvt) = (b[98], b[99] == 1);
+    let Some((_, off, len)) = tile_ids(&b)?.into_iter().find(|t| zxy(t.0) == (z, x, y)) else {
+        println!("{path}: no tile {z}/{x}/{y}");
+        return Ok(());
+    };
+    let raw = inflate(&b[(data + off) as usize..(data + off + len) as usize], comp)?;
+    let fs = if mvt { read_mvt(&raw)? } else { read_mlt(&raw)? };
+    println!("== {path} {z}/{x}/{y}");
+    for f in fs.iter().filter(|f| f.properties.get("_layer").and_then(|v| v.as_str()) == Some(layer)) {
+        let attrs: Vec<String> = keys.iter().filter_map(|k| f.properties.get(k.as_str()).map(|v| format!("{k}={v}"))).collect();
+        let extent = f.properties.get("_extent").and_then(|v| v.as_f64()).unwrap_or(4096.0);
+        let parts: Vec<Vec<geo_types::Coord<i32>>> = match &f.geometry {
+            geo_types::Geometry::LineString(l) => vec![l.0.clone()],
+            geo_types::Geometry::MultiLineString(m) => m.0.iter().map(|l| l.0.clone()).collect(),
+            geo_types::Geometry::Polygon(p) => vec![p.exterior().0.clone()],
+            geo_types::Geometry::MultiPolygon(m) => m.0.iter().map(|p| p.exterior().0.clone()).collect(),
+            _ => vec![],
+        };
+        println!("{} ({} parts)", attrs.join(" "), parts.len());
+        for p in parts {
+            let s = 4096.0 / extent;
+            let px: f64 = p.windows(2).map(|w| (((w[1].x - w[0].x) as f64).powi(2) + ((w[1].y - w[0].y) as f64).powi(2)).sqrt()).sum::<f64>() * 256.0 / extent;
+            let (a, e) = (p[0], p[p.len() - 1]);
+            println!("   {} pts, {:.1} px, ({:.0},{:.0}) .. ({:.0},{:.0})", p.len(), px, a.x as f64 * s, a.y as f64 * s, e.x as f64 * s, e.y as f64 * s);
+        }
+    }
+    Ok(())
+}
+
 fn ratio(a: u64, b: u64) -> String {
     if b == 0 { if a == 0 { "".into() } else { "new".into() } } else { format!("{:.2}", a as f64 / b as f64) }
 }
@@ -200,6 +449,7 @@ fn main() -> Result<()> {
     let mut buffer = false;
     let mut zoom: Option<u8> = None;
     let mut length = false;
+    let mut dump_at: Option<(u8, u64, u64, String)> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--parts" {
@@ -211,6 +461,12 @@ fn main() -> Result<()> {
         } else if args[i] == "--zoom" {
             zoom = Some(args.get(i + 1).context("--zoom z")?.parse()?);
             i += 1;
+        } else if args[i] == "--dump" {
+            // --dump z/x/y/layer: print that tile's features of the layer.
+            let v: Vec<String> = args.get(i + 1).context("--dump z/x/y/layer")?.split('/').map(str::to_string).collect();
+            let [z, x, y, l] = v.as_slice() else { bail!("--dump z/x/y/layer") };
+            dump_at = Some((z.parse()?, x.parse()?, y.parse()?, l.clone()));
+            i += 1;
         } else if args[i] == "--keys" {
             keys = args.get(i + 1).context("--keys a,b")?.split(',').map(str::to_string).collect();
             i += 1;
@@ -218,6 +474,12 @@ fn main() -> Result<()> {
             files.push(args[i].clone());
         }
         i += 1;
+    }
+    if let Some((z, x, y, l)) = dump_at {
+        for f in &files {
+            dump(f, z, x, y, &l, &keys)?;
+        }
+        return Ok(());
     }
     let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer] [--zoom z] [--length]")?, &keys, parts, buffer, zoom, length)?;
     let b = match files.get(1) {
