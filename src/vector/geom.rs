@@ -532,3 +532,91 @@ pub fn contains(ring: &[Pt], p: Pt) -> bool {
     }
     inside
 }
+
+/// The centroid of polygons (holes subtracted), weighted by area; the first point if they have
+/// none.
+pub fn centroid(polys: &[Polygon]) -> Pt {
+    let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    let mut add = |r: &[Pt], sign: f64| {
+        // Each ring counted by its own area, outers positive and holes negative, whatever their turn.
+        let ra = signed_area(r);
+        let s = sign * ra.signum();
+        for w in r.windows(2) {
+            let cross = w[0][0] * w[1][1] - w[1][0] * w[0][1];
+            cx += s * (w[0][0] + w[1][0]) * cross;
+            cy += s * (w[0][1] + w[1][1]) * cross;
+        }
+        a += sign * ra.abs();
+    };
+    for (o, hs) in polys {
+        add(o, 1.0);
+        for h in hs {
+            add(h, -1.0);
+        }
+    }
+    if a.abs() < 1e-300 {
+        return polys.first().map(|p| p.0[0]).unwrap_or([0.0, 0.0]);
+    }
+    [cx / (6.0 * a), cy / (6.0 * a)]
+}
+
+/// A point inside the largest of the polygons: the middle of the widest stretch of it along the
+/// horizontal line half way up its bounding box (as JTS's interior point does).
+pub fn point_on_surface(polys: &[Polygon]) -> Pt {
+    let net = |(o, hs): &Polygon| signed_area(o).abs() - hs.iter().map(|h| signed_area(h).abs()).sum::<f64>();
+    let Some(p) = polys.iter().max_by(|a, b| net(a).total_cmp(&net(b))) else { return [0.0, 0.0] };
+    let (o, hs) = p;
+    let (y0, y1) = o.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+    let mut y = (y0 + y1) / 2.0;
+    // Off any vertex, so that each crossing is counted once.
+    let all = || std::iter::once(o).chain(hs.iter()).flat_map(|r| r.iter());
+    let eps = (y1 - y0).max(1e-12) * 1e-9;
+    while all().any(|q| q[1] == y) {
+        y += eps;
+    }
+    let mut xs: Vec<f64> = vec![];
+    for r in std::iter::once(o).chain(hs.iter()) {
+        for w in r.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if (a[1] < y) != (b[1] < y) {
+                xs.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+            }
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    let best = xs.chunks_exact(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+    match best {
+        Some(s) => [(s[0] + s[1]) / 2.0, y],
+        None => o[0],
+    }
+}
+
+/// The centroid of a single convex polygon without holes, else [`point_on_surface`].
+pub fn centroid_if_convex(polys: &[Polygon]) -> Pt {
+    if let [(o, hs)] = polys {
+        if hs.is_empty() && convex(o) {
+            return centroid(polys);
+        }
+    }
+    point_on_surface(polys)
+}
+
+/// Whether a closed ring turns one way only.
+fn convex(r: &[Pt]) -> bool {
+    let n = r.len().saturating_sub(1);
+    if n < 3 {
+        return false;
+    }
+    let mut sign = 0.0;
+    for i in 0..n {
+        let (a, b, c) = (r[i], r[(i + 1) % n], r[(i + 2) % n]);
+        let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+        if cross != 0.0 {
+            if sign != 0.0 && cross.signum() != sign {
+                return false;
+            }
+            sign = cross.signum();
+        }
+    }
+    true
+}
