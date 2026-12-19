@@ -6,6 +6,14 @@
 - **Imagery**: Geographic / planetographic and projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic, U8 / U16 / Float32 RGB) on any `ReferenceBody` (Earth, Moon, Mars, or custom ellipsoids) → PNG / WebP / JPEG PMTiles (Web Mercator XYZ or HEALPix)
 - **DEM**: Single-band geographic / projected Equirectangular GeoTIFFs (`.tif`, single file or multi-file mosaic) on any `ReferenceBody` → **[Mapterhorn](https://mapterhorn.com/)-compatible Terrain-RGB lossless WebP (Terrarium, 512×512 default)** PMTiles (PNG and Mapbox Terrain-RGB also supported; Web Mercator XYZ or HEALPix)
 
+| Earth (NASA Blue Marble 500m, WebP) | Moon (NASA LRO LROC WAC 400m, WebP) | Mars (ESA/DLR HRSC Color, WebP) |
+|---|---|---|
+| ![Earth - NASA Blue Marble 500m](docs/screenshots/01_earth_bluemarble.png) | ![Moon - NASA LRO LROC WAC 400m](docs/screenshots/02_moon_lroc_wac.png) | ![Mars - ESA/DLR HRSC Color](docs/screenshots/03_mars_hrsc.png) |
+
+| Vector MLT: Shortbread (Tokyo z13) | Vector MLT: OpenMapTiles (Tokyo z13) | Vector MLT: EqualTiles (Tokyo z13) |
+|---|---|---|
+| ![Vector MLT - Shortbread](docs/screenshots/04_vector_shortbread.png) | ![Vector MLT - OpenMapTiles](docs/screenshots/05_vector_openmaptiles.png) | ![Vector MLT - EqualTiles](docs/screenshots/06_vector_equaltiles.png) |
+
 ```sh
 cargo build --release
 
