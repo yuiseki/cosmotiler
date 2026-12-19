@@ -6,19 +6,14 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use tiff::ColorType;
-use tiff::decoder::{Decoder, DecodingResult};
+use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
 use crate::raster::grid::{DemGrid, GeoTransform, RgbaGrid};
 
-const TAG_MODEL_PIXEL_SCALE: u16 = 33550;
-const TAG_MODEL_TIEPOINT: u16 = 33922;
-const TAG_MODEL_TRANSFORMATION: u16 = 34264;
-const TAG_GDAL_NODATA: u16 = 42113;
-
 fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Result<GeoTransform> {
-    if let Ok(scale) = dec.get_tag_f64_vec(Tag::Unknown(TAG_MODEL_PIXEL_SCALE)) {
-        if let Ok(tie) = dec.get_tag_f64_vec(Tag::Unknown(TAG_MODEL_TIEPOINT)) {
+    if let Ok(scale) = dec.get_tag_f64_vec(Tag::ModelPixelScaleTag) {
+        if let Ok(tie) = dec.get_tag_f64_vec(Tag::ModelTiepointTag) {
             if scale.len() >= 2 && tie.len() >= 6 && scale[0] != 0.0 && scale[1] != 0.0 {
                 let (i, j, x, y) = (tie[0], tie[1], tie[3], tie[4]);
                 let pixel_lon = scale[0];
@@ -29,7 +24,7 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> 
             }
         }
     }
-    if let Ok(m) = dec.get_tag_f64_vec(Tag::Unknown(TAG_MODEL_TRANSFORMATION)) {
+    if let Ok(m) = dec.get_tag_f64_vec(Tag::ModelTransformationTag) {
         if m.len() >= 16 && m[0] != 0.0 && m[5] != 0.0 {
             return Ok(GeoTransform {
                 origin_lon: m[3],
@@ -43,7 +38,7 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> 
 }
 
 fn read_nodata<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Option<f32> {
-    dec.get_tag_ascii_string(Tag::Unknown(TAG_GDAL_NODATA))
+    dec.get_tag_ascii_string(Tag::GdalNodata)
         .ok()
         .and_then(|s| s.trim().trim_end_matches('\0').parse::<f32>().ok())
 }
@@ -51,7 +46,7 @@ fn read_nodata<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Option
 /// Read a WGS84 GeoTIFF as an RGBA8 imagery grid.
 pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut dec = Decoder::new(BufReader::new(f))?;
+    let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
     let transform = read_geotransform(&mut dec)?;
     let color = dec.colortype()?;
@@ -104,7 +99,7 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
 /// Read a single-band WGS84 GeoTIFF as an f32 DEM elevation grid (meters).
 pub fn read_dem_geotiff(path: &Path) -> Result<DemGrid> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut dec = Decoder::new(BufReader::new(f))?;
+    let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
     let transform = read_geotransform(&mut dec)?;
     let nodata = read_nodata(&mut dec);

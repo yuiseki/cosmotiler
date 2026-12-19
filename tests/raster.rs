@@ -133,3 +133,30 @@ fn build_regional_dem_bundle_prunes_empty_faces_and_writes_terrarium() {
     assert_eq!(&png_solid[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(&png_alpha[..8], b"\x89PNG\r\n\x1a\n");
 }
+
+#[test]
+fn read_imagery_geotiff_parses_standard_geotiff_tags() {
+    use cosmotiler::raster::geotiff::read_imagery_geotiff;
+    use tiff::encoder::colortype::RGB8;
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.tif");
+    {
+        let mut f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(&mut f).unwrap();
+        let mut img = enc.new_image::<RGB8>(4, 2).unwrap();
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[0.5f64, 0.25, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, 139.0, 36.0, 0.0][..]).unwrap();
+        let pixels = vec![10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        img.write_data(&pixels).unwrap();
+    }
+    let grid = read_imagery_geotiff(&path).unwrap();
+    assert_eq!((grid.width, grid.height), (4, 2));
+    assert!((grid.transform.origin_lon - 139.0).abs() < 1e-12);
+    assert!((grid.transform.origin_lat - 36.0).abs() < 1e-12);
+    assert!((grid.transform.pixel_lon - 0.5).abs() < 1e-12);
+    assert!((grid.transform.pixel_lat - -0.25).abs() < 1e-12);
+    assert_eq!(&grid.data[0..4], &[10, 20, 30, 255]);
+}
