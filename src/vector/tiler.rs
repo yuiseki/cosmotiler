@@ -509,9 +509,36 @@ fn quantize_ring(p: &[Pt], ix: u32, iy: u32) -> Vec<[i32; 2]> {
 }
 
 /// Encode one tile's features as MLT, one layer after another.
+/// How hard the MLT encoder works on a tile's streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MltProfile {
+    /// mlt-core's profile for MapLibre GL JS on 4G: no FastPFOR or FSST (they lose bytes after
+    /// HTTP compression), but shared string dictionaries and encodings raced for the smallest.
+    #[default]
+    Web,
+    /// mlt-core's quickest encode: no sorts, shared dictionaries or optional codecs. The tiles are
+    /// gzipped after, which takes back much of what the encoder leaves.
+    Fast,
+}
+
+impl MltProfile {
+    fn config(self) -> EncoderConfig {
+        match self {
+            MltProfile::Web => EncoderConfig::from_profile(Profile::Web(Network::Cellular4G)),
+            MltProfile::Fast => EncoderConfig::from_profile(Profile::FastEncoding),
+        }
+    }
+}
+
+/// A tile's features as MLT, with the web profile.
 pub fn encode(features: &[TileFeature], props: &[Props]) -> Result<Vec<u8>> {
+    encode_with(features, props, MltProfile::Web)
+}
+
+/// A tile's features as MLT, with the given profile.
+pub fn encode_with(features: &[TileFeature], props: &[Props], profile: MltProfile) -> Result<Vec<u8>> {
     let mut out = vec![];
-    let cfg = EncoderConfig::from_profile(Profile::Web(Network::Cellular4G));
+    let cfg = profile.config();
     for (li, name) in LAYERS.iter().enumerate() {
         let fs: Vec<&TileFeature> = features.iter().filter(|f| f.layer as usize == li).collect();
         if fs.is_empty() {

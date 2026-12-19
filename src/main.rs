@@ -43,7 +43,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]\n  \
+                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--mlt-profile web|fast] [--profile]\n  \
                  equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -62,6 +62,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut attribution_opt: Option<String> = None;
     let mut profile = false;
     let mut mercator = false;
+    let mut mlt_profile = tiler::MltProfile::Web;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -73,6 +74,14 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             "--profile" => { profile = true; }
+            "--mlt-profile" => {
+                mlt_profile = match args.get(i + 1).context("--mlt-profile web|fast")?.as_str() {
+                    "web" => tiler::MltProfile::Web,
+                    "fast" => tiler::MltProfile::Fast,
+                    other => bail!("unknown --mlt-profile {other:?} (expected web or fast)"),
+                };
+                i += 1;
+            }
             "--projection" => {
                 mercator = match args.get(i + 1).context("--projection healpix|mercator")?.as_str() {
                     "healpix" | "equaltiles" => false,
@@ -86,7 +95,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--profile]")
+        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--projection healpix|mercator] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--mlt-profile web|fast] [--profile]")
     };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     let proj: &dyn TileProjection = if mercator { &WebMercator } else { &Healpix };
@@ -177,7 +186,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                         key
                     };
                     let t2 = Instant::now();
-                    let mlt = tiler::encode(&fs, &tiled.props)?;
+                    let mlt = tiler::encode_with(&fs, &tiled.props, mlt_profile)?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
