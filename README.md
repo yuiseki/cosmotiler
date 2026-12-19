@@ -1,20 +1,20 @@
 # Cosmotiler
 
-**Cosmotiler** is a planet-scale, performance-first map tile builder written in Rust with **[MapLibre Tile (MLT)](https://github.com/maplibre/maplibre-tile-spec)** as a first-class primitive. It supports arbitrary tile projections behind a unified `TileProjection` trait ([EqualTiles](https://equaltiles.org) equal-area HEALPix, standard Web Mercator XYZ, and custom projections) as well as both vector and raster pipelines:
+**Cosmotiler** is a planet-scale, performance-first map tile builder written in Rust with **[MapLibre Tile (MLT)](https://github.com/maplibre/maplibre-tile-spec)** as a first-class primitive. It supports arbitrary tile projections behind a unified `TileProjection` trait as well as both vector and raster pipelines:
 
-- **Vector (MLT)**: OpenStreetMap `.osm.pbf` and GeoJSON / GeoJSONSeq (`.geojson`, `.geojsonl`, `.ndjson`, `.json`) → MLT + gzip PMTiles (EqualTiles HEALPix bundles or standard Web Mercator XYZ archives)
+- **Vector (MLT)**: OpenStreetMap `.osm.pbf` and GeoJSON / GeoJSONSeq (`.geojson`, `.geojsonl`, `.ndjson`, `.json`) → MLT + gzip PMTiles (Web Mercator XYZ archives or multi-face HEALPix bundles)
 - **Imagery**: WGS84 GeoTIFF (`.tif`) → PNG / WebP / JPEG PMTiles
 - **DEM**: WGS84 single-band GeoTIFF (`.tif`) → Terrarium or Mapbox Terrain-RGB PNG PMTiles
 
 ```sh
 cargo build --release
 
-# Vector — EqualTiles HEALPix bundle (OSM PBF or GeoJSON; the `vector` subcommand is optional)
+# Vector (Web Mercator XYZ: one PMTiles archive, MLT + gzip)
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --projection mercator [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
+
+# Vector (HEALPix multi-face bundle; `vector` subcommand is optional)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco [--min-order 4] [--max-order 12] [--cache DIR] [--profile]
 ./target/release/cosmotiler vector landcover.geojsonl out/landcover --min-order 0 --max-order 5 --layer landuse [--kind forest] [--attribution "..."]
-
-# Vector — Web Mercator XYZ: one PMTiles archive (MLT, gzip)
-./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --projection mercator [--min-order 4] [--max-order 12]
 
 # Imagery (GeoTIFF -> PNG / WebP / JPEG)
 ./target/release/cosmotiler imagery earth.tif out/imagery [--min-order 0] [--max-order 4] [--format webp] [--tile-size 256] [--resampling bilinear]
@@ -35,29 +35,26 @@ none, and over the size the pieces go to disk as without it. The log says how mu
 Lake Superior extract (377 MB of pieces, 2 threads) the time did not change beyond run-to-run
 noise: the files written stay in the page cache when memory is free.
 
-The output follows `SPEC.md` of the EqualTiles repository: `face{f}.pmtiles` (z = Norder, x = ix,
-y = iy) and `index.json`. [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles)
-shows it (`?bundle=<URL of the directory>` in its example).
-
-With `--projection mercator` (vector only) the same pipeline cuts Web Mercator tiles instead: one
-archive at the path given, z/x/y as web maps have them (the row from the top), y down in a tile
-and exterior rings clockwise on screen, as in MVT; no `index.json`. Latitude is clamped to
-±85.0511°, and edges are straight in the projection (no points added); lines and areas are cut
-where they cross the antimeridian. The levels are used as zooms as they are, so the layers keep
-their Norder ranges (see Not yet).
-
 ## Projections
 
-`src/core/projection.rs` has the trait `TileProjection`: longitude/latitude to faces, unit squares
-cut into 2^k × 2^k tiles at level k, with y towards the north. `Healpix` (EqualTiles, 12 faces,
-level = Norder) and `WebMercator` (one face, level = zoom) implement it; cutting at tile edges,
-closing areas along face edges, simplifying, spilling and encoding are shared.
+`src/core/projection.rs` defines the `TileProjection` trait: longitude/latitude to faces, unit
+squares cut into 2^k × 2^k tiles at level k, with y towards the north. Cutting at tile edges,
+closing areas along face edges, simplifying, spilling, and encoding are shared across projections.
+
+- **`WebMercator`** (`--projection mercator`, vector): one face, level = zoom, writing one PMTiles
+  archive at the given path with z/x/y as web maps expect (row from the top), y down in a tile,
+  and exterior rings clockwise on screen (no `index.json`). Latitude is clamped to ±85.0511° with
+  straight edges in the projection; lines and areas are cut across the antimeridian.
+- **`Healpix`** (default, `--projection healpix`): 12 equal-area faces, level = Norder. As an
+  additional bundle format, its output (`face{f}.pmtiles` + `index.json`) follows the
+  [EqualTiles](https://equaltiles.org) `SPEC.md` and can be viewed with
+  [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles).
 
 ## Architecture
 
-- `src/core/`: shared primitives — pluggable tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and generic PMTiles bundle / XYZ archive / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
-- `src/vector/`: vector tiling pipeline — geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema & compact property table ([`schema.rs`](src/vector/schema.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, compressed node store, disk-backed member/coastline stores, coastline builder, GeoJSON).
-- `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency) — georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), WGS84 GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Terrarium/Mapbox DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
+- `src/core/`: shared primitives: pluggable tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and generic PMTiles bundle / XYZ archive / `index.json` writer ([`bundle.rs`](src/core/bundle.rs)).
+- `src/vector/`: vector tiling pipeline: geometry & clipping ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema & compact property table ([`schema.rs`](src/vector/schema.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, compressed node store, disk-backed member/coastline stores, coastline builder, GeoJSON).
+- `src/raster/`: pure-Rust raster tiling pipeline (no GDAL dependency): georeferenced grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), WGS84 GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Terrarium/Mapbox DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
 
 ## What it does
 

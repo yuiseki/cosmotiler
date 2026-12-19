@@ -1,5 +1,5 @@
 //! Cosmotiler: planet-scale vector (MapLibre Tile / MLT) and raster map tile builder in Rust,
-//! supporting pluggable tile projections (EqualTiles HEALPix, Web Mercator XYZ, and more).
+//! built for performance across pluggable tile projections (Web Mercator XYZ, HEALPix, and more).
 
 pub mod core;
 pub mod raster;
