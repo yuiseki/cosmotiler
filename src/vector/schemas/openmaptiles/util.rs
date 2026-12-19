@@ -249,3 +249,21 @@ pub fn label_grid(features: Vec<TileFeature>, props: &mut TileProps<'_>, layer: 
     }
     out
 }
+
+/// Whether a tag is true as imposm3 reads booleans: `yes`, `true` or `1`.
+pub fn truthy(t: &[(&str, &str)], k: &str) -> bool {
+    matches!(v(t, k), Some("yes" | "true" | "1"))
+}
+
+/// `bridge`, `tunnel`, `ford` or none.
+pub fn brunnel(bridge: bool, tunnel: bool, ford: bool) -> Option<&'static str> {
+    if bridge {
+        Some("bridge")
+    } else if tunnel {
+        Some("tunnel")
+    } else if ford {
+        Some("ford")
+    } else {
+        None
+    }
+}

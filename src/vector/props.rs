@@ -70,6 +70,8 @@ pub const KEYS: &[&str] = &[
     "name:nonlatin",
     "name_int",
     "rank",
+    "intermittent",
+    "brunnel",
     "name:af",
     "name:am",
     "name:ar",

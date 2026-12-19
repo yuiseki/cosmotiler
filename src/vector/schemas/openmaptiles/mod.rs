@@ -17,6 +17,9 @@ mod landcover;
 mod landuse;
 mod mountain_peak;
 mod park;
+mod water;
+mod water_name;
+mod waterway;
 pub mod util;
 
 use crate::vector::props::TileProps;
@@ -66,6 +69,9 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
     landuse::make(t, g, out);
     mountain_peak::make(t, g, out);
     park::make(t, g, shape, out);
+    water::make(t, g, out);
+    waterway::make(t, g, out);
+    water_name::make(t, g, shape, out);
 }
 
 /// The OpenMapTiles schema.
@@ -99,6 +105,9 @@ impl Schema for OpenMapTiles {
             each(t, Geom::Polygon, shape, &mut out);
         }
         out
+    }
+    fn ocean(&self) -> Option<crate::vector::schema::Class> {
+        Some(water::ocean())
     }
     fn measures_area(&self) -> bool {
         true
