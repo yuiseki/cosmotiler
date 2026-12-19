@@ -11,7 +11,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use memmap2::Mmap;
+use memmap2::{Advice, Mmap};
 
 use crate::vector::geom::Pt;
 
@@ -108,7 +108,9 @@ impl MemberWriter {
         }
         let map = if self.points > 0 {
             // Safety: the file is ours, written above and not changed while mapped.
-            Some(unsafe { Mmap::map(&File::open(&self.path)?)? })
+            let m = unsafe { Mmap::map(&File::open(&self.path)?)? };
+            let _ = m.advise(Advice::Random);
+            Some(m)
         } else {
             None
         };
