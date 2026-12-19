@@ -1,12 +1,12 @@
 // Web Mercator output: XYZ tiles (row from the top, y down in a tile, exterior rings clockwise on
 // screen as in MVT) in one PMTiles archive.
 
-use equaltiles_builder_rs::archive::{self, FaceWriters};
-use equaltiles_builder_rs::core::projection::WebMercator;
-use equaltiles_builder_rs::geojson::{self, Options};
-use equaltiles_builder_rs::schema::LANDUSE;
-use equaltiles_builder_rs::spill::Spill;
-use equaltiles_builder_rs::tiler::{self, EXTENT, TileFeature, TileGeom};
+use cosmotiler::archive::{self, FaceWriters};
+use cosmotiler::core::projection::WebMercator;
+use cosmotiler::geojson::{self, Options};
+use cosmotiler::schema::LANDUSE;
+use cosmotiler::spill::Spill;
+use cosmotiler::tiler::{self, EXTENT, TileFeature, TileGeom};
 
 /// Surveyor's formula as MVT has it: positive for an exterior ring (y down).
 fn mvt_area(r: &[[i32; 2]]) -> i64 {

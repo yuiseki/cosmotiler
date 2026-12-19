@@ -1,5 +1,5 @@
-//! Bake EqualTiles (equal-area HEALPix tiles, <https://equaltiles.org>) from vector (OSM, GeoJSON)
-//! and raster (DEM, Imagery) sources.
+//! Cosmotiler: planet-scale vector (MapLibre Tile / MLT) and raster map tile builder in Rust,
+//! built for performance across pluggable tile projections (Web Mercator XYZ, HEALPix, and more).
 
 pub mod core;
 pub mod raster;

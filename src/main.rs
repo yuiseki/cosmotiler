@@ -1,24 +1,24 @@
-//! equaltiles-builder-rs: build EqualTiles bundles from Vector (OSM PBF / GeoJSON), Imagery (GeoTIFF), or DEM (GeoTIFF).
+//! cosmotiler: build EqualTiles bundles from Vector (OSM PBF / GeoJSON), Imagery (GeoTIFF), or DEM (GeoTIFF).
 //!
 //! Usage:
-//!   equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [options]
-//!   equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
-//!   equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
+//!   cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir> [options]
+//!   cosmotiler imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
+//!   cosmotiler dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use equaltiles_builder_rs::core::bundle::{self, DemEncoding, ImageFormat};
-use equaltiles_builder_rs::core::projection::{Healpix, TileProjection, WebMercator};
-use equaltiles_builder_rs::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
-use equaltiles_builder_rs::raster::grid::Resampling;
-use equaltiles_builder_rs::raster::tiler::{RasterOptions, build_dem, build_imagery};
-use equaltiles_builder_rs::vector::schema::Schema;
-use equaltiles_builder_rs::vector::spill::Spill;
-use equaltiles_builder_rs::vector::sources::{geojson, osm};
-use equaltiles_builder_rs::vector::tiler;
+use cosmotiler::core::bundle::{self, DemEncoding, ImageFormat};
+use cosmotiler::core::projection::{Healpix, TileProjection, WebMercator};
+use cosmotiler::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
+use cosmotiler::raster::grid::Resampling;
+use cosmotiler::raster::tiler::{RasterOptions, build_dem, build_imagery};
+use cosmotiler::vector::schema::Schema;
+use cosmotiler::vector::spill::Spill;
+use cosmotiler::vector::sources::{geojson, osm};
+use cosmotiler::vector::tiler;
 use rayon::prelude::*;
 
 // glibc's malloc kept gigabytes of freed memory in its per-thread arenas after the read.
@@ -32,7 +32,7 @@ fn default_cache() -> Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .context("no cache directory: give --cache DIR")?
-        .join("equaltiles-builder-rs"))
+        .join("cosmotiler"))
 }
 
 fn main() -> Result<()> {
@@ -44,9 +44,9 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--schema shortbread|equaltiles] [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
-                 equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
-                 equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
+                 cosmotiler dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
             Ok(())
         }
@@ -66,7 +66,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut kind_opt: Option<String> = None;
     let mut attribution_opt: Option<String> = None;
     let mut profile = false;
-    let mut mercator = false;
+    let mut mercator = true;
     let mut mlt_profile = tiler::MltProfile::default();
     let mut schema_opt: Option<Schema> = None;
     let mut spill_memory = 0usize;
@@ -94,12 +94,12 @@ fn run_vector(args: &[String]) -> Result<()> {
                 };
                 i += 1;
             }
-            "--spill-memory" => { spill_memory = equaltiles_builder_rs::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
+            "--spill-memory" => { spill_memory = cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
             "--projection" => {
-                mercator = match args.get(i + 1).context("--projection healpix|mercator")?.as_str() {
+                mercator = match args.get(i + 1).context("--projection mercator|healpix")?.as_str() {
                     "healpix" | "equaltiles" => false,
                     "mercator" | "webmercator" | "xyz" => true,
-                    other => bail!("unknown --projection {other:?} (expected healpix or mercator)"),
+                    other => bail!("unknown --projection {other:?} (expected mercator or healpix)"),
                 };
                 i += 1;
             }
@@ -108,7 +108,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out_dir|out.pmtiles> [--schema shortbread|equaltiles] [--projection healpix|mercator] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -129,7 +129,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         std::fs::create_dir_all(&out)?;
     }
 
-    let swept = equaltiles_builder_rs::vector::spill::sweep(&cache)?;
+    let swept = cosmotiler::vector::spill::sweep(&cache)?;
     if swept > 0 {
         eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
     }
@@ -152,9 +152,9 @@ fn run_vector(args: &[String]) -> Result<()> {
     let props = if is_geojson {
         let layer = match layer_opt.as_deref() {
             Some(name) => geojson::layer_id(name).with_context(|| {
-                format!("unknown --layer {name:?} (expected one of: {})", equaltiles_builder_rs::vector::schema::LAYERS.join(", "))
+                format!("unknown --layer {name:?} (expected one of: {})", cosmotiler::vector::schema::LAYERS.join(", "))
             })?,
-            None => equaltiles_builder_rs::vector::schema::LANDUSE,
+            None => cosmotiler::vector::schema::LANDUSE,
         };
         let opts = geojson::Options { layer, kind: kind_opt };
         let t_read = Instant::now();
@@ -191,7 +191,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         buckets.len(),
         biggest >> 20,
         buckets.in_memory() >> 20,
-        equaltiles_builder_rs::mem()
+        cosmotiler::mem()
     );
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
@@ -259,7 +259,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         Ok(written)
     })?;
     let d_par_stage = t_par.elapsed();
-    eprintln!("tiles encoded {}", equaltiles_builder_rs::mem());
+    eprintln!("tiles encoded {}", cosmotiler::mem());
     let t_wf = Instant::now();
     let summary = writers.finish()?;
     let d_writers_finish = t_wf.elapsed();
@@ -276,7 +276,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         summary.iter().map(|f| f.bytes).sum::<u64>(),
         t.elapsed()
     );
-    let source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    let source = format!("{} (cosmotiler {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     let t_wi = Instant::now();
     if !mercator {
         bundle::write_index_with_spec(&out, &summary, &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()), &source)?;
@@ -342,7 +342,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             eprintln!("    {name:<24} {:7.3}s ({:5.1}% of tiles)", d.as_secs_f64(), 100.0 * d.as_secs_f64() / ctot);
         }
     }
-    eprintln!("done {}", equaltiles_builder_rs::mem());
+    eprintln!("done {}", cosmotiler::mem());
     Ok(())
 }
 
@@ -382,10 +382,10 @@ fn run_imagery(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
     };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
-    opts.source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    opts.source = format!("{} (cosmotiler {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     let t = Instant::now();
     let grid = read_imagery_geotiff(&input)?;
     eprintln!("read imagery {}x{} in {:.2?}", grid.width, grid.height, t.elapsed());
@@ -398,7 +398,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
         st.tiles,
         st.bytes,
         t2.elapsed(),
-        equaltiles_builder_rs::mem()
+        cosmotiler::mem()
     );
     Ok(())
 }
@@ -430,10 +430,10 @@ fn run_dem(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: equaltiles-builder-rs dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
     };
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
-    opts.source = format!("{} (equaltiles-builder-rs {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    opts.source = format!("{} (cosmotiler {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     let t = Instant::now();
     let grid = read_dem_geotiff(&input)?;
     eprintln!("read DEM {}x{} in {:.2?}", grid.width, grid.height, t.elapsed());
@@ -446,7 +446,7 @@ fn run_dem(args: &[String]) -> Result<()> {
         st.tiles,
         st.bytes,
         t2.elapsed(),
-        equaltiles_builder_rs::mem()
+        cosmotiler::mem()
     );
     Ok(())
 }

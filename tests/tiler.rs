@@ -1,6 +1,6 @@
-use equaltiles_builder_rs::osm::{Feature, Geom};
-use equaltiles_builder_rs::schema::{self, Class, LANDUSE, PLACES, Props, ROADS, WATER};
-use equaltiles_builder_rs::tiler::{self, EXTENT, FaceFeature, FaceGeom, TileGeom};
+use cosmotiler::osm::{Feature, Geom};
+use cosmotiler::schema::{self, Class, LANDUSE, PLACES, Props, ROADS, WATER};
+use cosmotiler::tiler::{self, EXTENT, FaceFeature, FaceGeom, TileGeom};
 
 fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
@@ -177,7 +177,7 @@ mod split_matches_direct {
     // regional extract whose coastline ends were joined across the land. With such rings the pieces
     // can come out joined differently (two overlapping polygons, or one ring over itself), so what is
     // compared is the winding number, summed over a tile's rings, at points inside the tile.
-    use equaltiles_builder_rs::tiler::{EXTENT, cut_area};
+    use cosmotiler::tiler::{EXTENT, cut_area};
     use std::collections::{BTreeMap, BTreeSet};
 
     type Per = BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>;

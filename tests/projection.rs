@@ -1,10 +1,10 @@
 // The tile projection behind the pipeline: HEALPix (EqualTiles, 12 faces) or Web Mercator (XYZ,
 // one face). Face coordinates are in [0, 1] with y towards the north in both.
 
-use equaltiles_builder_rs::core::projection::{Healpix, TileProjection, WebMercator};
-use equaltiles_builder_rs::hpx;
-use equaltiles_builder_rs::osm::contains;
-use equaltiles_builder_rs::project::{TOL, project_line, project_polygon};
+use cosmotiler::core::projection::{Healpix, TileProjection, WebMercator};
+use cosmotiler::hpx;
+use cosmotiler::osm::contains;
+use cosmotiler::project::{TOL, project_line, project_polygon};
 
 const PLACES: [[f64; 2]; 5] = [[139.6917, 35.6895], [-0.1276, 51.5072], [-70.0, -60.0], [179.9, 10.0], [-179.9, -10.0]];
 

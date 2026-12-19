@@ -4,8 +4,8 @@
 // (16 when not given); a tag given as null must be absent; other tags are allowed unless
 // allow_extra_tags is false.
 
-use equaltiles_builder_rs::props::Val;
-use equaltiles_builder_rs::shortbread::{self, LAYERS, Out, Shape};
+use cosmotiler::props::Val;
+use cosmotiler::shortbread::{self, LAYERS, Out, Shape};
 use serde_json::Value;
 
 /// The default shapes of Planetiler's validator, and WKT polygons.

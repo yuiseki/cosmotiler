@@ -1,8 +1,8 @@
 // The fast MLT encoding writes the same features as the default (web) one: only how the streams
 // are coded differs.
 
-use equaltiles_builder_rs::schema::Props;
-use equaltiles_builder_rs::tiler::{self, MltProfile, TileFeature, TileGeom};
+use cosmotiler::schema::Props;
+use cosmotiler::tiler::{self, MltProfile, TileFeature, TileGeom};
 use mlt_core::geojson::FeatureCollection;
 use mlt_core::{Decoder, Parser};
 
@@ -75,7 +75,7 @@ fn fast_and_web_tiles_hold_the_same_features() {
 fn layers_are_named_from_the_schema_given() {
     let fs = vec![TileFeature { layer: 25, props: 0, geom: TileGeom::Point([1, 2]) }];
     let props = vec![Props::new().with("amenity", "cafe")];
-    let layers = equaltiles_builder_rs::schema::Schema::Shortbread.layers();
+    let layers = cosmotiler::schema::Schema::Shortbread.layers();
     let fc = decode(&tiler::encode_layers(&fs, &props, MltProfile::Fast, layers).unwrap());
     let v = serde_json::to_value(&fc).unwrap();
     assert_eq!(v["features"][0]["properties"]["_layer"], "pois", "{v}");

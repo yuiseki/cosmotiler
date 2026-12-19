@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::props::{self, Props, PropsInterner, Val};
+use cosmotiler::props::{self, Props, PropsInterner, Val};
 
 fn sample() -> Props {
     Props::new()

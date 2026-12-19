@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::nodes::NodeStore;
+use cosmotiler::nodes::NodeStore;
 
 #[test]
 fn locations_come_back_by_id() {

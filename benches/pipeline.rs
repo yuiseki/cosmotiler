@@ -1,11 +1,11 @@
 use std::time::Instant;
 
-use equaltiles_builder_rs::archive;
-use equaltiles_builder_rs::geom::{Pt, Rect, clip_polygon, simplify};
-use equaltiles_builder_rs::osm::{Feature, Geom};
-use equaltiles_builder_rs::project::{TOL, project_line, project_polygon};
-use equaltiles_builder_rs::schema::{self, LANDUSE, Props};
-use equaltiles_builder_rs::tiler::{self, FaceFeature, FaceGeom};
+use cosmotiler::archive;
+use cosmotiler::geom::{Pt, Rect, clip_polygon, simplify};
+use cosmotiler::osm::{Feature, Geom};
+use cosmotiler::project::{TOL, project_line, project_polygon};
+use cosmotiler::schema::{self, LANDUSE, Props};
+use cosmotiler::tiler::{self, FaceFeature, FaceGeom};
 
 fn bench(name: &str, iters: u32, mut f: impl FnMut()) {
     // Warmup
@@ -31,7 +31,7 @@ fn noisy_ring(cx: f64, cy: f64, r: f64, n: usize) -> Vec<Pt> {
 }
 
 fn main() {
-    println!("=== equaltiles-builder-rs micro-benchmarks ===");
+    println!("=== cosmotiler micro-benchmarks ===");
 
     let line_ll: Vec<Pt> = (0..500).map(|i| [139.0 + i as f64 * 0.002, 35.5 + (i as f64 * 0.05).sin() * 0.05]).collect();
     bench("project_line (500 pts)", 200, || {

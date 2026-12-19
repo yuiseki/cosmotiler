@@ -1,4 +1,4 @@
-use equaltiles_builder_rs::osm::{assemble, assemble_open, contains};
+use cosmotiler::osm::{assemble, assemble_open, contains};
 
 #[test]
 fn assemble_joins_reversed_and_multiple_rings() {
@@ -54,17 +54,17 @@ fn contains_handles_concave_polygon() {
 
 #[test]
 fn header_bounds_are_read() {
-    let b = equaltiles_builder_rs::osm::header_bounds(std::path::Path::new("tests/fixtures/bounds-only.osm.pbf")).unwrap().unwrap();
+    let b = cosmotiler::osm::header_bounds(std::path::Path::new("tests/fixtures/bounds-only.osm.pbf")).unwrap().unwrap();
     assert!((b.x0 - -140.0).abs() < 1e-7 && (b.y0 - -10.0).abs() < 1e-7, "{b:?}");
     assert!((b.x1 - -139.99).abs() < 1e-7 && (b.y1 - -9.99).abs() < 1e-7, "{b:?}");
 }
 
 #[test]
 fn no_header_bounds_is_none() {
-    assert!(equaltiles_builder_rs::osm::header_bounds(std::path::Path::new("tests/fixtures/no-bounds.osm.pbf")).unwrap().is_none());
+    assert!(cosmotiler::osm::header_bounds(std::path::Path::new("tests/fixtures/no-bounds.osm.pbf")).unwrap().is_none());
 }
 
 #[test]
 fn find_first_relation_offset_handles_header_only_pbf() {
-    assert!(equaltiles_builder_rs::osm::find_first_relation_offset(std::path::Path::new("tests/fixtures/bounds-only.osm.pbf")).unwrap().is_none());
+    assert!(cosmotiler::osm::find_first_relation_offset(std::path::Path::new("tests/fixtures/bounds-only.osm.pbf")).unwrap().is_none());
 }

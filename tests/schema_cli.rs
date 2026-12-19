@@ -4,12 +4,14 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run(input: &Path, out: &Path, extra: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_equaltiles-builder-rs"))
+    Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
         .arg("vector")
         .arg(input)
         .arg(out)
         .arg("--cache")
         .arg(out.with_extension("cache"))
+        // A HEALPix bundle, for its index.json.
+        .args(["--projection", "healpix"])
         .args(extra)
         .output()
         .unwrap()

@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use equaltiles_builder_rs::core::projection::WebMercator;
-use equaltiles_builder_rs::osm;
-use equaltiles_builder_rs::props::{Props, Val};
-use equaltiles_builder_rs::schema::Schema;
-use equaltiles_builder_rs::spill::Spill;
-use equaltiles_builder_rs::tiler::{self, TileGeom};
+use cosmotiler::core::projection::WebMercator;
+use cosmotiler::osm;
+use cosmotiler::props::{Props, Val};
+use cosmotiler::schema::Schema;
+use cosmotiler::spill::Spill;
+use cosmotiler::tiler::{self, TileGeom};
 
 /// Each layer's features at zoom `z`: (geometry kind, properties), from every tile.
 fn layers(schema: Schema, z: u8) -> BTreeMap<&'static str, Vec<(&'static str, Props)>> {

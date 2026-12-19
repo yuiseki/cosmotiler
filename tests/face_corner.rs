@@ -5,8 +5,8 @@
 // closed across the land; see tests/coast.rs); projecting and cutting at the corner was right, and
 // these keep it so.
 
-use equaltiles_builder_rs::project::{TOL, project_polygon};
-use equaltiles_builder_rs::tiler::{EXTENT, cut_area};
+use cosmotiler::project::{TOL, project_polygon};
+use cosmotiler::tiler::{EXTENT, cut_area};
 use std::collections::BTreeMap;
 
 type Per = BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>;

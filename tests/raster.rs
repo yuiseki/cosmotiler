@@ -1,7 +1,7 @@
-use equaltiles_builder_rs::core::bundle::{DemEncoding, ImageFormat};
-use equaltiles_builder_rs::raster::encode::{decode_dem_pixel, encode_dem, encode_dem_pixel, encode_imagery};
-use equaltiles_builder_rs::raster::grid::{DemGrid, DemSource, GeoTransform, ImagerySource, Resampling, RgbaGrid};
-use equaltiles_builder_rs::raster::tiler::{RasterOptions, build_dem, build_imagery};
+use cosmotiler::core::bundle::{DemEncoding, ImageFormat};
+use cosmotiler::raster::encode::{decode_dem_pixel, encode_dem, encode_dem_pixel, encode_imagery};
+use cosmotiler::raster::grid::{DemGrid, DemSource, GeoTransform, ImagerySource, Resampling, RgbaGrid};
+use cosmotiler::raster::tiler::{RasterOptions, build_dem, build_imagery};
 
 #[test]
 fn dem_pixel_encodings_roundtrip_within_precision() {

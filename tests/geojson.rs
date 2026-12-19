@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use equaltiles_builder_rs::geojson::{self, Options};
-use equaltiles_builder_rs::geom::signed_area;
-use equaltiles_builder_rs::osm::Geom;
-use equaltiles_builder_rs::schema::{LANDUSE, WATER};
-use equaltiles_builder_rs::spill::Spill;
-use equaltiles_builder_rs::{archive, tiler};
+use cosmotiler::geojson::{self, Options};
+use cosmotiler::geom::signed_area;
+use cosmotiler::osm::Geom;
+use cosmotiler::schema::{LANDUSE, WATER};
+use cosmotiler::spill::Spill;
+use cosmotiler::{archive, tiler};
 use serde_json::json;
 
 fn temp_dir(tag: &str) -> PathBuf {

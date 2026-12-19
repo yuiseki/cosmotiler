@@ -11,7 +11,7 @@ fn geojson(path: &Path) {
 fn run(dir: &Path, out: &str, extra: &[&str]) -> Output {
     let input = dir.join("a.geojson");
     geojson(&input);
-    Command::new(env!("CARGO_BIN_EXE_equaltiles-builder-rs"))
+    Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
         .arg("vector")
         .arg(&input)
         .arg(dir.join(out))
@@ -27,32 +27,35 @@ fn max_order(dir: &Path) -> u64 {
     index["maxOrder"].as_u64().unwrap()
 }
 
+/// The highest zoom of a PMTiles archive: byte 101 of its header.
+fn max_zoom(path: &Path) -> u8 {
+    std::fs::read(path).unwrap()[101]
+}
+
 #[test]
 fn vector_tiles_go_to_zoom_14_by_default() {
     let d = tempfile::tempdir().unwrap();
-    let o = run(d.path(), "out", &[]);
+    let o = run(d.path(), "t.pmtiles", &[]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(max_order(&d.path().join("out")), 14);
+    assert_eq!(max_zoom(&d.path().join("t.pmtiles")), 14);
 }
 
 #[test]
 fn zoom_16_when_asked_and_no_further() {
     let d = tempfile::tempdir().unwrap();
-    let o = run(d.path(), "out", &["--max-zoom", "16"]);
+    let o = run(d.path(), "t.pmtiles", &["--max-zoom", "16"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(max_order(&d.path().join("out")), 16);
+    assert_eq!(max_zoom(&d.path().join("t.pmtiles")), 16);
 
-    let o = run(d.path(), "out17", &["--max-zoom", "17"]);
+    let o = run(d.path(), "t17.pmtiles", &["--max-zoom", "17"]);
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("16"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
-fn the_highest_zoom_holds_tiles_in_web_mercator() {
+fn healpix_bundles_go_to_norder_14_by_default_too() {
     let d = tempfile::tempdir().unwrap();
-    let o = run(d.path(), "m/tiles.pmtiles", &["--projection", "mercator"]);
+    let o = run(d.path(), "out", &["--projection", "healpix"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    // The PMTiles header: max zoom is byte 101.
-    let bytes = std::fs::read(d.path().join("m/tiles.pmtiles")).unwrap();
-    assert_eq!(bytes[101], 14);
+    assert_eq!(max_order(&d.path().join("out")), 14);
 }
