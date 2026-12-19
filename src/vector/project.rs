@@ -110,22 +110,53 @@ fn snap(p: FaceXY) -> Pt {
 ///
 /// Not handled: a face that the polygon covers whole, with no ring running through it.
 pub fn project_polygon(outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<crate::vector::geom::Polygon>)> {
-    if let Some((face, o)) = project_ring(outer, tol) {
-        let hs: Vec<Option<(u8, Vec<Pt>)>> = holes.iter().map(|h| project_ring(h, tol)).collect();
+    polygon_from_lines(outer, holes, |r| project_line(r, tol))
+}
+
+/// A projected ring ends where it starts: unwrapping longitudes can leave its last point a turn
+/// away, which projects the same but for rounding.
+fn closes(pts: &[Pt]) -> bool {
+    let (a, b) = (pts[0], pts[pts.len() - 1]);
+    pts.len() >= 2 && (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
+}
+
+/// A polygon cut by a projection's `line`, which splits a line into pieces per face, every piece
+/// that leaves a face ending on its edge (and the next starting on the edge of its face). A
+/// polygon whose rings all stay in one face keeps them; else in each face the pieces are closed
+/// along the face's edge, counter-clockwise.
+pub fn polygon_from_lines(outer: &[Pt], holes: &[Vec<Pt>], line: impl Fn(&[Pt]) -> Vec<(u8, Vec<Pt>)>) -> Vec<(u8, Vec<crate::vector::geom::Polygon>)> {
+    let ring_of = |r: &[Pt]| -> Option<(u8, Vec<Pt>)> {
+        let mut pieces = line(r);
+        if pieces.len() != 1 {
+            return None;
+        }
+        let (face, mut pts) = pieces.pop().unwrap();
+        if !closes(&pts) {
+            return None;
+        }
+        let n = pts.len();
+        pts[n - 1] = pts[0];
+        Some((face, pts))
+    };
+    if let Some((face, o)) = ring_of(outer) {
+        let hs: Vec<Option<(u8, Vec<Pt>)>> = holes.iter().map(|h| ring_of(h)).collect();
         if hs.iter().all(|h| h.as_ref().is_some_and(|(f, _)| *f == face)) {
             return vec![(face, vec![(o, hs.into_iter().map(|h| h.unwrap().1).collect())])];
         }
     }
     let mut chains: std::collections::BTreeMap<u8, Vec<Vec<Pt>>> = Default::default();
     for ring in std::iter::once(outer).chain(holes.iter().map(|h| h.as_slice())) {
-        let mut pieces = project_line(ring, tol);
+        let mut pieces = line(ring);
         match pieces.len() {
             0 => {}
             1 => {
-                // In one face: a closed ring.
+                // In one face: a closed ring, or (in Web Mercator) a ring around a pole, from one
+                // edge of the face to the other, to be closed along the face's edge.
                 let (face, mut pts) = pieces.pop().unwrap();
-                let n = pts.len();
-                pts[n - 1] = pts[0];
+                if closes(&pts) {
+                    let n = pts.len();
+                    pts[n - 1] = pts[0];
+                }
                 chains.entry(face).or_default().push(pts);
             }
             _ => {
