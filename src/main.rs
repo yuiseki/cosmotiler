@@ -229,6 +229,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
             Ok((writers, tiles, features, d_add))
         });
+        let place_labels_layer = (schema == cosmotiler::vector::schema::Schema::Shortbread).then(|| cosmotiler::vector::shortbread::layer("place_labels"));
         let made = list.par_iter().try_for_each_with(tx, |tx, b| -> Result<()> {
             let t0 = Instant::now();
             let mut raw = b.read()?;
@@ -244,12 +245,17 @@ fn run_vector(args: &[String]) -> Result<()> {
             let t1 = Instant::now();
             let tiler::Tiled { tiles, props: tprops } = tiler::group(raw, &props);
             ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            let n = tiles.values().map(Vec::len).sum();
             let enc = tiles
                 .into_iter()
                 .collect::<Vec<_>>()
                 .into_par_iter()
                 .map(|(key, mut fs)| -> Result<_> {
+                    if let Some(pl) = place_labels_layer {
+                        if key.0 < max {
+                            fs = tiler::thin_point_labels(fs, &tprops, pl, 8, 1);
+                        }
+                    }
+                    let count = fs.len();
                     let key = if mercator {
                         let (z, x, y) = tiler::to_xyz(key, &mut fs);
                         (z, 0, x, y)
@@ -262,9 +268,11 @@ fn run_vector(args: &[String]) -> Result<()> {
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
                     ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    Ok((key, gz))
+                    Ok(((key, gz), count))
                 })
                 .collect::<Result<Vec<_>>>()?;
+            let n: usize = enc.iter().map(|(_, c)| *c).sum();
+            let enc: Vec<_> = enc.into_iter().map(|(t, _)| t).collect();
             tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))
         });
         let written = writer.join().unwrap_or_else(|e| std::panic::resume_unwind(e));

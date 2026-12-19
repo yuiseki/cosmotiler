@@ -1,6 +1,6 @@
 use cosmotiler::osm::{Feature, Geom};
 use cosmotiler::schema::{self, Class, LANDUSE, PLACES, Props, ROADS, WATER};
-use cosmotiler::tiler::{self, EXTENT, FaceFeature, FaceGeom, TileGeom};
+use cosmotiler::tiler::{self, EXTENT, FaceFeature, FaceGeom, TileFeature, TileGeom};
 
 fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
@@ -280,4 +280,52 @@ mod split_matches_direct {
         let d = differ(&a, &b);
         assert!(d.is_empty(), "{} tiles, first {:?}", d.len(), d[0]);
     }
+}
+
+#[test]
+fn low_zoom_min_area_drops_subpixel_polygons_below_max_order() {
+    // At z=10, 1 tile is 4096 grid units; a 16x16 grid square (area 256 px^2 = 1x1 CSS px) is
+    // kept at max_order (k == max_order) but dropped below max_order (LOW_ZOOM_MIN_AREA_PX = 1024).
+    let d = 16.0 / ((1u64 << 10) as f64 * EXTENT);
+    let ring = vec![[0.5, 0.5], [0.5 + d, 0.5], [0.5 + d, 0.5 + d], [0.5, 0.5 + d], [0.5, 0.5]];
+    let ff = FaceFeature {
+        face: 0,
+        layer: LANDUSE,
+        props: 0,
+        min: 10,
+        max: 14,
+        geom: FaceGeom::Polygons(vec![(ring, vec![])]),
+    };
+    let z10_below_max: Vec<_> = tiler::pieces_of(&ff, 10, 14).filter(|(k, _)| k.0 == 10).collect();
+    assert!(z10_below_max.is_empty(), "sub-2px polygon at z10 (below max 14) should be dropped");
+
+    let z10_at_max: Vec<_> = tiler::pieces_of(&ff, 10, 10).collect();
+    assert!(!z10_at_max.is_empty(), "polygon at max_order=10 should be kept");
+}
+
+#[test]
+fn thin_point_labels_keeps_highest_population_per_grid_cell() {
+    use cosmotiler::props::Props;
+
+    let layer_id = 11u8;
+    let other_layer = 16u8;
+    let props = vec![
+        Props::new().with("name", "SmallA").with("population", 100i64),
+        Props::new().with("name", "BigCity").with("population", 100_000i64),
+        Props::new().with("name", "MediumB").with("population", 5_000i64),
+        Props::new().with("name", "OtherCell").with("population", 50i64),
+    ];
+    let fs = vec![
+        TileFeature { layer: layer_id, props: 0, geom: TileGeom::Point([100, 100]) },
+        TileFeature { layer: layer_id, props: 1, geom: TileGeom::Point([200, 200]) }, // same 512x512 cell
+        TileFeature { layer: layer_id, props: 2, geom: TileGeom::Point([300, 150]) }, // same 512x512 cell
+        TileFeature { layer: layer_id, props: 3, geom: TileGeom::Point([1000, 1000]) }, // different cell
+        TileFeature { layer: other_layer, props: 0, geom: TileGeom::Point([120, 120]) }, // untouched layer
+    ];
+    let kept = tiler::thin_point_labels(fs, &props, layer_id, 8, 1);
+    let label_props: Vec<u32> = kept.iter().filter(|f| f.layer == layer_id).map(|f| f.props).collect();
+    assert_eq!(label_props.len(), 2);
+    assert!(label_props.contains(&1), "highest population in cell 0 must survive");
+    assert!(label_props.contains(&3), "label in separate cell must survive");
+    assert_eq!(kept.iter().filter(|f| f.layer == other_layer).count(), 1);
 }

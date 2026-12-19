@@ -18,8 +18,11 @@ use crate::vector::props::{KEYS, Val, key_id};
 pub const EXTENT: f64 = 4096.0;
 /// Simplification tolerance, in pixels of the tile's 4096 grid.
 pub const SIMPLIFY_PX: f64 = 0.5;
-/// Areas smaller than this, in square pixels, are left out at a Norder.
+/// Areas smaller than this, in square pixels of the 4096 grid, are left out at the maximum zoom.
 pub const MIN_AREA_PX: f64 = 4.0;
+/// Below the maximum zoom, drop polygons smaller than 2x2 CSS pixels (4096/256 = 16 grid units/px
+/// => 32x32 = 1024 square grid units), matching Planetiler's low-zoom visual filtering.
+pub const LOW_ZOOM_MIN_AREA_PX: f64 = 1024.0;
 
 /// A feature in one face.
 #[derive(Debug, Clone)]
@@ -166,8 +169,10 @@ pub type Piece = (TileKey, TileFeature);
 
 /// A face feature cut into the tiles of every Norder in its range; it keeps its property index.
 pub fn pieces_of(f: &FaceFeature, min_order: u8, max_order: u8) -> impl Iterator<Item = Piece> + '_ {
-    (f.min.max(min_order)..=f.max.min(max_order))
-        .flat_map(move |k| cut(f, k).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom })))
+    (f.min.max(min_order)..=f.max.min(max_order)).flat_map(move |k| {
+        let min_area = if k < max_order { LOW_ZOOM_MIN_AREA_PX } else { MIN_AREA_PX };
+        cut_with_min_area(f, k, min_area).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom }))
+    })
 }
 
 /// Pieces to tiles: properties as written at each Norder, pieces of a tile together and merged.
@@ -253,8 +258,49 @@ pub fn join_lines(ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
     out
 }
 
-/// One feature at Norder k: its pieces per tile.
+/// Keep at most `limit` point features per grid cell (`grid_cells x grid_cells` across the 4096
+/// tile) in `layer_id`, ranked by descending integer `population` attribute (then coordinates for
+/// determinism). Features in all other layers are left untouched.
+pub fn thin_point_labels(fs: Vec<TileFeature>, props: &[Props], layer_id: u8, grid_cells: i32, limit: usize) -> Vec<TileFeature> {
+    use crate::props::Val;
+    if grid_cells <= 0 || limit == 0 {
+        return fs;
+    }
+    let cell = ((EXTENT as i32) / grid_cells).max(1);
+    let mut cells: BTreeMap<(i32, i32), Vec<(i64, [i32; 2], TileFeature)>> = BTreeMap::new();
+    let mut out = Vec::with_capacity(fs.len());
+    for f in fs {
+        if f.layer == layer_id {
+            if let TileGeom::Point(pt) = f.geom {
+                let pop = match props.get(f.props as usize).and_then(|p| p.get("population")) {
+                    Some(Val::Int(n)) => *n,
+                    _ => 0,
+                };
+                let cx = pt[0].div_euclid(cell);
+                let cy = pt[1].div_euclid(cell);
+                cells.entry((cx, cy)).or_default().push((pop, pt, f));
+                continue;
+            }
+        }
+        out.push(f);
+    }
+    for (_, mut v) in cells {
+        v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, _, f) in v.into_iter().take(limit) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// One feature at Norder k: its pieces per tile (with [`MIN_AREA_PX`]).
 pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
+    cut_with_min_area(f, k, MIN_AREA_PX)
+}
+
+/// One feature at Norder k: its pieces per tile, dropping polygons whose simplified area is below
+/// `min_area` square pixels of the 4096 grid.
+pub fn cut_with_min_area(f: &FaceFeature, k: u8, min_area: f64) -> Vec<(TileKey, TileGeom)> {
     let n = (1u64 << k) as f64;
     let s = n * EXTENT; // face units to pixels of Norder k
     let px = |p: &Pt| [p[0] * s, p[1] * s];
@@ -296,13 +342,13 @@ pub fn cut(f: &FaceFeature, k: u8) -> Vec<(TileKey, TileGeom)> {
             let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
             for (outer, holes) in polys {
                 let o: Vec<Pt> = simplify_ring(&outer.iter().map(px).collect::<Vec<_>>());
-                if o.len() < 4 || signed_area(&o).abs() < MIN_AREA_PX {
+                if o.len() < 4 || signed_area(&o).abs() < min_area {
                     continue;
                 }
                 let hs: Vec<Vec<Pt>> = holes
                     .iter()
                     .map(|h| simplify_ring(&h.iter().map(px).collect::<Vec<_>>()))
-                    .filter(|h| h.len() >= 4 && signed_area(h).abs() >= MIN_AREA_PX)
+                    .filter(|h| h.len() >= 4 && signed_area(h).abs() >= min_area)
                     .collect();
                 cut_area(k, &o, &hs, SUBDIVIDE_FROM, &mut per);
             }
