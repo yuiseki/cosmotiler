@@ -19,7 +19,9 @@ use crate::vector::geom::{Pt, Rect, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::NodeStore;
 use crate::spill::Spill;
-use crate::schema::{self, Class, Props, PropsInterner, PropsTable, Tags};
+use crate::schema::{self, Class, Props, PropsInterner, PropsTable, Schema, Tags};
+use crate::vector::geom::{centroid, centroid_if_convex, point_on_surface};
+use crate::vector::shortbread::{self, Draw, Shape};
 use crate::tiler::{Piece, pieces_of, project_one_with};
 
 #[derive(Debug, Default)]
@@ -64,9 +66,62 @@ pub struct Stats {
 }
 
 struct Relation {
-    class: Class,
+    /// Its tags, to classify it again once its area is known.
+    tags: Vec<(Box<str>, Box<str>)>,
     outer: Vec<i64>,
     inner: Vec<i64>,
+}
+
+/// The features an object gives: each one's class and how it is drawn from the object.
+type Made = Vec<(Class, Draw)>;
+
+fn from_out(o: shortbread::Out) -> (Class, Draw) {
+    (Class { layer: o.layer, props: o.props, min: o.min, max: u8::MAX }, o.draw)
+}
+
+/// What a node gives.
+fn node_made(schema: Schema, t: &[(&str, &str)]) -> Made {
+    match schema {
+        Schema::EqualTiles => schema::place(t).map(|c| (c, Draw::Point)).into_iter().collect(),
+        Schema::Shortbread => shortbread::classify(t, Shape::point()).into_iter().map(from_out).collect(),
+    }
+}
+
+/// What a way gives: `closed` when it ends where it starts, of `n` nodes, enclosing `area_m2`
+/// (0 when not yet known).
+fn way_made(schema: Schema, t: &[(&str, &str)], closed: bool, n: usize, area_m2: f64) -> Made {
+    match schema {
+        Schema::EqualTiles => {
+            let area = if closed && n >= 4 && Tags::get(t, "area") != Some("no") { schema::area(t).map(|c| (c, Draw::Polygon)) } else { None };
+            area.or_else(|| schema::line(t).map(|c| (c, Draw::Line))).into_iter().collect()
+        }
+        Schema::Shortbread => shortbread::classify(t, Shape::way(closed, Tags::get(t, "area"), n, area_m2)).into_iter().map(from_out).collect(),
+    }
+}
+
+/// What a relation gives, as an area of `area_m2` (0 when not yet known).
+fn relation_made(schema: Schema, t: &[(&str, &str)], area_m2: f64) -> Made {
+    let ty = Tags::get(t, "type");
+    match schema {
+        Schema::EqualTiles if ty == Some("multipolygon") => schema::area(t).map(|c| (c, Draw::Polygon)).into_iter().collect(),
+        Schema::Shortbread if matches!(ty, Some("multipolygon" | "boundary" | "land_area")) => {
+            shortbread::classify(t, Shape::polygon(area_m2)).into_iter().map(from_out).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// The geometry a feature drawn `draw` has, from a way's line `pts` and, if it is closed, its
+/// polygon `polys`.
+fn drawn(draw: Draw, pts: &[Pt], polys: &[Polygon]) -> Geom {
+    match draw {
+        Draw::Point => Geom::Point(pts[0]),
+        Draw::Line => Geom::Line(pts.to_vec()),
+        Draw::Polygon => Geom::Area(polys.to_vec()),
+        Draw::Centroid => Geom::Point(centroid(polys)),
+        Draw::CentroidIfConvex => Geom::Point(centroid_if_convex(polys)),
+        Draw::PointOnSurface => Geom::Point(point_on_surface(polys)),
+    }
 }
 
 fn tags_of<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, &'a str)> {
@@ -257,6 +312,19 @@ pub fn read(path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Res
 
 /// [`read`] in the given tile projection.
 pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path, cache: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(PropsTable, Stats)> {
+    read_schema(Schema::EqualTiles, proj, path, cache, min, max, out)
+}
+
+/// [`read_with`] into the layers of the given schema.
+pub fn read_schema(
+    schema: Schema,
+    proj: &dyn crate::core::projection::TileProjection,
+    path: &Path,
+    cache: &Path,
+    min: u8,
+    max: u8,
+    out: &mut Spill,
+) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas (seek straight to relation blocks).
     let t_p1 = Instant::now();
@@ -268,17 +336,17 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
                 for r in g.relations() {
                     n += 1;
                     let t = tags_of(r.tags());
-                    if Tags::get(t.as_slice(), "type") != Some("multipolygon") {
+                    if relation_made(schema, &t, 0.0).is_empty() {
                         continue;
                     }
-                    let Some(class) = schema::area(t.as_slice()) else { continue };
                     let (mut outer, mut inner) = (vec![], vec![]);
                     for m in r.members() {
                         if m.member_type == RelMemberType::Way {
                             if m.role().unwrap_or("") == "inner" { inner.push(m.member_id) } else { outer.push(m.member_id) }
                         }
                     }
-                    rels.push(Relation { class, outer, inner });
+                    let tags = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
+                    rels.push(Relation { tags, outer, inner });
                 }
             }
             (rels, n)
@@ -376,14 +444,14 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
                         for n in g.dense_nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
                             if n.tags().next().is_some() {
-                                if let Some(class) = schema::place(tags_of(n.tags()).as_slice()) {
+                                for (class, _) in node_made(schema, &tags_of(n.tags())) {
                                     places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
                                 }
                             }
                         }
                         for n in g.nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
-                            if let Some(class) = schema::place(tags_of(n.tags()).as_slice()) {
+                            for (class, _) in node_made(schema, &tags_of(n.tags())) {
                                 places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
                             }
                         }
@@ -463,21 +531,25 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
                                 continue;
                             }
                             let coast = Tags::get(t.as_slice(), "natural") == Some("coastline");
-                            let closed = refs.len() >= 4 && refs.first() == refs.last();
-                            let class = if closed && Tags::get(t.as_slice(), "area") != Some("no") {
-                                schema::area(t.as_slice()).map(|c| (c, true))
-                            } else {
-                                None
-                            }
-                            .or_else(|| schema::line(t.as_slice()).map(|c| (c, false)));
-                            if class.is_none() && !member && !coast {
+                            let closed = refs.len() >= 2 && refs.first() == refs.last();
+                            let made = way_made(schema, &t, closed, refs.len(), 0.0);
+                            if made.is_empty() && !member && !coast {
                                 continue;
                             }
                             let Some(raw) = raw_coords(&refs, &mut o.missing) else { continue };
-                            if let Some((class, is_area)) = class {
+                            if !made.is_empty() {
                                 let pts: Vec<Pt> = raw.iter().map(|&[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7]).collect();
-                                let geom = if is_area { Geom::Area(vec![(ccw(pts, true), vec![])]) } else { Geom::Line(pts) };
-                                fs.push(Feature { class, geom });
+                                let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
+                                // Shortbread's polygons carry their area, and some zooms depend on it.
+                                let made = if schema == Schema::Shortbread && !polys.is_empty() {
+                                    way_made(schema, &t, closed, refs.len(), shortbread::area_m2(&polys))
+                                } else {
+                                    made
+                                };
+                                for (class, draw) in made {
+                                    let geom = drawn(draw, &pts, &polys);
+                                    fs.push(Feature { class, geom });
+                                }
                             }
                             if member && coast {
                                 o.members.push((w.id(), raw.clone()));
@@ -540,7 +612,7 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
     const REL_CHUNK: usize = 4096;
     for chunk in rels.chunks(REL_CHUNK) {
         let t_la = Instant::now();
-        let assembled: Vec<Option<Feature>> = chunk
+        let assembled: Vec<Option<Vec<Feature>>> = chunk
             .par_iter()
             .map(|r| {
                 let rings = |ids: &[i64]| -> Option<Vec<Vec<Pt>>> {
@@ -565,13 +637,21 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
                         p.1.push(ccw(h, false));
                     }
                 }
-                Some(Feature { class: r.class.clone(), geom: Geom::Area(polys.into_iter().map(|(p, _)| p).collect()) })
+                let polys: Vec<Polygon> = polys.into_iter().map(|(p, _)| p).collect();
+                // No outer ring (no way of it in the file): nothing to draw, as one not closed.
+                if polys.is_empty() {
+                    return None;
+                }
+                let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
+                let area = if schema == Schema::Shortbread { shortbread::area_m2(&polys) } else { 0.0 };
+                let made = relation_made(schema, &t, area);
+                Some(made.into_iter().map(|(class, draw)| Feature { geom: drawn(draw, &polys[0].0, &polys), class }).collect())
             })
             .collect();
         let mut batch_feats = Vec::with_capacity(assembled.len());
         for f in assembled {
             match f {
-                Some(feat) => batch_feats.push(feat),
+                Some(feats) => batch_feats.extend(feats),
                 None => stats.broken_relations += 1,
             }
         }
@@ -606,12 +686,23 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
     if let Some(h) = header_bounds(path)? {
         b = h;
     }
+    // EqualTiles draws the land (earth), Shortbread the sea (ocean): none without coastlines.
     let earth_feat = if b.x0 <= b.x1 {
         let coastline = coast_writer.read_all()?;
         stats.coastlines = coastline.len() as u64;
+        let any_coast = !coastline.is_empty();
+        // Shortbread makes its water from the same coastlines.
+        let chains = if schema == Schema::Shortbread { coastline.clone() } else { vec![] };
         let (land, inside) = crate::coast::land_counted(coastline, &b, crate::coast::GAP);
         stats.coast_ends_inside = inside as u64;
-        Some(Feature { class: schema::earth(), geom: Geom::Area(land) })
+        match schema {
+            Schema::EqualTiles => Some(Feature { class: schema::earth(), geom: Geom::Area(land) }),
+            Schema::Shortbread if any_coast => {
+                let water = crate::coast::water_from(chains, &land, &b, crate::coast::GAP);
+                (!water.is_empty()).then(|| Feature { class: from_out(shortbread::ocean()).0, geom: Geom::Area(water) })
+            }
+            Schema::Shortbread => None,
+        }
     } else {
         None
     };

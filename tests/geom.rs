@@ -44,3 +44,47 @@ fn area_sign_is_counter_clockwise_positive() {
     let ccw = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
     assert!(signed_area(&ccw) > 0.0);
 }
+
+// Label points of polygons, for Shortbread's polygon_centroid, polygon_point_on_surface and
+// polygon_centroid_if_convex.
+
+fn sq(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+}
+
+#[test]
+fn centroid_of_a_square_with_a_hole_is_weighted_by_area() {
+    assert_eq!(centroid(&[(sq(0.0, 0.0, 2.0, 2.0), vec![])]), [1.0, 1.0]);
+    // Two squares, one three times the other's area... by side: 1x1 at x 0..1 and 3x1 at x 2..5.
+    let c = centroid(&[(sq(0.0, 0.0, 1.0, 1.0), vec![]), (sq(2.0, 0.0, 5.0, 1.0), vec![])]);
+    assert!((c[0] - (0.5 * 1.0 + 3.5 * 3.0) / 4.0).abs() < 1e-12, "{c:?}");
+    // A hole in the east half moves it west.
+    let holed = (sq(0.0, 0.0, 4.0, 4.0), vec![sq(2.0, 1.0, 3.0, 3.0).into_iter().rev().collect()]);
+    assert!(centroid(&[holed])[0] < 2.0);
+}
+
+#[test]
+fn point_on_surface_is_inside_a_c_shape_whose_centroid_is_not() {
+    // A C open to the east: its centroid falls in the opening.
+    let c_shape = vec![[0.0, 0.0], [6.0, 0.0], [6.0, 1.0], [1.0, 1.0], [1.0, 5.0], [6.0, 5.0], [6.0, 6.0], [0.0, 6.0], [0.0, 0.0]];
+    let poly = [(c_shape.clone(), vec![])];
+    assert!(!contains(&c_shape, centroid(&poly)));
+    assert!(contains(&c_shape, point_on_surface(&poly)));
+    // centroid_if_convex: not convex, so on the surface.
+    assert!(contains(&c_shape, centroid_if_convex(&poly)));
+}
+
+#[test]
+fn point_on_surface_avoids_a_hole_and_picks_the_largest_part() {
+    let holed = (sq(0.0, 0.0, 4.0, 4.0), vec![sq(1.0, 1.0, 3.0, 3.0).into_iter().rev().collect::<Vec<_>>()]);
+    let p = point_on_surface(&[holed.clone()]);
+    assert!(contains(&holed.0, p) && !contains(&holed.1[0], p), "{p:?}");
+    let p = point_on_surface(&[(sq(0.0, 0.0, 1.0, 1.0), vec![]), (sq(5.0, 5.0, 9.0, 9.0), vec![])]);
+    assert!(p[0] > 5.0 && p[1] > 5.0, "{p:?}");
+}
+
+#[test]
+fn centroid_if_convex_is_the_centroid_of_a_convex_polygon() {
+    let tri = vec![[0.0, 0.0], [3.0, 0.0], [0.0, 3.0], [0.0, 0.0]];
+    assert_eq!(centroid_if_convex(&[(tri.clone(), vec![])]), centroid(&[(tri, vec![])]));
+}

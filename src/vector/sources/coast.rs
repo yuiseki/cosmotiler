@@ -21,6 +21,68 @@ pub fn land(chains: Vec<Vec<Pt>>, b: &Rect) -> Vec<Polygon> {
     land_counted(chains, b, 0.0).0
 }
 
+/// Water from coastlines in the box: what the land ([`land_counted`]) leaves of it. Each piece of
+/// water is the box or a hole of the land, less the land directly inside it. Without any
+/// coastline there is none.
+pub fn water(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> Vec<Polygon> {
+    if chains.is_empty() {
+        return vec![];
+    }
+    let land = land_counted(chains.clone(), b, gap).0;
+    water_from(chains, &land, b, gap)
+}
+
+/// Water from the coastlines `chains` that made `land` in the box. Where coasts run to the edge,
+/// it is made as the land is, with the coastlines turned round (water on their left): it then
+/// meets the edge without holes along it. Else it is what the land leaves of the box
+/// ([`water_of`]), which tells a box of sea with islands from one of land with lakes.
+pub fn water_from(chains: Vec<Vec<Pt>>, land: &[Polygon], b: &Rect, gap: f64) -> Vec<Polygon> {
+    let box_area = (b.x1 - b.x0) * (b.y1 - b.y0);
+    let to_edge = land.iter().any(|(o, _)| o.iter().any(|&p| on_edge(p, b)) && signed_area(o) < box_area * (1.0 - 1e-12));
+    if !to_edge {
+        return water_of(land, b);
+    }
+    let turned = chains
+        .into_iter()
+        .map(|mut c| {
+            c.reverse();
+            c
+        })
+        .collect();
+    land_counted(turned, b, gap).0
+}
+
+/// What `land` (made by [`land_counted`] in the box `b`) leaves of the box.
+pub fn water_of(land: &[Polygon], b: &Rect) -> Vec<Polygon> {
+    let box_ring = vec![[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0]];
+    let box_area = signed_area(&box_ring);
+    let turned = |r: &Vec<Pt>| -> Vec<Pt> { r.iter().rev().copied().collect() };
+    // The box first, then the land's holes, counter-clockwise, each with its area.
+    let mut water: Vec<(Polygon, f64)> = vec![((box_ring, vec![]), box_area)];
+    for (_, holes) in land {
+        for h in holes {
+            let h = turned(h);
+            let a = signed_area(&h);
+            water.push(((h, vec![]), a));
+        }
+    }
+    for (o, _) in land {
+        if signed_area(o) >= box_area * (1.0 - 1e-12) {
+            // The whole box is land: nothing of the box is water.
+            water[0].1 = 0.0;
+            continue;
+        }
+        // In the smallest hole of the land that holds it, else in the box.
+        let p0 = o[0];
+        let k = (1..water.len())
+            .filter(|&k| contains(&water[k].0.0, p0))
+            .min_by(|&a, &c| water[a].1.total_cmp(&water[c].1))
+            .unwrap_or(0);
+        water[k].0.1.push(turned(o));
+    }
+    water.into_iter().filter(|(_, a)| *a > 0.0).map(|(p, _)| p).collect()
+}
+
 /// Land from coastlines in the box, joining ends inside the box closer than `gap`; with the number
 /// of ends left inside the box (taken out to its edge, which can be wrong).
 pub fn land_counted(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, usize) {

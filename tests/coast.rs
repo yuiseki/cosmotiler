@@ -1,4 +1,4 @@
-use cosmotiler::coast::{GAP, land, land_counted};
+use cosmotiler::coast::{GAP, land, land_counted, water};
 use cosmotiler::geom::{Rect, signed_area};
 
 const B: Rect = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
@@ -144,4 +144,40 @@ fn coast_pieces_far_inside_the_box_never_cover_a_point_twice() {
     let c = covered(&l, &b, 200);
     let bad = c.iter().filter(|&&w| w != 0 && w != 1).count();
     assert_eq!(bad, 0, "{bad} of {} points covered other than once or not at all", c.len());
+}
+
+// Water is what the coasts leave of the box: for Shortbread's ocean layer.
+
+#[test]
+fn no_coastline_has_no_water() {
+    assert!(water(vec![], &B, GAP).is_empty());
+}
+
+#[test]
+fn land_and_water_cover_the_box_once_between_them() {
+    let island = vec![[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0], [2.0, 2.0]];
+    let big = vec![[1.0, 1.0], [9.0, 1.0], [9.0, 9.0], [1.0, 9.0], [1.0, 1.0]];
+    let lagoon = vec![[3.0, 3.0], [3.0, 5.0], [5.0, 5.0], [5.0, 3.0], [3.0, 3.0]];
+    let cases: Vec<(&str, Vec<Vec<[f64; 2]>>)> = vec![
+        ("island", vec![island]),
+        ("open coast", vec![vec![[0.0, 5.0], [5.0, 6.0], [10.0, 5.0]]]),
+        ("strait", vec![vec![[4.0, 0.0], [4.0, 10.0]], vec![[6.0, 10.0], [6.0, 0.0]]]),
+        ("lagoon in an island", vec![big, lagoon]),
+        ("coast ending inside", vec![vec![[2.0, 8.5], [5.0, 7.0], [8.0, 8.5]]]),
+    ];
+    for (name, chains) in cases {
+        let l = land_counted(chains.clone(), &B, GAP).0;
+        let w = water(chains, &B, GAP);
+        let both: Vec<i32> = covered(&l, &B, 40).iter().zip(covered(&w, &B, 40)).map(|(a, b)| a + b).collect();
+        assert!(both.iter().all(|&c| c == 1), "{name}: {:?}", both.iter().filter(|&&c| c != 1).count());
+    }
+}
+
+#[test]
+fn water_beside_an_open_coast_has_no_hole_along_the_box_edge() {
+    // A hole along the edge draws a hairline there (as seen around Monaco at zoom 13).
+    let w = water(vec![vec![[0.0, 5.0], [5.0, 6.0], [10.0, 5.0]]], &B, GAP);
+    assert_eq!(w.len(), 1);
+    assert!(w[0].1.is_empty(), "{w:?}");
+    assert!((signed_area(&w[0].0) - 55.0).abs() < 1e-9);
 }

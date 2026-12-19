@@ -33,7 +33,7 @@ fn tile_pipeline_merges_unnamed_roads_below_name_min_and_splits_above() {
     for (_, fs) in &z8 {
         let road_fs: Vec<_> = fs.iter().filter(|f| f.layer == ROADS).collect();
         assert_eq!(road_fs.len(), 1, "roads without names at z8 should merge");
-        assert_eq!(tiled.props[road_fs[0].props as usize].name, None);
+        assert_eq!(tiled.props[road_fs[0].props as usize].str("name"), None);
     }
 
     // At Norder 9 (>= name_min 9), they keep distinct names and stay separate where both appear.
@@ -41,7 +41,7 @@ fn tile_pipeline_merges_unnamed_roads_below_name_min_and_splits_above() {
         .tiles
         .iter()
         .filter(|(k, _)| k.0 == 9)
-        .flat_map(|(_, fs)| fs.iter().filter_map(|f| tiled.props[f.props as usize].name.clone()))
+        .flat_map(|(_, fs)| fs.iter().filter_map(|f| tiled.props[f.props as usize].str("name").map(str::to_string)))
         .collect();
     assert!(z9_names.contains("Road A"));
     assert!(z9_names.contains("Road B"));
@@ -62,7 +62,7 @@ fn polygon_cut_across_many_tiles_preserves_total_area() {
         max: 6,
         geom: FaceGeom::Polygons(vec![(outer, vec![hole])]),
     };
-    let props = vec![Props { kind: "forest".into(), ..Default::default() }];
+    let props = vec![Props::new().with("kind", "forest")];
 
     for k in 4..=6u8 {
         let pieces = tiler::cut(&ff, k);
@@ -125,7 +125,7 @@ fn encode_handles_all_geometry_types_and_properties_deterministically() {
         Feature {
             class: Class {
                 layer: PLACES,
-                props: Props { kind: "locality".into(), kind_detail: Some("city".into()), name: Some("Tokyo".into()), name_min: 0, ..Default::default() },
+                props: Props::new().with("kind", "locality").with("kind_detail", "city").with("name", "Tokyo"),
                 min: 5,
                 max: 5,
             },
@@ -134,16 +134,13 @@ fn encode_handles_all_geometry_types_and_properties_deterministically() {
         Feature {
             class: Class {
                 layer: ROADS,
-                props: Props {
-                    kind: "highway".into(),
-                    kind_detail: Some("motorway".into()),
-                    name: Some("Shuto".into()),
-                    name_min: 0,
-                    r#ref: Some("C1".into()),
-                    layer: Some(1),
-                    is_bridge: true,
-                    is_tunnel: false,
-                },
+                props: Props::new()
+                    .with("kind", "highway")
+                    .with("kind_detail", "motorway")
+                    .with("name", "Shuto")
+                    .with("ref", "C1")
+                    .with("layer", 1i64)
+                    .with("is_bridge", true),
                 min: 5,
                 max: 5,
             },
@@ -152,7 +149,7 @@ fn encode_handles_all_geometry_types_and_properties_deterministically() {
         Feature {
             class: Class {
                 layer: WATER,
-                props: Props { kind: "water".into(), kind_detail: Some("lake".into()), name_min: 0, ..Default::default() },
+                props: Props::new().with("kind", "water").with("kind_detail", "lake"),
                 min: 5,
                 max: 5,
             },

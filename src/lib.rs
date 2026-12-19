@@ -8,7 +8,7 @@ pub mod vector;
 // Backwards-compatible re-exports of the original flat module layout.
 pub use crate::core::bundle as archive;
 pub use crate::core::hpx;
-pub use crate::vector::{geom, project, schema, spill, tiler};
+pub use crate::vector::{geom, project, props, schema, shortbread, spill, tiler};
 pub use crate::vector::sources::{coast, geojson, members, nodes, osm};
 
 /// Resident, peak and anonymous memory of this process, from /proc (Linux), for logs.

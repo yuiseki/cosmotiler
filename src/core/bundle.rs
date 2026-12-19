@@ -112,10 +112,15 @@ pub struct BundleSpec {
 
 impl BundleSpec {
     pub fn vector_mlt(min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
+        Self::vector_mlt_layers(min_order, max_order, attribution, &LAYERS)
+    }
+
+    /// Vector tiles in the given layers.
+    pub fn vector_mlt_layers(min_order: u8, max_order: u8, attribution: impl Into<String>, layers: &[&str]) -> Self {
         Self {
             name: "EqualTiles Vector".to_string(),
             kind: TileKind::VectorMlt {
-                layers: LAYERS.iter().map(|s| (*s).to_string()).collect(),
+                layers: layers.iter().map(|s| (*s).to_string()).collect(),
                 extent: 4096,
             },
             min_order,

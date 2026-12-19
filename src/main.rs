@@ -15,6 +15,7 @@ use cosmotiler::core::projection::{Healpix, TileProjection, WebMercator};
 use cosmotiler::raster::geotiff::{read_dem_geotiff, read_imagery_geotiff};
 use cosmotiler::raster::grid::Resampling;
 use cosmotiler::raster::tiler::{RasterOptions, build_dem, build_imagery};
+use cosmotiler::vector::schema::Schema;
 use cosmotiler::vector::spill::Spill;
 use cosmotiler::vector::sources::{geojson, osm};
 use cosmotiler::vector::tiler;
@@ -43,7 +44,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in.tif> <out_dir> [--min-order 0] [--max-order 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -54,27 +55,37 @@ fn main() -> Result<()> {
     }
 }
 
+/// The highest zoom (Norder) vector tiles are written at, as in Planetiler.
+const MAX_VECTOR_ZOOM: u8 = 16;
+
 fn run_vector(args: &[String]) -> Result<()> {
     let mut pos = vec![];
-    let (mut min, mut max) = (4u8, 12u8);
+    // Zoom 14 by default, as Planetiler; up to 16 when asked.
+    let (mut min, mut max) = (4u8, 14u8);
     let mut layer_opt: Option<String> = None;
     let mut kind_opt: Option<String> = None;
     let mut attribution_opt: Option<String> = None;
     let mut profile = false;
     let mut mercator = true;
     let mut mlt_profile = tiler::MltProfile::default();
+    let mut schema_opt: Option<Schema> = None;
     let mut spill_memory = 0usize;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--min-order" => { min = args.get(i + 1).context("--min-order N")?.parse()?; i += 1; }
-            "--max-order" => { max = args.get(i + 1).context("--max-order N")?.parse()?; i += 1; }
+            "--min-order" | "--min-zoom" => { min = args.get(i + 1).context("--min-zoom N")?.parse()?; i += 1; }
+            "--max-order" | "--max-zoom" => { max = args.get(i + 1).context("--max-zoom N")?.parse()?; i += 1; }
             "--layer" => { layer_opt = Some(args.get(i + 1).context("--layer NAME")?.clone()); i += 1; }
             "--kind" => { kind_opt = Some(args.get(i + 1).context("--kind NAME")?.clone()); i += 1; }
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             "--profile" => { profile = true; }
+            "--schema" => {
+                let name = args.get(i + 1).context("--schema shortbread|equaltiles")?;
+                schema_opt = Some(Schema::from_name(name).with_context(|| format!("unknown --schema {name:?} (expected shortbread or equaltiles)"))?);
+                i += 1;
+            }
             "--mlt-profile" => {
                 mlt_profile = match args.get(i + 1).context("--mlt-profile fast|web")?.as_str() {
                     "web" => tiler::MltProfile::Web,
@@ -97,8 +108,14 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--projection mercator|healpix] [--min-order 4] [--max-order 12] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|equaltiles] [--projection mercator|healpix] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer landuse] [--kind KIND] [--attribution TEXT] [--cache DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
+    if max > MAX_VECTOR_ZOOM {
+        bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
+    }
+    if min > max {
+        bail!("--min-zoom {min} is above --max-zoom {max}");
+    }
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     let proj: &dyn TileProjection = if mercator { &WebMercator } else { &Healpix };
     if mercator {
@@ -117,6 +134,13 @@ fn run_vector(args: &[String]) -> Result<()> {
         eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
     }
     let is_geojson = geojson::is_geojson_path(&input);
+    // OpenStreetMap is written in Shortbread unless asked otherwise; GeoJSON in the EqualTiles
+    // layers, which its features name.
+    let schema = match (is_geojson, schema_opt) {
+        (true, None | Some(Schema::EqualTiles)) => Schema::EqualTiles,
+        (true, Some(s)) => bail!("--schema {}: GeoJSON is written in the equaltiles layers", s.name()),
+        (false, s) => s.unwrap_or_default(),
+    };
     let attribution = attribution_opt.unwrap_or_else(|| if is_geojson { String::new() } else { OSM_ATTRIBUTION.to_string() });
 
     let t_total = Instant::now();
@@ -143,7 +167,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         props
     } else {
         let t_read = Instant::now();
-        let (props, st) = osm::read_with(proj, &input, &cache, min, max, &mut spill)?;
+        let (props, st) = osm::read_schema(schema, proj, &input, &cache, min, max, &mut spill)?;
         d_read = t_read.elapsed();
         eprintln!(
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",
@@ -172,7 +196,7 @@ fn run_vector(args: &[String]) -> Result<()> {
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
-    let spec = bundle::BundleSpec::vector_mlt(min, max, attribution.clone());
+    let spec = bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers());
     let writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
     let d_writers_create = t.elapsed();
     let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
@@ -218,7 +242,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                         key
                     };
                     let t2 = Instant::now();
-                    let mlt = tiler::encode_with(&fs, &tprops, mlt_profile)?;
+                    let mlt = tiler::encode_layers(&fs, &tprops, mlt_profile, schema.layers())?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
@@ -255,7 +279,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let source = format!("{} (cosmotiler {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     let t_wi = Instant::now();
     if !mercator {
-        bundle::write_index(&out, &summary, min, max, &source, &attribution)?;
+        bundle::write_index_with_spec(&out, &summary, &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()), &source)?;
     }
     let d_write_index = t_wi.elapsed();
     let d_total = t_total.elapsed();

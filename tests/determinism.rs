@@ -36,10 +36,31 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), without_time(&p)))
         .collect();
     v.sort();
     v
+}
+
+/// A file's bytes; index.json without the time it was made at, which differs from run to run.
+fn without_time(p: &Path) -> Vec<u8> {
+    let b = std::fs::read(p).unwrap();
+    if p.file_name().unwrap() != "index.json" {
+        return b;
+    }
+    let mut v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    fn strip(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.remove("made");
+                m.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut v);
+    serde_json::to_vec(&v).unwrap()
 }
 
 #[test]

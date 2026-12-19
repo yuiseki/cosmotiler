@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A made-up town for tests of the Shortbread schema: tests/shortbread_build.rs.
+     Relation 203 has no way at all, as boundaries whose ways an extract left out.
+     shortbread-town.osm.pbf is made from it with: osmium cat shortbread-town.osm -o shortbread-town.osm.pbf -->
+<osm version="0.6" generator="hand">
+ <bounds minlat="49.99" minlon="9.99" maxlat="50.03" maxlon="10.03"/>
+ <node id="1" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="9.99"/>
+ <node id="2" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="10.03"/>
+ <node id="10" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.01">
+  <tag k="place" v="town"/>
+  <tag k="name" v="Testtown"/>
+  <tag k="population" v="12000"/>
+ </node>
+ <node id="11" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.021" lon="10.012">
+  <tag k="amenity" v="cafe"/>
+  <tag k="name" v="Kaffee"/>
+  <tag k="cuisine" v="coffee_shop"/>
+ </node>
+ <node id="12" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.022" lon="10.013">
+  <tag k="addr:housenumber" v="5"/>
+ </node>
+ <node id="13" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.015" lon="10.005">
+  <tag k="highway" v="motorway_junction"/>
+  <tag k="ref" v="3"/>
+  <tag k="name" v="Exit"/>
+ </node>
+ <node id="20" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.01" lon="10.0"/>
+ <node id="21" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.012" lon="10.02"/>
+ <node id="30" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.014" lon="10.014"/>
+ <node id="31" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.014" lon="10.015"/>
+ <node id="32" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.015" lon="10.015"/>
+ <node id="33" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.015" lon="10.014"/>
+ <node id="40" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.02"/>
+ <node id="41" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.022"/>
+ <node id="42" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.022" lon="10.022"/>
+ <node id="43" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.022" lon="10.02"/>
+ <node id="50" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.0"/>
+ <node id="51" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.008"/>
+ <node id="52" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.028" lon="10.008"/>
+ <node id="53" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.028" lon="10.0"/>
+ <node id="54" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.023" lon="10.003"/>
+ <node id="55" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.025" lon="10.003"/>
+ <node id="56" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.025" lon="10.005"/>
+ <node id="57" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.023" lon="10.005"/>
+ <node id="60" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.005" lon="9.995"/>
+ <node id="61" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.005" lon="10.025"/>
+ <node id="62" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.029" lon="10.025"/>
+ <node id="63" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.029" lon="9.995"/>
+ <node id="70" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.025" lon="9.995"/>
+ <node id="71" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.026" lon="10.025"/>
+ <way id="101" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="1"/>
+  <nd ref="2"/>
+  <tag k="natural" v="coastline"/>
+ </way>
+ <way id="102" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="20"/>
+  <nd ref="21"/>
+  <tag k="highway" v="primary"/>
+  <tag k="name" v="Main Street"/>
+  <tag k="ref" v="B1;B22"/>
+ </way>
+ <way id="103" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="30"/>
+  <nd ref="31"/>
+  <nd ref="32"/>
+  <nd ref="33"/>
+  <nd ref="30"/>
+  <tag k="building" v="yes"/>
+  <tag k="addr:housenumber" v="7"/>
+ </way>
+ <way id="104" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="40"/>
+  <nd ref="41"/>
+  <nd ref="42"/>
+  <nd ref="43"/>
+  <nd ref="40"/>
+  <tag k="natural" v="water"/>
+  <tag k="name" v="Pond"/>
+ </way>
+ <way id="105" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="50"/>
+  <nd ref="51"/>
+  <nd ref="52"/>
+  <nd ref="53"/>
+  <nd ref="50"/>
+ </way>
+ <way id="106" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="54"/>
+  <nd ref="55"/>
+  <nd ref="56"/>
+  <nd ref="57"/>
+  <nd ref="54"/>
+ </way>
+ <way id="107" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="60"/>
+  <nd ref="61"/>
+  <nd ref="62"/>
+  <tag k="boundary" v="administrative"/>
+  <tag k="admin_level" v="4"/>
+ </way>
+ <way id="108" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="62"/>
+  <nd ref="63"/>
+  <nd ref="60"/>
+  <tag k="boundary" v="administrative"/>
+  <tag k="admin_level" v="4"/>
+ </way>
+ <way id="109" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="70"/>
+  <nd ref="71"/>
+  <tag k="railway" v="rail"/>
+  <tag k="name" v="Line"/>
+ </way>
+ <relation id="201" version="1" timestamp="2026-01-01T00:00:00Z">
+  <member type="way" ref="105" role="outer"/>
+  <member type="way" ref="106" role="inner"/>
+  <tag k="type" v="multipolygon"/>
+  <tag k="landuse" v="forest"/>
+  <tag k="name" v="Wood"/>
+ </relation>
+ <relation id="202" version="1" timestamp="2026-01-01T00:00:00Z">
+  <member type="way" ref="107" role="outer"/>
+  <member type="way" ref="108" role="outer"/>
+  <tag k="type" v="boundary"/>
+  <tag k="boundary" v="administrative"/>
+  <tag k="admin_level" v="4"/>
+  <tag k="name" v="State"/>
+ </relation>
+ <relation id="203" version="1" timestamp="2026-01-01T00:00:00Z">
+  <member type="node" ref="10" role="admin_centre"/>
+  <tag k="type" v="boundary"/>
+  <tag k="boundary" v="administrative"/>
+  <tag k="admin_level" v="2"/>
+  <tag k="name" v="No Ways"/>
+ </relation>
+</osm>

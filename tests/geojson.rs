@@ -24,22 +24,22 @@ fn classify_maps_landcover_classes_and_overrides() {
     let p = json!({"class": "tree", "NAME": "Amazon"}).as_object().unwrap().clone();
     let c = geojson::classify(Some(&p), 0, 5, &opts);
     assert_eq!(c.layer, LANDUSE);
-    assert_eq!(c.props.kind, "forest");
-    assert_eq!(c.props.kind_detail.as_deref(), Some("tree"));
-    assert_eq!(c.props.name.as_deref(), Some("Amazon"));
+    assert_eq!(c.props.str("kind"), Some("forest"));
+    assert_eq!(c.props.str("kind_detail"), Some("tree"));
+    assert_eq!(c.props.str("name"), Some("Amazon"));
     assert_eq!((c.min, c.max), (0, 5));
 
     // class="shrub" -> kind="grass", kind_detail="shrub"
     let p = json!({"class": "shrub"}).as_object().unwrap().clone();
     let c = geojson::classify(Some(&p), 0, 5, &opts);
-    assert_eq!(c.props.kind, "grass");
-    assert_eq!(c.props.kind_detail.as_deref(), Some("shrub"));
+    assert_eq!(c.props.str("kind"), Some("grass"));
+    assert_eq!(c.props.str("kind_detail"), Some("shrub"));
 
     // class="grass" -> kind="grass", kind_detail=None
     let p = json!({"class": "grass"}).as_object().unwrap().clone();
     let c = geojson::classify(Some(&p), 0, 5, &opts);
-    assert_eq!(c.props.kind, "grass");
-    assert_eq!(c.props.kind_detail, None);
+    assert_eq!(c.props.str("kind"), Some("grass"));
+    assert_eq!(c.props.str("kind_detail"), None);
 
     // Explicit layer and kind override options and class
     let p = json!({"layer": "water", "kind": "lake", "class": "tree", "min_order": 2, "max_order": 4})
@@ -48,13 +48,13 @@ fn classify_maps_landcover_classes_and_overrides() {
         .clone();
     let c = geojson::classify(Some(&p), 0, 5, &opts);
     assert_eq!(c.layer, WATER);
-    assert_eq!(c.props.kind, "lake");
+    assert_eq!(c.props.str("kind"), Some("lake"));
     assert_eq!((c.min, c.max), (2, 4));
 
     // Missing properties fall back to opts.kind
     let c = geojson::classify(None, 0, 5, &opts);
     assert_eq!(c.layer, LANDUSE);
-    assert_eq!(c.props.kind, "fallback");
+    assert_eq!(c.props.str("kind"), Some("fallback"));
 }
 
 #[test]
@@ -169,8 +169,8 @@ fn read_geojsonseq_with_record_separator() {
     assert_eq!(st.skipped, 1);
     assert_eq!(props.len(), 1);
     let p0 = props.get(0);
-    assert_eq!(p0.kind, "forest");
-    assert_eq!(p0.kind_detail.as_deref(), Some("tree"));
+    assert_eq!(p0.str("kind"), Some("forest"));
+    assert_eq!(p0.str("kind_detail"), Some("tree"));
     assert!(spill.pieces > 0);
 
     let _ = std::fs::remove_dir_all(&dir);
