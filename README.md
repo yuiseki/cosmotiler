@@ -116,9 +116,10 @@ On 8 threads, `--min-order 4 --max-order 12`:
 | Kentucky (extract) | 9.3 million / 0.74 million | 34,813 | 51 MB | 2.35 s | 1.4 GB |
 | Superior (extract, large lakes) | 24.6 million / 1.1 million | 222,896 | 168 MB | 7.64 s | 2.1 GB |
 | Kanto (Geofabrik, 2026-09-06) | 63 million / 10 million | 20,488 | 133 MB | 19 s | 3.2 GB |
-| Japan (Geofabrik, 2026-04-23) | 305 million / 44 million | 219,199 | 896 MB | 48 s | 5.6 GB peak RSS (~1.5 GB anon) |
-| Japan (Geofabrik, 2026-04-23, `--projection mercator`) | 305 million / 44 million | 11,070 | 417 MB | 42 s | 8.0 GB peak RSS (~2.4 GB anon) |
-| Planet (2026-08-31, 16 threads) | 10.8 billion / 1.21 billion | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (~7.5 GB anon, runs in 40 GB) |
+| Japan (Geofabrik, 2026-04-23, Web Mercator) | 305 million / 44 million | 11,070 | 417 MB | 42 s | 8.0 GB peak RSS (~2.4 GB anon) |
+| Japan (Geofabrik, 2026-04-23, HEALPix) | 305 million / 44 million | 219,199 | 896 MB | 48 s | 5.6 GB peak RSS (~1.5 GB anon) |
+| US (2026-12-18, Web Mercator, 16 threads) | 1.62 billion / 164 million | 281,475 | 2.8 GB | 5 min 34 s | 13.4 GB peak RSS (~2.6 GB anon, runs in 16 GB) |
+| Planet (2026-08-31, HEALPix, 16 threads) | 10.8 billion / 1.21 billion | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (~7.5 GB anon, runs in 40 GB) |
 
 ## Not yet
 
