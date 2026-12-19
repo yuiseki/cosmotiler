@@ -82,11 +82,12 @@ closing areas along face edges, simplifying, spilling and encoding are shared.
    and on Japan (MacBook Pro M4 Max, 8 threads, three runs each) the gzipped tiles came out
    0.016% smaller than with the web profile and the encoding took 9.0 s of thread time instead of
    10.5 s),
-   compress with reusable per-thread `zlib-rs` deflate state, hand them to a thread that adds them
-   to the archives as they come, and write clustered PMTiles per face in parallel with
-   [pmtiles](https://crates.io/crates/pmtiles). With these stages overlapped, Japan (MacBook Pro
-   M4 Max, 8 threads, three runs each) took 24.6 s instead of 39.4 s (medians), with the same
-   bytes out and a peak of 5.3 GB instead of 4.3 GB.
+   gzip each tile whole with [libdeflate](https://crates.io/crates/libdeflater) (level 6, one
+   compressor per thread; against zlib-rs on Japan: gzip thread time 12.9 s to 8.3 s, output 0.76%
+   larger), hand them to a thread that adds them to the archives as they come, and write clustered
+   PMTiles per face in parallel with [pmtiles](https://crates.io/crates/pmtiles). With these stages
+   overlapped, Japan (MacBook Pro M4 Max, 8 threads, three runs each) took 24.6 s instead of 39.4 s
+   (medians), with the same bytes out and a peak of 5.3 GB instead of 4.3 GB.
 
 ### Raster pipeline (Imagery / DEM)
 1. Read a WGS84 GeoTIFF (geotransform from `ModelPixelScale`/`ModelTiepoint` or `ModelTransformation`, plus `GDAL_NODATA` for DEMs).

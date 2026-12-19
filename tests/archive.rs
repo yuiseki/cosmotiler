@@ -21,6 +21,34 @@ fn gzip_roundtrips() {
 }
 
 #[test]
+fn gzip_of_a_large_incompressible_tile_is_whole_and_the_same_every_time() {
+    // Pseudo-random bytes do not shrink: the output must still hold all of them.
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let raw: Vec<u8> = (0..5_000_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    let gz = archive::gzip(&raw).unwrap();
+    assert_eq!(&gz[..3], &[0x1f, 0x8b, 0x08]);
+    let mut back = vec![];
+    GzDecoder::new(gz.as_slice()).read_to_end(&mut back).unwrap();
+    assert_eq!(back, raw);
+    assert_eq!(archive::gzip(&raw).unwrap(), gz);
+    // Across threads, each with its own compressor state.
+    let other = std::thread::spawn({
+        let raw = raw.clone();
+        move || archive::gzip(&raw).unwrap()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(other, gz);
+}
+
+#[test]
 fn face_writers_produce_valid_pmtiles_and_index_and_clean_scratch() {
     let out = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
