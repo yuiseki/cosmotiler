@@ -62,6 +62,8 @@ pub struct Stats {
     pub across_faces: u64,
     pub missing_nodes: u64,
     pub features: u64,
+    /// Bounding box from the PBF header (`osmium extract --set-bounds`, Geofabrik), if present.
+    pub header_bounds: Option<Rect>,
     pub timings: Timings,
 }
 
@@ -684,6 +686,7 @@ pub fn read_schema(
     // away. Else in the box of the data.
     let t_la = Instant::now();
     if let Some(h) = header_bounds(path)? {
+        stats.header_bounds = Some(h);
         b = h;
     }
     // EqualTiles draws the land (earth), Shortbread the sea (ocean): none without coastlines.

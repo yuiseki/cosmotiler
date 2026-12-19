@@ -100,7 +100,7 @@ impl TileKind {
     }
 }
 
-/// Metadata specification for an EqualTiles bundle.
+/// Metadata specification for a tile bundle or archive.
 #[derive(Debug, Clone)]
 pub struct BundleSpec {
     pub name: String,
@@ -108,6 +108,8 @@ pub struct BundleSpec {
     pub min_order: u8,
     pub max_order: u8,
     pub attribution: String,
+    /// Optional geographic bounds `[min_lon, min_lat, max_lon, max_lat]` written to XYZ PMTiles headers.
+    pub bounds: Option<[f64; 4]>,
 }
 
 impl BundleSpec {
@@ -126,6 +128,7 @@ impl BundleSpec {
             min_order,
             max_order,
             attribution: attribution.into(),
+            bounds: None,
         }
     }
 
@@ -136,6 +139,7 @@ impl BundleSpec {
             min_order,
             max_order,
             attribution: attribution.into(),
+            bounds: None,
         }
     }
 
@@ -146,7 +150,13 @@ impl BundleSpec {
             min_order,
             max_order,
             attribution: attribution.into(),
+            bounds: None,
         }
+    }
+
+    pub fn with_bounds(mut self, bounds: [f64; 4]) -> Self {
+        self.bounds = Some(bounds);
+        self
     }
 }
 
@@ -321,6 +331,20 @@ impl FaceWriters {
             .min_zoom(min)
             .max_zoom(max)
             .metadata(self.metadata(face).to_string());
+        if self.xyz.is_some() {
+            if let Some([min_lon, min_lat, max_lon, max_lat]) = self.spec.bounds {
+                let min_lon = min_lon.clamp(-180.0, 180.0);
+                let max_lon = max_lon.clamp(-180.0, 180.0);
+                let min_lat = min_lat.clamp(-85.05112878, 85.05112878);
+                let max_lat = max_lat.clamp(-85.05112878, 85.05112878);
+                let span = (max_lon - min_lon).abs().max((max_lat - min_lat).abs()).max(1e-6);
+                let cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
+                writer = writer
+                    .bounds(min_lon, min_lat, max_lon, max_lat)
+                    .center((min_lon + max_lon) * 0.5, (min_lat + max_lat) * 0.5)
+                    .center_zoom(cz);
+            }
+        }
         if self.spec.kind.compression() != Compression::None {
             writer = writer.precompressed(self.spec.kind.compression());
         }

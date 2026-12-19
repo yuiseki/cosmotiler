@@ -76,3 +76,43 @@ fn xyz_writer_makes_one_archive_without_healpix_metadata() {
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
     assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn xyz_writer_writes_bounds_and_center_into_pmtiles_header() {
+    let out = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let path = out.path().join("tokyo.pmtiles");
+    let spec = archive::BundleSpec::vector_mlt(0, 14, "Test").with_bounds([139.55, 35.53, 139.92, 35.82]);
+    let mut w = FaceWriters::xyz(&path, cache.path(), spec).unwrap();
+    w.add(0, 10, 909, 403, &archive::gzip(b"x").unwrap()).unwrap();
+    w.finish().unwrap();
+
+    // PMTiles v3 header: min_lon_e7 @ 102, min_lat_e7 @ 106, max_lon_e7 @ 110, max_lat_e7 @ 114,
+    // center_zoom @ 118, center_lon_e7 @ 119, center_lat_e7 @ 123.
+    let data = std::fs::read(&path).unwrap();
+    let i32_at = |off: usize| i32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+    assert!((i32_at(102) as f64 * 1e-7 - 139.55).abs() < 1e-5);
+    assert!((i32_at(106) as f64 * 1e-7 - 35.53).abs() < 1e-5);
+    assert!((i32_at(110) as f64 * 1e-7 - 139.92).abs() < 1e-5);
+    assert!((i32_at(114) as f64 * 1e-7 - 35.82).abs() < 1e-5);
+    assert!((i32_at(119) as f64 * 1e-7 - 139.735).abs() < 1e-4);
+    assert!((i32_at(123) as f64 * 1e-7 - 35.675).abs() < 1e-4);
+    let cz = data[118];
+    assert!((8..=12).contains(&cz), "expected center zoom around 10, got {cz}");
+}
+
+#[test]
+fn web_mercator_tile_range_matches_tokyo_bounds() {
+    // At z14, Tokyo 23 wards (139.55..139.92, 35.53..35.82) covers ~17 x 17 tiles (~289 tiles),
+    // and z0..=14 total is ~449 tiles (matching Planetiler).
+    let bounds = [139.55, 35.53, 139.92, 35.82];
+    let mut total = 0u64;
+    for z in 0u8..=14 {
+        let (ix0, ix1, iy0, iy1) = WebMercator::tile_range(z, bounds);
+        total += (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
+    }
+    assert!((400..=500).contains(&total), "expected ~449 tiles in z0..=14, got {total}");
+    // Tokyo Station (139.767, 35.681) must be inside z14 range; Osaka (135.5, 34.7) must be outside.
+    assert!(WebMercator::tile_in_bounds((14, 0, 14552, (1 << 14) - 1 - 6451), bounds));
+    assert!(!WebMercator::tile_in_bounds((14, 0, 14358, (1 << 14) - 1 - 6506), bounds));
+}

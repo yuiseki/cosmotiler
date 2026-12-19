@@ -129,3 +129,26 @@ impl TileProjection for WebMercator {
         out
     }
 }
+
+impl WebMercator {
+    /// Inclusive `(ix0, ix1, iy0, iy1)` tile range in north-up face coordinates at zoom `z`
+    /// covering `[min_lon, min_lat, max_lon, max_lat]`.
+    pub fn tile_range(z: u8, bounds: [f64; 4]) -> (u32, u32, u32, u32) {
+        let [min_lon, min_lat, max_lon, max_lat] = bounds;
+        let (x0, y0) = Self::xy(min_lon.clamp(-180.0, 180.0), min_lat);
+        let (x1, y1) = Self::xy(max_lon.clamp(-180.0, 180.0), max_lat);
+        let n = (1u32 << z) as f64;
+        let last = (1u32 << z) - 1;
+        let tile = |v: f64| ((v * n).floor().max(0.0) as u32).min(last);
+        let (ix0, ix1) = (tile(x0.min(x1)), tile(x0.max(x1)));
+        let (iy0, iy1) = (tile(y0.min(y1)), tile(y0.max(y1)));
+        (ix0, ix1, iy0, iy1)
+    }
+
+    /// Whether a north-up tile key `(z, face, ix, iy)` intersects `bounds` (`[min_lon, min_lat, max_lon, max_lat]`).
+    pub fn tile_in_bounds(key: (u8, u8, u32, u32), bounds: [f64; 4]) -> bool {
+        let (z, _, ix, iy) = key;
+        let (ix0, ix1, iy0, iy1) = Self::tile_range(z, bounds);
+        ix >= ix0 && ix <= ix1 && iy >= iy0 && iy <= iy1
+    }
+}

@@ -148,6 +148,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut spill = if spill_memory > 0 { Spill::in_memory(&cache, spill_memory)? } else { Spill::create(&cache)? };
     let d_spill_create = t.elapsed();
     let mut osm_timings: Option<osm::Timings> = None;
+    let mut clip_bounds: Option<[f64; 4]> = None;
     let d_read: Duration;
     let props = if is_geojson {
         let layer = match layer_opt.as_deref() {
@@ -180,6 +181,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             );
         }
         osm_timings = Some(st.timings);
+        clip_bounds = st.header_bounds.map(|r| [r.x0, r.y0, r.x1, r.y1]);
         props
     };
     let t_sf = Instant::now();
@@ -196,7 +198,12 @@ fn run_vector(args: &[String]) -> Result<()> {
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
-    let spec = bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers());
+    let mut spec = bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers());
+    if mercator {
+        if let Some(cb) = clip_bounds {
+            spec = spec.with_bounds(cb);
+        }
+    }
     let writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
     let d_writers_create = t.elapsed();
     let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
@@ -224,8 +231,16 @@ fn run_vector(args: &[String]) -> Result<()> {
         });
         let made = list.par_iter().try_for_each_with(tx, |tx, b| -> Result<()> {
             let t0 = Instant::now();
-            let raw = b.read()?;
+            let mut raw = b.read()?;
             ns_bread.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if mercator {
+                if let Some(cb) = clip_bounds {
+                    raw.retain(|(key, _)| WebMercator::tile_in_bounds(*key, cb));
+                    if raw.is_empty() {
+                        return Ok(());
+                    }
+                }
+            }
             let t1 = Instant::now();
             let tiler::Tiled { tiles, props: tprops } = tiler::group(raw, &props);
             ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
