@@ -24,7 +24,7 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 |---|---|---|---|---|
 | **Tokyo 23 wards** (89 MB PBF) | **2.89 s** | 16 s | **5.54x faster** | 29 MB / 30 MB |
 | **Japan** (2.3 GB PBF, 305M nodes) | **1 min 38 s** | 3 min 32 s | **2.17x faster** | 1.2 GB / 1.2 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 06 min 32 s** | 1 h 59 min 27 s | **1.80x faster** | 60 GiB / 58 GiB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **56 min 19 s** | 1 h 59 min 27 s | **2.12x faster** | 60 GiB / 58 GiB |
 
 <details>
 <summary>Detailed comparison (CPU time, archive stage, tile counts & hardware caps)</summary>
@@ -33,10 +33,10 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 |---|---|---|---|---|---|
 | **Tokyo 23 wards** | 8t / 8 GB | - | - | - | 448 / 449 tiles |
 | **Japan** | 8t / 8 GB | **8 min 32 s** | 26 min 14 s | **3.08x less CPU** | 2.75M tiles |
-| **Planet** | 16t / 48 GB | **8 h 02 min** | 30 h 08 min | **3.75x less CPU** | 40.2M / 41.5M unique tiles |
+| **Planet** | 16t / 48 GB | **8 h 11 min** | 30 h 08 min | **3.68x less CPU** | 40.2M / 41.5M unique tiles |
 
-- On Planet, Cosmotiler's tile encoding and PMTiles archive writing finished in **18 min 07 s** vs Planetiler's **48 min 24 s** (**2.67x faster**).
-- Planet run at `e061dce` (`planet-260831.osm.pbf` read from an HDD, 41.9 GiB peak RSS): reading and cutting took 48 min 25 s, of which 5 min 48 s is pass 1 seeking through the PBF's blob headers to find relations; tiles took 18 min 07 s.
+- On Planet, Cosmotiler's tile encoding and PMTiles archive writing finished in **17 min 20 s** vs Planetiler's **48 min 24 s** (**2.79x faster**).
+- Planet run at `33a4f4d` (`planet-260831.osm.pbf` read from an HDD, 46.2 GiB peak RSS, 138,207,480 addressed tiles, 40,245,201 unique tiles, 64,097,146,516 bytes): reading and cutting took 38 min 58 s (pass 1 relation seek + decode in 10.5 s via byte-offset binary search + streaming `RelWriter`, pass 2 ways in 24 min 06 s with 4 KB page-aligned adaptive bit-packed `NodeStore` and page-cache eviction of spilled buckets); tiles and PMTiles archive writing took 17 min 20 s (65.0% pre-MLT cache hits, 70.5% scratch dedup hits).
 
 </details>
 
