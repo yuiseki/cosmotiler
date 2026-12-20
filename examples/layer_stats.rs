@@ -333,11 +333,23 @@ fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8
         if zoom.is_some_and(|only| only as u64 != z as u64) {
             continue;
         }
-        if !decoded.contains_key(&off) {
-            let raw = inflate(&b[(data + off) as usize..(data + off + len) as usize], comp)?;
-            decoded.insert(off, if mvt { read_mvt(&raw)? } else { read_mlt(&raw)? });
-        }
-        for f in &decoded[&off] {
+        // Repeated tiles (sea, land) are small: only those are kept, so that a country's archive
+        // fits in memory.
+        let fresh;
+        let feats = match decoded.get(&off) {
+            Some(fs) => fs,
+            None => {
+                let raw = inflate(&b[(data + off) as usize..(data + off + len) as usize], comp)?;
+                let fs = if mvt { read_mvt(&raw)? } else { read_mlt(&raw)? };
+                if len <= 4096 {
+                    decoded.entry(off).or_insert(fs)
+                } else {
+                    fresh = fs;
+                    &fresh
+                }
+            }
+        };
+        for f in feats {
             let layer = f.properties.get("_layer").and_then(|v| v.as_str()).unwrap_or("?").to_string();
             let extent = f.properties.get("_extent").and_then(|v| v.as_f64()).unwrap_or(4096.0) as i32;
             // Whether a part's bounding box overlaps the tile itself.
