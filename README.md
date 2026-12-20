@@ -20,14 +20,25 @@
 
 Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler:
 
-| Dataset | Threads / RAM cap | Cosmotiler Wall | Planetiler Wall | Speedup | Cosmotiler CPU | Planetiler CPU | CPU Efficiency | Output (Cosmotiler / Planetiler) |
-|---|---|---|---|---|---|---|---|---|
-| **Tokyo 23 wards** (89 MB PBF) | 8t / 8 GB | **2.89 s** | 16 s | **5.54x faster** | - | - | - | 29 MB (448 tiles) / 30 MB (449 tiles) |
-| **Japan** (2.3 GB PBF, 305M nodes) | 8t / 8 GB | **1 min 38 s** | 3 min 32 s | **2.17x faster** | **8 min 32 s** | 26 min 14 s | **3.08x less CPU** | 1.2 GB / 1.2 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | 16t / 48 GB | **1 h 11 min 32 s** | 1 h 59 min 27 s | **1.67x faster** | **9 h 20 min** | 30 h 08 min | **3.23x less CPU** | 60 GiB (40.2M unique) / 58 GiB (41.5M unique) |
+| Dataset | Cosmotiler | Planetiler | Speedup | Output |
+|---|---|---|---|---|
+| **Tokyo 23 wards** (89 MB PBF) | **2.89 s** | 16 s | **5.54x faster** | 29 MB / 30 MB |
+| **Japan** (2.3 GB PBF, 305M nodes) | **1 min 38 s** | 3 min 32 s | **2.17x faster** | 1.2 GB / 1.2 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 11 min 32 s** | 1 h 59 min 27 s | **1.67x faster** | 60 GiB / 58 GiB |
+
+<details>
+<summary>Detailed comparison (CPU time, archive stage, tile counts & hardware caps)</summary>
+
+| Dataset | Threads / RAM cap | Cosmotiler CPU | Planetiler CPU | CPU Efficiency | Tile counts (Cosmotiler / Planetiler) |
+|---|---|---|---|---|---|
+| **Tokyo 23 wards** | 8t / 8 GB | - | - | - | 448 / 449 tiles |
+| **Japan** | 8t / 8 GB | **8 min 32 s** | 26 min 14 s | **3.08x less CPU** | 2.75M tiles |
+| **Planet** | 16t / 48 GB | **9 h 20 min** | 30 h 08 min | **3.23x less CPU** | 40.2M / 41.5M unique tiles |
 
 - On Planet, Cosmotiler's tile encoding and PMTiles archive writing finished in **17 min 39 s** vs Planetiler's **48 min 24 s** (**2.74x faster**).
 - With Protomaps integrated and `NodeStore` ZigZag delta compression (`nodes.bin` 84 GB → 51 GB, -20% major page faults, -200 GB NVMe reads), Planet Shortbread MLT completes in **1 h 13 min 55 s** (**1.62x faster** than Planetiler).
+
+</details>
 
 ### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
 
