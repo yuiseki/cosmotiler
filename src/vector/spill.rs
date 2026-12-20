@@ -58,7 +58,9 @@ const BUFFER_LIMIT: usize = 512 << 20;
 #[cfg(target_os = "linux")]
 fn advise_evict_written(f: &std::fs::File) {
     use std::os::unix::io::AsRawFd;
+    const SYNC_FILE_RANGE_WAIT_BEFORE: u32 = 1;
     const SYNC_FILE_RANGE_WRITE: u32 = 2;
+    const SYNC_FILE_RANGE_WAIT_AFTER: u32 = 4;
     const POSIX_FADV_DONTNEED: i32 = 4;
     unsafe extern "C" {
         fn sync_file_range(fd: i32, offset: i64, nbytes: i64, flags: u32) -> i32;
@@ -66,9 +68,9 @@ fn advise_evict_written(f: &std::fs::File) {
     }
     let fd = f.as_raw_fd();
     unsafe {
-        // Start async writeback of newly appended pages without blocking, and drop already-clean
-        // pages from the page cache so spilled bucket files do not evict `nodes.bin`.
-        let _ = sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE);
+        // Complete NVMe data writeback (no journal/metadata fsync) so pages are clean, then
+        // immediately evict them from the cgroup page cache so `nodes.bin` stays resident.
+        let _ = sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
         let _ = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
     }
 }

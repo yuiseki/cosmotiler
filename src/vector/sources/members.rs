@@ -16,6 +16,28 @@ use memmap2::{Advice, Mmap};
 use crate::vector::geom::Pt;
 
 const PT_BYTES: usize = 8;
+const EVICT_EVERY_BYTES: u64 = 64 << 20;
+
+#[cfg(target_os = "linux")]
+fn evict_file_cache(f: &File) {
+    use std::os::unix::io::AsRawFd;
+    const SYNC_FILE_RANGE_WAIT_BEFORE: u32 = 1;
+    const SYNC_FILE_RANGE_WRITE: u32 = 2;
+    const SYNC_FILE_RANGE_WAIT_AFTER: u32 = 4;
+    const POSIX_FADV_DONTNEED: i32 = 4;
+    unsafe extern "C" {
+        fn sync_file_range(fd: i32, offset: i64, nbytes: i64, flags: u32) -> i32;
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    let fd = f.as_raw_fd();
+    unsafe {
+        let _ = sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+        let _ = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn evict_file_cache(_f: &File) {}
 
 /// Append-only writer for relation member way coordinates (`[i32; 2]` in 1e-7 degrees).
 pub struct MemberWriter {
@@ -24,6 +46,7 @@ pub struct MemberWriter {
     done: bool,
     index: Vec<(i64, u64, u32)>,
     points: u64,
+    evicted_bytes: u64,
 }
 
 /// Read-only mmap-backed lookup for relation member ways by way ID.
@@ -40,7 +63,7 @@ impl MemberStore {
         std::fs::create_dir_all(dir)?;
         let path = dir.join(format!("members-{}-{}.bin", std::process::id(), unique()));
         let out = BufWriter::with_capacity(1 << 22, File::create(&path)?);
-        Ok(MemberWriter { path, out: Some(out), done: false, index: vec![], points: 0 })
+        Ok(MemberWriter { path, out: Some(out), done: false, index: vec![], points: 0, evicted_bytes: 0 })
     }
 
     pub fn len(&self) -> usize {
@@ -96,6 +119,12 @@ impl MemberWriter {
         }
         self.index.push((id, start, pts.len() as u32));
         self.points += pts.len() as u64;
+        let written = self.points * PT_BYTES as u64;
+        if written.saturating_sub(self.evicted_bytes) >= EVICT_EVERY_BYTES {
+            out.flush()?;
+            evict_file_cache(out.get_ref());
+            self.evicted_bytes = written;
+        }
         Ok(())
     }
 
