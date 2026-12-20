@@ -160,7 +160,7 @@ pub fn to_xyz(key: TileKey, features: &mut [TileFeature]) -> (u8, u32, u32) {
 pub type TileKey = (u8, u8, u32, u32);
 
 /// Geometry of a feature in one tile, on the integer grid.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TileGeom {
     Point([i32; 2]),
     Lines(Vec<Vec<[i32; 2]>>),
@@ -838,22 +838,63 @@ pub fn encode_with(features: &[TileFeature], props: &[Props], profile: MltProfil
 /// A tile's features as MLT, with the given profile; a feature's layer is named by its index in
 /// `layers`.
 pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, profile: MltProfile, layers: &[&str]) -> Result<Vec<u8>> {
+    if features.is_empty() {
+        return Ok(vec![]);
+    }
     let mut out = vec![];
     let cfg = profile.config();
+    // Single pass to find which layers are present and group feature indices by layer.
+    let n_layers = layers.len();
+    let mut active_mask = 0u64;
+    let use_mask = n_layers <= 64;
+    if use_mask {
+        for f in features {
+            let li = f.layer as usize;
+            if li < n_layers {
+                active_mask |= 1u64 << li;
+            }
+        }
+        if active_mask == 0 {
+            return Ok(vec![]);
+        }
+    }
+    let mut layer_fs: Vec<&TileFeature> = Vec::new();
+    let mut seen_props: Vec<u32> = Vec::new();
     for (li, name) in layers.iter().enumerate() {
-        let fs: Vec<&TileFeature> = features.iter().filter(|f| f.layer as usize == li).collect();
-        if fs.is_empty() {
+        if use_mask && (active_mask & (1u64 << li)) == 0 {
+            continue;
+        }
+        layer_fs.clear();
+        for f in features {
+            if f.layer as usize == li {
+                layer_fs.push(f);
+            }
+        }
+        if layer_fs.is_empty() {
             continue;
         }
         let mut w = LayerWriter::new(name, EXTENT as u32)?;
         // A column for each key some feature of the layer has, in the order of props::KEYS, typed
-        // by the first value found.
-        let mut kinds: Vec<Option<PropKind>> = vec![None; KEYS.len()];
-        for f in &fs {
-            for a in props.props_ref(f.props).attrs.iter().filter(|a| !a.key.starts_with('_')) {
-                let k = &mut kinds[key_id(a.key) as usize];
-                if k.is_none() {
-                    *k = Some(match a.val {
+        // by the first value found. Stack arrays avoid per-layer heap allocations.
+        let mut kinds: [Option<PropKind>; KEYS.len()] = [None; KEYS.len()];
+        let mut any_key = false;
+        seen_props.clear();
+        for f in &layer_fs {
+            // Skip duplicate property IDs in the schema scan (e.g. hundreds of identical buildings).
+            if seen_props.len() <= 64 {
+                if seen_props.contains(&f.props) {
+                    continue;
+                }
+                seen_props.push(f.props);
+            }
+            for a in &props.props_ref(f.props).attrs {
+                if a.key.starts_with('_') {
+                    continue;
+                }
+                let idx = key_id(a.key) as usize;
+                if kinds[idx].is_none() {
+                    any_key = true;
+                    kinds[idx] = Some(match a.val {
                         Val::Str(_) => PropKind::Str,
                         Val::Int(_) => PropKind::I64,
                         Val::Bool(_) => PropKind::Bool,
@@ -862,13 +903,15 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
                 }
             }
         }
-        let mut cols = vec![None; KEYS.len()];
-        for (i, k) in kinds.iter().enumerate() {
-            if let Some(k) = k {
-                cols[i] = Some(w.add_property(KEYS[i], *k)?);
+        let mut cols = [None; KEYS.len()];
+        if any_key {
+            for i in 0..KEYS.len() {
+                if let Some(k) = kinds[i] {
+                    cols[i] = Some(w.add_property(KEYS[i], k)?);
+                }
             }
         }
-        for f in fs {
+        for f in &layer_fs {
             let p = props.props_ref(f.props);
             let gt = match &f.geom {
                 TileGeom::Point(_) => GeometryType::Point,
@@ -897,23 +940,26 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
                     }
                 }
             }
-            for a in &p.attrs {
-                let (Some(col), Some(kind)) = (cols[key_id(a.key) as usize], kinds[key_id(a.key) as usize]) else { continue };
-                // A value of another type than the column's is left out.
-                match (&a.val, kind) {
-                    (Val::Str(v), PropKind::Str) => {
-                        fw.property(col, &**v)?;
+            if any_key {
+                for a in &p.attrs {
+                    let idx = key_id(a.key) as usize;
+                    let (Some(col), Some(kind)) = (cols[idx], kinds[idx]) else { continue };
+                    // A value of another type than the column's is left out.
+                    match (&a.val, kind) {
+                        (Val::Str(v), PropKind::Str) => {
+                            fw.property(col, &**v)?;
+                        }
+                        (Val::Int(v), PropKind::I64) => {
+                            fw.property(col, *v)?;
+                        }
+                        (Val::Bool(v), PropKind::Bool) => {
+                            fw.property(col, *v)?;
+                        }
+                        (Val::Float(v), PropKind::F64) => {
+                            fw.property(col, *v)?;
+                        }
+                        _ => {}
                     }
-                    (Val::Int(v), PropKind::I64) => {
-                        fw.property(col, *v)?;
-                    }
-                    (Val::Bool(v), PropKind::Bool) => {
-                        fw.property(col, *v)?;
-                    }
-                    (Val::Float(v), PropKind::F64) => {
-                        fw.property(col, *v)?;
-                    }
-                    _ => {}
                 }
             }
             fw.finish()?;

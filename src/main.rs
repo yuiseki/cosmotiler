@@ -5,7 +5,10 @@
 //!   cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
 //!   cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -16,15 +19,87 @@ use cosmotiler::core::projection::{Healpix, HealpixAuthalic, TileProjection, Web
 use cosmotiler::raster::geotiff::{read_dem_geotiff_on, read_imagery_file_on};
 use cosmotiler::raster::grid::{DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
 use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_with};
+use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::{self as schemas, Schema, TileProps};
 use cosmotiler::vector::spill::Spill;
 use cosmotiler::vector::sources::{geojson, osm};
-use cosmotiler::vector::tiler;
+use cosmotiler::vector::tiler::{self, TileFeature, TileGeom};
 use rayon::prelude::*;
 
 // glibc's malloc kept gigabytes of freed memory in its per-thread arenas after the read.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Compressed tile payload sent from worker threads to the archive writer thread.
+enum TileBytes {
+    Owned(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl TileBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            TileBytes::Owned(v) => v.as_slice(),
+            TileBytes::Shared(a) => a.as_ref(),
+        }
+    }
+}
+
+/// Exact canonical key for simple tiles (<= 2 features, <= 16 total vertices) such as full-tile
+/// ocean, land, water, forest, or single-feature tiles. Exact `Eq` prevents any hash-collision
+/// deduplication errors.
+#[derive(Hash, PartialEq, Eq)]
+struct SimpleTileKey {
+    feats: Vec<(u8, TileGeom, Props)>,
+}
+
+const SIMPLE_TILE_CACHE_MAX: usize = 4096;
+
+const FULL_SQUARE_CCW: [[i32; 2]; 5] = [[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]];
+const FULL_SQUARE_XYZ_CW: [[i32; 2]; 5] = [[0, 4096], [0, 0], [4096, 0], [4096, 4096], [0, 4096]];
+
+#[inline]
+fn is_full_square(g: &TileGeom) -> Option<u8> {
+    if let TileGeom::Polygons(ps) = g {
+        if ps.len() == 1 && ps[0].len() == 1 {
+            let r = ps[0][0].as_slice();
+            if r == FULL_SQUARE_XYZ_CW {
+                return Some(1);
+            }
+            if r == FULL_SQUARE_CCW {
+                return Some(2);
+            }
+        }
+    }
+    None
+}
+
+thread_local! {
+    static TLS_SIMPLE_TILES: RefCell<HashMap<SimpleTileKey, Arc<[u8]>>> = RefCell::new(HashMap::new());
+    /// Zero-geometry-clone cache for single-feature full-tile squares (ocean, land, forest, etc.):
+    /// keyed by `(layer, winding_kind, Props)`.
+    static TLS_FULL_SQUARES: RefCell<HashMap<(u8, u8, Props), Arc<[u8]>>> = RefCell::new(HashMap::new());
+}
+
+fn geom_vertex_count(g: &TileGeom) -> usize {
+    match g {
+        TileGeom::Point(_) => 1,
+        TileGeom::Lines(ls) => ls.iter().map(|l| l.len()).sum(),
+        TileGeom::Polygons(ps) => ps.iter().flat_map(|r| r.iter()).map(|ring| ring.len()).sum(),
+    }
+}
+
+fn simple_tile_key(fs: &[TileFeature], props: &TileProps<'_>) -> Option<SimpleTileKey> {
+    if fs.len() > 2 {
+        return None;
+    }
+    let verts: usize = fs.iter().map(|f| geom_vertex_count(&f.geom)).sum();
+    if verts > 16 {
+        return None;
+    }
+    let feats = fs.iter().map(|f| (f.layer, f.geom.clone(), props.get(f.props).clone())).collect();
+    Some(SimpleTileKey { feats })
+}
 
 const OSM_ATTRIBUTION: &str = "OpenStreetMap・© OpenStreetMap contributors・ODbL";
 
@@ -252,7 +327,15 @@ fn run_vector(args: &[String]) -> Result<()> {
     }
     let writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
     let d_writers_create = t.elapsed();
-    let (ns_bread, ns_group, ns_encode, ns_gzip) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let (ns_bread, ns_group, ns_tile_post, ns_encode, ns_gzip, ns_send) = (
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    );
+    let tile_cache_hits = AtomicU64::new(0);
     let mut list: Vec<_> = buckets.iter().collect();
     // Biggest first, so that the last buckets to finish are small ones.
     list.sort_by_cached_key(|b| std::cmp::Reverse(b.bytes()));
@@ -260,7 +343,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     // adds them to the archives as they come (the archives sort tiles when they are finished).
     let t_par = Instant::now();
     let (writers, tiles, features, d_writers_add) = std::thread::scope(|sc| -> Result<_> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<(tiler::TileKey, Vec<u8>)>, usize)>(2 * rayon::current_num_threads());
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<(tiler::TileKey, TileBytes)>, usize)>(2 * rayon::current_num_threads());
         let writer = sc.spawn(move || -> Result<_> {
             let mut writers = writers;
             let (mut tiles, mut features, mut d_add) = (0usize, 0usize, Duration::ZERO);
@@ -269,7 +352,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                 features += n;
                 tiles += enc.len();
                 for ((k, face, ix, iy), data) in enc {
-                    writers.add(face, k, ix, iy, &data)?;
+                    writers.add(face, k, ix, iy, data.as_slice())?;
                 }
                 d_add += t_wa.elapsed();
             }
@@ -295,6 +378,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                 .collect::<Vec<_>>()
                 .into_par_iter()
                 .map(|(key, mut fs)| -> Result<_> {
+                    let tp0 = Instant::now();
                     // The schema's work across the features of the tile.
                     let mut tile_props = TileProps::new(&tprops);
                     fs = schema.tile(key.0, max, fs, &mut tile_props);
@@ -305,18 +389,71 @@ fn run_vector(args: &[String]) -> Result<()> {
                     } else {
                         key
                     };
+                    ns_tile_post.fetch_add(tp0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    // Ultra-fast path for single full-tile squares (ocean, land, forest, water).
+                    if fs.len() == 1 {
+                        if let Some(wk) = is_full_square(&fs[0].geom) {
+                            let layer = fs[0].layer;
+                            let p = tile_props.get(fs[0].props);
+                            if let Some(hit) = TLS_FULL_SQUARES.with(|c| {
+                                // Only clone Props on miss; fast lookup via linear scan? No, key is small.
+                                let map = c.borrow();
+                                map.get(&(layer, wk, p.clone())).cloned()
+                            }) {
+                                tile_cache_hits.fetch_add(1, Ordering::Relaxed);
+                                return Ok(((key, TileBytes::Shared(hit)), count));
+                            }
+                            let t2 = Instant::now();
+                            let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
+                            ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            let t3 = Instant::now();
+                            let gz = bundle::gzip(&mlt)?;
+                            ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            let arc: Arc<[u8]> = Arc::from(gz);
+                            TLS_FULL_SQUARES.with(|c| {
+                                let mut map = c.borrow_mut();
+                                if map.len() < SIMPLE_TILE_CACHE_MAX {
+                                    map.insert((layer, wk, p.clone()), Arc::clone(&arc));
+                                }
+                            });
+                            return Ok(((key, TileBytes::Shared(arc)), count));
+                        }
+                    }
+                    if let Some(skey) = simple_tile_key(&fs, &tile_props) {
+                        if let Some(hit) = TLS_SIMPLE_TILES.with(|c| c.borrow().get(&skey).cloned()) {
+                            tile_cache_hits.fetch_add(1, Ordering::Relaxed);
+                            return Ok(((key, TileBytes::Shared(hit)), count));
+                        }
+                        let t2 = Instant::now();
+                        let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
+                        ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        let t3 = Instant::now();
+                        let gz = bundle::gzip(&mlt)?;
+                        ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        let arc: Arc<[u8]> = Arc::from(gz);
+                        TLS_SIMPLE_TILES.with(|c| {
+                            let mut map = c.borrow_mut();
+                            if map.len() < SIMPLE_TILE_CACHE_MAX {
+                                map.insert(skey, Arc::clone(&arc));
+                            }
+                        });
+                        return Ok(((key, TileBytes::Shared(arc)), count));
+                    }
                     let t2 = Instant::now();
                     let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
                     ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    Ok(((key, gz), count))
+                    Ok(((key, TileBytes::Owned(gz)), count))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let n: usize = enc.iter().map(|(_, c)| *c).sum();
             let enc: Vec<_> = enc.into_iter().map(|(t, _)| t).collect();
-            tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))
+            let ts0 = Instant::now();
+            tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))?;
+            ns_send.fetch_add(ts0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            Ok(())
         });
         let written = writer.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
         // The writer's own error explains a send that failed.
@@ -325,6 +462,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         Ok(written)
     })?;
     let d_par_stage = t_par.elapsed();
+    let scratch_dedup_hits = writers.scratch_dedup_hits();
     eprintln!("tiles encoded {}", cosmotiler::mem());
     let t_wf = Instant::now();
     let summary = writers.finish()?;
@@ -355,6 +493,8 @@ fn run_vector(args: &[String]) -> Result<()> {
         if let Some(ot) = &osm_timings {
             for (name, d) in [
                 ("osm.pass1_relations", ot.pass1_relations),
+                ("  pass1.seek", ot.pass1_seek),
+                ("  pass1.decode", ot.pass1_decode),
                 ("osm.pass2_read_decode", ot.pass2_read_decode),
                 ("osm.pass2_nodes_extract", ot.pass2_nodes_extract),
                 ("osm.pass2_nodes_write", ot.pass2_nodes_write),
@@ -412,12 +552,35 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
         }
         let cpu_sum = |ns: &AtomicU64| Duration::from_nanos(ns.load(Ordering::Relaxed));
-        let (cb, cg, ce, cz) = (cpu_sum(&ns_bread), cpu_sum(&ns_group), cpu_sum(&ns_encode), cpu_sum(&ns_gzip));
-        let ctot = (cb + cg + ce + cz).as_secs_f64().max(1e-9);
+        let (cb, cg, cp, ce, cz, cs) = (
+            cpu_sum(&ns_bread),
+            cpu_sum(&ns_group),
+            cpu_sum(&ns_tile_post),
+            cpu_sum(&ns_encode),
+            cpu_sum(&ns_gzip),
+            cpu_sum(&ns_send),
+        );
+        let ctot = (cb + cg + cp + ce + cz + cs).as_secs_f64().max(1e-9);
         eprintln!("  --- tiles: thread time ---");
-        for (name, d) in [("bucket.read", cb), ("tiler.group", cg), ("tiler.encode (MLT)", ce), ("archive.gzip", cz)] {
+        for (name, d) in [
+            ("bucket.read", cb),
+            ("tiler.group", cg),
+            ("schema.tile+xyz", cp),
+            ("tiler.encode (MLT)", ce),
+            ("archive.gzip", cz),
+            ("writer.send_wait", cs),
+        ] {
             eprintln!("    {name:<24} {:7.3}s ({:5.1}% of tiles)", d.as_secs_f64(), 100.0 * d.as_secs_f64() / ctot);
         }
+        let pre_hits = tile_cache_hits.load(Ordering::Relaxed);
+        let pct_t = |n: u64| 100.0 * n as f64 / (tiles.max(1) as f64);
+        eprintln!(
+            "  --- tiles: dedup ---\n    pre-MLT cache hits:      {:>10} ({:5.1}% of tiles)\n    scratch dedup hits:      {:>10} ({:5.1}% of tiles)",
+            pre_hits,
+            pct_t(pre_hits),
+            scratch_dedup_hits,
+            pct_t(scratch_dedup_hits)
+        );
     }
     eprintln!("done {}", cosmotiler::mem());
     Ok(())

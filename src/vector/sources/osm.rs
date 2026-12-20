@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
@@ -28,6 +28,8 @@ use crate::tiler::{Piece, pieces_of_buffered, project_one_with};
 #[derive(Debug, Default)]
 pub struct Timings {
     pub pass1_relations: Duration,
+    pub pass1_seek: Duration,
+    pub pass1_decode: Duration,
     pub pass2_read_decode: Duration,
     pub pass2_nodes_extract: Duration,
     pub pass2_nodes_write: Duration,
@@ -199,13 +201,122 @@ fn tags_of<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, &'
 /// memory of the read.
 const BATCH: usize = 64;
 
-/// Locate the first `OsmData` block that contains relations via binary search over `OsmData` blob
-/// offsets (scanning headers without reading or decompressing blob payloads).
-///
-/// Standard OSM PBF files store elements in `nodes -> ways -> relations` order, so skipping all
-/// node and way blocks avoids decompressing >95% of a planet PBF during Pass 1.
-/// Returns `Ok(None)` when the file has no relation blocks at all.
-pub fn find_first_relation_offset(path: &Path) -> Result<Option<ByteOffset>> {
+/// Parse a PBF `BlobHeader` protobuf slice, returning `(is_osm_data, datasize)` if valid.
+fn parse_blob_header(buf: &[u8]) -> Option<(bool, u64)> {
+    let mut i = 0usize;
+    let mut blob_type: Option<&[u8]> = None;
+    let mut datasize: Option<u64> = None;
+    let read_varint = |buf: &[u8], i: &mut usize| -> Option<u64> {
+        let (mut v, mut shift) = (0u64, 0u32);
+        loop {
+            let b = *buf.get(*i)?;
+            *i += 1;
+            v |= ((b & 0x7f) as u64) << shift;
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+            shift += 7;
+            if shift >= 64 {
+                return None;
+            }
+        }
+    };
+    while i < buf.len() {
+        let tag = read_varint(buf, &mut i)?;
+        let field = tag >> 3;
+        let wire = tag & 7;
+        match (field, wire) {
+            (1, 2) => {
+                let len = read_varint(buf, &mut i)? as usize;
+                blob_type = Some(buf.get(i..i + len)?);
+                i += len;
+            }
+            (2, 2) => {
+                let len = read_varint(buf, &mut i)? as usize;
+                buf.get(i..i + len)?;
+                i += len;
+            }
+            (3, 0) => {
+                datasize = Some(read_varint(buf, &mut i)?);
+            }
+            _ => return None,
+        }
+    }
+    let bt = blob_type?;
+    let ds = datasize?;
+    if ds == 0 || ds > 32 * 1024 * 1024 {
+        return None;
+    }
+    match bt {
+        b"OSMData" => Some((true, ds)),
+        b"OSMHeader" => Some((false, ds)),
+        _ => None,
+    }
+}
+
+/// Check whether `pos` in `file` starts a valid PBF `BlobHeader`, returning `(is_osm_data, next_pos)`.
+fn valid_blob_at(file: &mut File, pos: u64, file_len: u64) -> Result<Option<(bool, u64)>> {
+    if pos + 4 > file_len {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(pos))?;
+    let mut len_buf = [0u8; 4];
+    file.read_exact(&mut len_buf)?;
+    let hlen = u32::from_be_bytes(len_buf) as usize;
+    if hlen < 11 || hlen > 64 * 1024 || pos + 4 + hlen as u64 > file_len {
+        return Ok(None);
+    }
+    let mut hbuf = vec![0u8; hlen];
+    file.read_exact(&mut hbuf)?;
+    let Some((is_data, ds)) = parse_blob_header(&hbuf) else {
+        return Ok(None);
+    };
+    let next = pos + 4 + hlen as u64 + ds;
+    if next > file_len {
+        return Ok(None);
+    }
+    Ok(Some((is_data, next)))
+}
+
+/// Find the first valid `OSMData` blob boundary at or after `start` (within `[start, end)`).
+fn sync_osmdata_blob(file: &mut File, start: u64, end: u64, file_len: u64) -> Result<Option<u64>> {
+    const NEEDLE: &[u8] = b"\x0a\x07OSMData";
+    let mut pos = start;
+    let mut buf = vec![0u8; 512 * 1024];
+    while pos < end {
+        let to_read = ((end - pos) as usize).min(buf.len());
+        if to_read < 4 + NEEDLE.len() {
+            break;
+        }
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut buf[..to_read])?;
+        let slice = &buf[..to_read];
+        let mut idx = 4usize;
+        while idx + NEEDLE.len() <= slice.len() {
+            let Some(rel) = slice[idx..].windows(NEEDLE.len()).position(|w| w == NEEDLE) else {
+                break;
+            };
+            let hit = idx + rel;
+            let cand = pos + (hit - 4) as u64;
+            if let Some((true, next)) = valid_blob_at(file, cand, file_len)? {
+                // Double-verify: the next blob boundary must be EOF or another valid BlobHeader.
+                if next == file_len || valid_blob_at(file, next, file_len)?.is_some() {
+                    return Ok(Some(cand));
+                }
+            }
+            idx = hit + 1;
+        }
+        // Advance with a small overlap so a header straddling a chunk boundary is never missed.
+        if to_read < buf.len() {
+            break;
+        }
+        pos += (to_read - 64) as u64;
+    }
+    Ok(None)
+}
+
+/// Linear header scan fallback (used for small files or final narrow window).
+fn find_first_relation_offset_linear(path: &Path) -> Result<Option<ByteOffset>> {
     let mut reader = BlobReader::seekable_from_path(path)?;
     let mut offsets: Vec<ByteOffset> = vec![];
     while let Some(res) = reader.next_header_skip_blob() {
@@ -219,17 +330,14 @@ pub fn find_first_relation_offset(path: &Path) -> Result<Option<ByteOffset>> {
     if offsets.is_empty() {
         return Ok(None);
     }
-    let has_rels = |r: &mut BlobReader<std::io::BufReader<std::fs::File>>, off: ByteOffset| -> Result<bool> {
+    let has_rels = |r: &mut BlobReader<BufReader<File>>, off: ByteOffset| -> Result<bool> {
         let blob = r.blob_from_offset(off)?;
         let blk = blob.to_primitiveblock()?;
         Ok(blk.groups().any(|g| g.relations().next().is_some()))
     };
-    // If the first block already has relations, scan from the beginning.
     if has_rels(&mut reader, offsets[0])? {
         return Ok(Some(offsets[0]));
     }
-    // Standard PBF order puts relations at the tail. If the last block has no relations, fall back
-    // to scanning from 0 only for tiny files; for large standard files there are no relations.
     if !has_rels(&mut reader, *offsets.last().unwrap())? {
         if offsets.len() <= 64 {
             return Ok(Some(offsets[0]));
@@ -246,6 +354,101 @@ pub fn find_first_relation_offset(path: &Path) -> Result<Option<ByteOffset>> {
         }
     }
     Ok(Some(offsets[lo]))
+}
+
+/// Byte-offset binary search over an OSM PBF file to find the first `OsmData` block containing
+/// relations in O(log(file_size)) seeks instead of scanning all blob headers from byte 0.
+fn find_first_relation_offset_fast(path: &Path, min_file_size: u64) -> Result<Option<ByteOffset>> {
+    let file_len = std::fs::metadata(path)?.len();
+    if file_len <= min_file_size {
+        return find_first_relation_offset_linear(path);
+    }
+    let mut file = File::open(path)?;
+    let mut reader = BlobReader::seekable_from_path(path)?;
+    let has_rels = |r: &mut BlobReader<BufReader<File>>, off: u64| -> Result<bool> {
+        let blob = r.blob_from_offset(ByteOffset(off))?;
+        let blk = blob.to_primitiveblock()?;
+        Ok(blk.groups().any(|g| g.relations().next().is_some()))
+    };
+
+    let Some(first_off) = sync_osmdata_blob(&mut file, 0, file_len, file_len)? else {
+        return find_first_relation_offset_linear(path);
+    };
+    if has_rels(&mut reader, first_off)? {
+        return Ok(Some(ByteOffset(first_off)));
+    }
+
+    // Locate the last OSMData blob by syncing near the tail and walking to EOF.
+    let tail_start = file_len.saturating_sub(32 * 1024 * 1024).max(first_off);
+    let Some(mut last_off) = sync_osmdata_blob(&mut file, tail_start, file_len, file_len)? else {
+        return find_first_relation_offset_linear(path);
+    };
+    reader.seek(ByteOffset(last_off))?;
+    while let Some(res) = reader.next_header_skip_blob() {
+        let (header, off) = res?;
+        if matches!(header.blob_type(), BlobType::OsmData) {
+            if let Some(off) = off {
+                last_off = off.0;
+            }
+        }
+    }
+    if !has_rels(&mut reader, last_off)? {
+        return Ok(None);
+    }
+
+    // Binary search on byte offsets until the bracket [lo, hi] is <= 4 MiB.
+    let (mut lo, mut hi) = (first_off, last_off);
+    while hi.saturating_sub(lo) > 4 * 1024 * 1024 {
+        let mid = lo + (hi - lo) / 2;
+        let Some(off) = sync_osmdata_blob(&mut file, mid, hi, file_len)? else {
+            break;
+        };
+        if off <= lo || off >= hi {
+            break;
+        }
+        if has_rels(&mut reader, off)? {
+            hi = off;
+        } else {
+            lo = off;
+        }
+    }
+
+    // Narrow linear header scan across [lo, hi] (at most a few MiB) + binary search for exact blob.
+    let mut offsets: Vec<ByteOffset> = vec![];
+    reader.seek(ByteOffset(lo))?;
+    while let Some(res) = reader.next_header_skip_blob() {
+        let (header, off) = res?;
+        let Some(off) = off else { continue };
+        if matches!(header.blob_type(), BlobType::OsmData) {
+            offsets.push(off);
+        }
+        if off.0 >= hi {
+            break;
+        }
+    }
+    if offsets.is_empty() {
+        return find_first_relation_offset_linear(path);
+    }
+    let (mut a, mut b) = (0usize, offsets.len() - 1);
+    while a < b {
+        let m = a + (b - a) / 2;
+        if has_rels(&mut reader, offsets[m].0)? {
+            b = m;
+        } else {
+            a = m + 1;
+        }
+    }
+    Ok(Some(offsets[a]))
+}
+
+/// Locate the first `OsmData` block that contains relations via byte-offset binary search
+/// (falling back to linear header scan for files <= 64 MiB).
+///
+/// Standard OSM PBF files store elements in `nodes -> ways -> relations` order, so jumping straight
+/// to the first relation block avoids scanning or decompressing >95% of a planet PBF during Pass 1.
+/// Returns `Ok(None)` when the file has no relation blocks at all.
+pub fn find_first_relation_offset(path: &Path) -> Result<Option<ByteOffset>> {
+    find_first_relation_offset_fast(path, 64 * 1024 * 1024)
 }
 
 /// Decode `OsmData` blocks from `start` onwards in parallel and map each with `f`, in file order.
@@ -420,7 +623,10 @@ pub fn read_schema_with(
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas (seek straight to relation blocks).
     let t_p1 = Instant::now();
-    let per_block = match find_first_relation_offset(path)? {
+    let rel_start = find_first_relation_offset(path)?;
+    stats.timings.pass1_seek = t_p1.elapsed();
+    let t_p1_dec = Instant::now();
+    let per_block = match rel_start {
         Some(start) => blocks_from(path, start, |block| {
             let mut rels = vec![];
             let mut read = vec![];
@@ -470,12 +676,15 @@ pub fn read_schema_with(
     let member_ways: HashSet<i64> = rels.iter().flat_map(|r| r.outer.iter().chain(&r.inner).copied()).collect();
     let rel_store = RelStore::write(cache, &rels)?;
     drop(rels);
+    stats.timings.pass1_decode = t_p1_dec.elapsed();
     stats.timings.pass1_relations = t_p1.elapsed();
     eprintln!(
-        "pass 1 done: {} relations ({} multipolygons, {} member ways) in {:.2?} {}",
+        "pass 1 done: {} relations ({} multipolygons, {} member ways; seek {:.2?}, decode {:.2?}) in {:.2?} {}",
         stats.relations,
         rel_store.len(),
         member_ways.len(),
+        stats.timings.pass1_seek,
+        stats.timings.pass1_decode,
         stats.timings.pass1_relations,
         crate::mem()
     );

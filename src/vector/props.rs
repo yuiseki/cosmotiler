@@ -233,9 +233,30 @@ pub const KEYS: &[&str] = &[
     "_highway",
 ];
 
+/// Fast non-cryptographic hasher for static attribute key names.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = 0xcbf29ce484222325u64;
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+}
+
 /// The position of a key in [`KEYS`].
 pub fn key_id(key: &str) -> u8 {
-    static IDS: OnceLock<std::collections::HashMap<&'static str, u8>> = OnceLock::new();
+    type FastMap = std::collections::HashMap<&'static str, u8, std::hash::BuildHasherDefault<KeyHasher>>;
+    static IDS: OnceLock<FastMap> = OnceLock::new();
     let ids = IDS.get_or_init(|| KEYS.iter().enumerate().map(|(i, k)| (*k, i as u8)).collect());
     *ids.get(key).unwrap_or_else(|| panic!("attribute key {key:?} is not in props::KEYS"))
 }

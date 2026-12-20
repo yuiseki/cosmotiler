@@ -3,7 +3,7 @@
 //! Supports vector (MLT + gzip), imagery (PNG / JPEG / WebP), and DEM (Mapterhorn Terrarium lossless WebP or PNG).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -271,11 +271,20 @@ pub struct FaceWriters {
     xyz: Option<String>,
 }
 
+/// Maximum compressed tile size (bytes) eligible for scratch-file deduplication.
+const SCRATCH_DEDUP_MAX_BYTES: usize = 1024;
+/// Maximum distinct small tiles kept in the scratch deduplication table (~40 MB worst case).
+const SCRATCH_DEDUP_MAX_ENTRIES: usize = 262_144;
+
 struct Scratch {
     out: BufWriter<File>,
     len: u64,
     /// (tile ID, z, x, y, offset, length)
     tiles: Vec<(u64, u8, u32, u32, u64, u32)>,
+    /// Exact compressed bytes -> (offset, length) in the scratch file, avoiding redundant writes
+    /// and mmap page faults for millions of identical ocean/land/water/forest tiles.
+    dedup: HashMap<Box<[u8]>, (u64, u32)>,
+    dedup_hits: u64,
 }
 
 impl FaceWriters {
@@ -375,15 +384,36 @@ impl FaceWriters {
     pub fn add(&mut self, face: u8, z: u8, x: u32, y: u32, data: &[u8]) -> Result<()> {
         use std::io::Write;
         if !self.open.contains_key(&face) {
-            let out = BufWriter::with_capacity(1 << 20, File::create(self.scratch_path(face))?);
-            self.open.insert(face, Scratch { out, len: 0, tiles: vec![] });
+            let out = BufWriter::with_capacity(4 << 20, File::create(self.scratch_path(face))?);
+            self.open.insert(face, Scratch { out, len: 0, tiles: vec![], dedup: HashMap::new(), dedup_hits: 0 });
         }
         let s = self.open.get_mut(&face).unwrap();
         let id = TileId::from(TileCoord::new(z, x, y)?).value();
+        if data.len() <= SCRATCH_DEDUP_MAX_BYTES {
+            if let Some(&(off, len)) = s.dedup.get(data) {
+                s.tiles.push((id, z, x, y, off, len));
+                s.dedup_hits += 1;
+                return Ok(());
+            }
+            let off = s.len;
+            let len = data.len() as u32;
+            s.out.write_all(data)?;
+            s.tiles.push((id, z, x, y, off, len));
+            s.len += len as u64;
+            if s.dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
+                s.dedup.insert(data.into(), (off, len));
+            }
+            return Ok(());
+        }
         s.out.write_all(data)?;
         s.tiles.push((id, z, x, y, s.len, data.len() as u32));
         s.len += data.len() as u64;
         Ok(())
+    }
+
+    /// Number of tiles deduplicated in the scratch file across all faces so far.
+    pub fn scratch_dedup_hits(&self) -> u64 {
+        self.open.values().map(|s| s.dedup_hits).sum()
     }
 
     fn create(&self, face: u8) -> Result<PmTilesStreamWriter<BufWriter<File>>> {
@@ -410,7 +440,7 @@ impl FaceWriters {
         if self.spec.kind.compression() != Compression::None {
             writer = writer.precompressed(self.spec.kind.compression());
         }
-        Ok(writer.create(BufWriter::new(File::create(path)?))?)
+        Ok(writer.create(BufWriter::with_capacity(4 << 20, File::create(path)?))?)
     }
 
     pub fn finish(mut self) -> Result<Vec<FaceSummary>> {
@@ -421,6 +451,7 @@ impl FaceWriters {
                 use std::io::Write;
                 s.out.flush()?;
                 drop(s.out);
+                drop(s.dedup);
                 let path = self.scratch_path(face);
                 // Safety: our own scratch file, complete and not changed while mapped.
                 let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
