@@ -36,15 +36,6 @@ enum TileBytes {
     Shared(Arc<[u8]>),
 }
 
-impl TileBytes {
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            TileBytes::Owned(v) => v.as_slice(),
-            TileBytes::Shared(a) => a.as_ref(),
-        }
-    }
-}
-
 /// Exact canonical key for simple tiles (<= 2 features, <= 16 total vertices) such as full-tile
 /// ocean, land, water, forest, or single-feature tiles. Exact `Eq` prevents any hash-collision
 /// deduplication errors.
@@ -77,8 +68,9 @@ fn is_full_square(g: &TileGeom) -> Option<u8> {
 thread_local! {
     static TLS_SIMPLE_TILES: RefCell<HashMap<SimpleTileKey, Arc<[u8]>>> = RefCell::new(HashMap::new());
     /// Zero-geometry-clone cache for single-feature full-tile squares (ocean, land, forest, etc.):
-    /// keyed by `(layer, winding_kind, Props)`.
-    static TLS_FULL_SQUARES: RefCell<HashMap<(u8, u8, Props), Arc<[u8]>>> = RefCell::new(HashMap::new());
+    /// keyed by `(layer, winding_kind, Props)`, with a 1-entry MRU for zero-clone consecutive hits.
+    static TLS_FULL_SQUARES: RefCell<(Option<(u8, u8, Props, Arc<[u8]>)>, HashMap<(u8, u8, Props), Arc<[u8]>>)> =
+        RefCell::new((None, HashMap::new()));
 }
 
 fn geom_vertex_count(g: &TileGeom) -> usize {
@@ -352,7 +344,10 @@ fn run_vector(args: &[String]) -> Result<()> {
                 features += n;
                 tiles += enc.len();
                 for ((k, face, ix, iy), data) in enc {
-                    writers.add(face, k, ix, iy, data.as_slice())?;
+                    match &data {
+                        TileBytes::Shared(arc) => writers.add_shared(face, k, ix, iy, arc.as_ptr() as usize, arc.as_ref())?,
+                        TileBytes::Owned(v) => writers.add(face, k, ix, iy, v.as_slice())?,
+                    }
                 }
                 d_add += t_wa.elapsed();
             }
@@ -371,11 +366,9 @@ fn run_vector(args: &[String]) -> Result<()> {
                 }
             }
             let t1 = Instant::now();
-            let tiler::Tiled { tiles, props: tprops } = tiler::group(raw, &props);
+            let (tiles, tprops) = tiler::group_vec(raw, &props);
             ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
             let enc = tiles
-                .into_iter()
-                .collect::<Vec<_>>()
                 .into_par_iter()
                 .map(|(key, mut fs)| -> Result<_> {
                     let tp0 = Instant::now();
@@ -396,9 +389,17 @@ fn run_vector(args: &[String]) -> Result<()> {
                             let layer = fs[0].layer;
                             let p = tile_props.get(fs[0].props);
                             if let Some(hit) = TLS_FULL_SQUARES.with(|c| {
-                                // Only clone Props on miss; fast lookup via linear scan? No, key is small.
-                                let map = c.borrow();
-                                map.get(&(layer, wk, p.clone())).cloned()
+                                let mut state = c.borrow_mut();
+                                if let Some((ml, mw, ref mp, ref marc)) = state.0 {
+                                    if ml == layer && mw == wk && mp == p {
+                                        return Some(Arc::clone(marc));
+                                    }
+                                }
+                                let found = state.1.get(&(layer, wk, p.clone())).cloned();
+                                if let Some(ref arc) = found {
+                                    state.0 = Some((layer, wk, p.clone(), Arc::clone(arc)));
+                                }
+                                found
                             }) {
                                 tile_cache_hits.fetch_add(1, Ordering::Relaxed);
                                 return Ok(((key, TileBytes::Shared(hit)), count));
@@ -411,9 +412,10 @@ fn run_vector(args: &[String]) -> Result<()> {
                             ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
                             let arc: Arc<[u8]> = Arc::from(gz);
                             TLS_FULL_SQUARES.with(|c| {
-                                let mut map = c.borrow_mut();
-                                if map.len() < SIMPLE_TILE_CACHE_MAX {
-                                    map.insert((layer, wk, p.clone()), Arc::clone(&arc));
+                                let mut state = c.borrow_mut();
+                                state.0 = Some((layer, wk, p.clone(), Arc::clone(&arc)));
+                                if state.1.len() < SIMPLE_TILE_CACHE_MAX {
+                                    state.1.insert((layer, wk, p.clone()), Arc::clone(&arc));
                                 }
                             });
                             return Ok(((key, TileBytes::Shared(arc)), count));

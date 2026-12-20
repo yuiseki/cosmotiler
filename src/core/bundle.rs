@@ -297,6 +297,7 @@ impl Hasher for TileBytesHasher {
 }
 
 type TileDedupMap = HashMap<Box<[u8]>, (u64, u32), BuildHasherDefault<TileBytesHasher>>;
+type PtrDedupMap = HashMap<usize, (u64, u32), BuildHasherDefault<TileBytesHasher>>;
 
 /// Maximum compressed tile size (bytes) eligible for scratch-file deduplication.
 const SCRATCH_DEDUP_MAX_BYTES: usize = 1024;
@@ -311,6 +312,9 @@ struct Scratch {
     /// Exact compressed bytes -> (offset, length) in the scratch file, avoiding redundant writes
     /// and mmap page faults for millions of identical ocean/land/water/forest tiles.
     dedup: TileDedupMap,
+    /// Fast pointer-keyed cache for `Arc<[u8]>` tiles shared by thread-local pre-MLT caches
+    /// (avoids re-hashing and memcmp for tens of millions of repeated ocean/land tiles).
+    ptr_dedup: PtrDedupMap,
     dedup_hits: u64,
 }
 
@@ -409,15 +413,37 @@ impl FaceWriters {
 
     /// Add a tile of a face: z = Norder, x = ix, y = iy.
     pub fn add(&mut self, face: u8, z: u8, x: u32, y: u32, data: &[u8]) -> Result<()> {
+        self.add_inner(face, z, x, y, None, data)
+    }
+
+    /// Add a tile backed by a long-lived `Arc<[u8]>` whose address `ptr_key` stays valid until
+    /// `finish()`, allowing an O(1) pointer-keyed dedup hit before hashing bytes.
+    pub fn add_shared(&mut self, face: u8, z: u8, x: u32, y: u32, ptr_key: usize, data: &[u8]) -> Result<()> {
+        self.add_inner(face, z, x, y, Some(ptr_key), data)
+    }
+
+    fn add_inner(&mut self, face: u8, z: u8, x: u32, y: u32, ptr_key: Option<usize>, data: &[u8]) -> Result<()> {
         use std::io::Write;
         if !self.open.contains_key(&face) {
             let out = BufWriter::with_capacity(4 << 20, File::create(self.scratch_path(face))?);
-            self.open.insert(face, Scratch { out, len: 0, tiles: vec![], dedup: TileDedupMap::default(), dedup_hits: 0 });
+            self.open.insert(face, Scratch { out, len: 0, tiles: vec![], dedup: TileDedupMap::default(), ptr_dedup: PtrDedupMap::default(), dedup_hits: 0 });
         }
         let s = self.open.get_mut(&face).unwrap();
         let id = TileId::from(TileCoord::new(z, x, y)?).value();
+        if let Some(pk) = ptr_key {
+            if let Some(&(off, len)) = s.ptr_dedup.get(&pk) {
+                s.tiles.push((id, z, x, y, off, len));
+                s.dedup_hits += 1;
+                return Ok(());
+            }
+        }
         if data.len() <= SCRATCH_DEDUP_MAX_BYTES {
             if let Some(&(off, len)) = s.dedup.get(data) {
+                if let Some(pk) = ptr_key {
+                    if s.ptr_dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
+                        s.ptr_dedup.insert(pk, (off, len));
+                    }
+                }
                 s.tiles.push((id, z, x, y, off, len));
                 s.dedup_hits += 1;
                 return Ok(());
@@ -429,6 +455,11 @@ impl FaceWriters {
             s.len += len as u64;
             if s.dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
                 s.dedup.insert(data.into(), (off, len));
+            }
+            if let Some(pk) = ptr_key {
+                if s.ptr_dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
+                    s.ptr_dedup.insert(pk, (off, len));
+                }
             }
             return Ok(());
         }
@@ -479,6 +510,7 @@ impl FaceWriters {
                 s.out.flush()?;
                 drop(s.out);
                 drop(s.dedup);
+                drop(s.ptr_dedup);
                 let path = self.scratch_path(face);
                 // Safety: our own scratch file, complete and not changed while mapped.
                 let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };

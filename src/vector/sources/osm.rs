@@ -937,7 +937,28 @@ pub fn read_schema_with(
                         }
                     }
                     let t3 = Instant::now();
-                    cut_features(schema, proj, &fs, min, max, &mut o);
+                    if fs.len() >= 1024 {
+                        let parts: Vec<BlockOut> = fs
+                            .par_chunks(512)
+                            .map(|chunk| {
+                                let mut sub = BlockOut::default();
+                                cut_features(schema, proj, chunk, min, max, &mut sub);
+                                sub
+                            })
+                            .collect();
+                        for sub in parts {
+                            let base = o.props.len() as u32;
+                            o.props.extend(sub.props);
+                            o.across_faces += sub.across_faces;
+                            o.pieces.reserve(sub.pieces.len());
+                            for (k, mut tf) in sub.pieces {
+                                tf.props += base;
+                                o.pieces.push((k, tf));
+                            }
+                        }
+                    } else {
+                        cut_features(schema, proj, &fs, min, max, &mut o);
+                    }
                     d_cut += t3.elapsed().as_nanos() as u64;
                     ns_lookup.fetch_add(d_lookup, std::sync::atomic::Ordering::Relaxed);
                     ns_classify.fetch_add(d_classify, std::sync::atomic::Ordering::Relaxed);

@@ -253,7 +253,14 @@ pub fn pieces_of_buffered<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, 
 }
 
 /// Pieces to tiles: properties as written at each Norder, pieces of a tile together and merged.
-pub fn group<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> Tiled {
+pub fn group<P: PropsLookup + ?Sized>(pieces: Vec<Piece>, props: &P) -> Tiled {
+    let (groups, table) = group_vec(pieces, props);
+    Tiled { tiles: groups.into_iter().collect(), props: table }
+}
+
+/// Same as [`group`], returning the already-sorted `Vec` of tiles without building an intermediate
+/// `BTreeMap`.
+pub fn group_vec<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> (Vec<(TileKey, Vec<TileFeature>)>, Vec<Props>) {
     // Properties as written at each Norder (each attribute from its own zoom), one entry per
     // distinct set. Above the zoom where the last attribute starts, the set no longer changes.
     let mut table: Vec<Props> = vec![];
@@ -289,7 +296,7 @@ pub fn group<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> Tile
         }
     }
     groups.par_iter_mut().for_each(|(_, fs)| *fs = merge(std::mem::take(fs)));
-    Tiled { tiles: groups.into_iter().collect(), props: table }
+    (groups, table)
 }
 
 /// Features of one tile with the same layer and properties become one.
@@ -318,6 +325,9 @@ pub fn merge(fs: Vec<TileFeature>) -> Vec<TileFeature> {
 
 /// Join lines whose end is another's start (in their own direction), as long as possible.
 pub fn join_lines(ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
+    if ls.len() <= 1 {
+        return ls;
+    }
     let mut ls: Vec<Option<Vec<[i32; 2]>>> = ls.into_iter().map(Some).collect();
     let mut starts: HashMap<[i32; 2], Vec<usize>> = HashMap::new();
     let mut has_pred = vec![false; ls.len()];

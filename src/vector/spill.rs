@@ -88,6 +88,9 @@ pub struct Spill {
     /// Keep what is buffered at the end in memory rather than writing it out.
     keep: bool,
     on_disk: std::collections::BTreeSet<(u8, u8, u32)>,
+    /// Dedicated small I/O pool so `flush()` NVMe writeback waits do not steal global Rayon
+    /// compute threads from `pass2_ways_cut`.
+    flush_pool: Option<rayon::ThreadPool>,
     done: bool,
     pub pieces: u64,
     pub bytes: u64,
@@ -127,6 +130,7 @@ impl Spill {
             limit: BUFFER_LIMIT,
             keep: false,
             on_disk: Default::default(),
+            flush_pool: rayon::ThreadPoolBuilder::new().num_threads(4).build().ok(),
             done: false,
             pieces: 0,
             bytes: 0,
@@ -189,13 +193,19 @@ impl Spill {
             self.on_disk.insert(*b);
         }
         let dir = &self.dir;
-        items.into_par_iter().try_for_each(|(b, buf)| -> Result<()> {
-            let path = dir.join(format!("{}-{}-{}.bin", b.0, b.1, b.2));
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-            f.write_all(&buf)?;
-            advise_evict_written(&f);
-            Ok(())
-        })?;
+        let run = || {
+            items.into_par_iter().try_for_each(|(b, buf)| -> Result<()> {
+                let path = dir.join(format!("{}-{}-{}.bin", b.0, b.1, b.2));
+                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+                f.write_all(&buf)?;
+                advise_evict_written(&f);
+                Ok(())
+            })
+        };
+        match &self.flush_pool {
+            Some(pool) => pool.install(run)?,
+            None => run()?,
+        }
         self.buffered = 0;
         Ok(())
     }
