@@ -179,3 +179,14 @@ fn openmaptiles_buffers_are_planetilers() {
         assert!((0..s.layers().len() as u8).all(|l| s.buffer_px(l) == 0.0), "{name}");
     }
 }
+
+#[test]
+fn equaltiles_tiles_have_no_buffer() {
+    // EqualTiles SPEC section 5: vector geometry is cut exactly at the tile edge, with no buffer.
+    // Web Mercator tiles take the schema's buffer.
+    use cosmotiler::core::body::Grs80;
+    use cosmotiler::core::projection::{Healpix, HealpixAuthalic, TileProjection, WebMercator};
+    assert!(WebMercator.buffers_tiles());
+    assert!(!Healpix.buffers_tiles());
+    assert!(!HealpixAuthalic::new(&Grs80).buffers_tiles());
+}

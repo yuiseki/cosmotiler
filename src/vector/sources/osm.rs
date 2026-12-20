@@ -363,7 +363,7 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
         let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
         for ff in &ffs {
-            o.pieces.extend(pieces_of_buffered(ff, min, max, f.class.min_px, schema.buffer_px(ff.layer)));
+            o.pieces.extend(pieces_of_buffered(ff, min, max, f.class.min_px, if proj.buffers_tiles() { schema.buffer_px(ff.layer) } else { 0.0 }));
         }
     }
 }

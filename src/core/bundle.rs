@@ -153,12 +153,10 @@ impl Ellipsoid {
         let f = b.flattening();
         Self { name: b.name().to_string(), semi_major_axis: b.semi_major_axis(), inverse_flattening: if f > 0.0 { 1.0 / f } else { 0.0 } }
     }
-    /// `"latitude"` and `"ellipsoid"` for the metadata and index.json.
+    /// `"lat"` and `"ellipsoid"` for the metadata and index.json, as EqualTiles SPEC section 7
+    /// names them: the ellipsoid as `"WGS84"` or `"GRS80"`.
     fn json(&self) -> [(String, Value); 2] {
-        [
-            ("latitude".into(), json!("authalic")),
-            ("ellipsoid".into(), json!({"name": self.name, "semiMajorAxis": self.semi_major_axis, "inverseFlattening": self.inverse_flattening})),
-        ]
+        [("lat".into(), json!("authalic")), ("ellipsoid".into(), json!(self.name.to_uppercase()))]
     }
 }
 

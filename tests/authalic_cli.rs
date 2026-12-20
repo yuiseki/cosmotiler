@@ -42,8 +42,8 @@ fn imagery_and_dem_cut_by_authalic_latitude_on_grs80() {
             .unwrap();
         assert!(o.status.success(), "{cmd}: {}", String::from_utf8_lossy(&o.stderr));
         let index: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("index.json")).unwrap()).unwrap();
-        assert_eq!(index["latitude"], "authalic", "{cmd}");
-        assert_eq!(index["ellipsoid"]["name"], "grs80", "{cmd}");
+        assert_eq!(index["lat"], "authalic", "{cmd}");
+        assert_eq!(index["ellipsoid"], "GRS80", "{cmd}");
         assert!(index["tiles"].as_u64().unwrap() > 0, "{cmd}");
     }
 }

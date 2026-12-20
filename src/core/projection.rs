@@ -22,6 +22,11 @@ pub trait TileProjection: Send + Sync {
     /// piece that leaves its face ends on the face's edge, and the next starts on the edge of its
     /// face. `tol` is how far, in face units, the projected line may stray from the true one.
     fn project_line(&self, line: &[Pt], tol: f64) -> Vec<(u8, Vec<Pt>)>;
+    /// Whether tiles take a schema's buffer (see `Schema::buffer_px`). EqualTiles cut geometry
+    /// exactly at the tile edge (SPEC section 5), so HEALPix tiles do not.
+    fn buffers_tiles(&self) -> bool {
+        self.faces() == 1
+    }
     /// For EqualTiles A, the ellipsoid tiles are cut on by authalic latitude; none otherwise.
     fn authalic_body(&self) -> Option<&'static dyn ReferenceBody> {
         None

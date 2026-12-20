@@ -73,25 +73,27 @@ fn index(out: &Path) -> serde_json::Value {
 #[test]
 fn equaltiles_a_is_asked_for_and_named_in_index_json() {
     let dir = tempfile::tempdir().unwrap();
-    // EqualTiles G, the default, says nothing about latitude.
+    // EqualTiles G, the default, says nothing about latitude (SPEC section 7: missing `lat` means
+    // geodetic).
     let g = dir.path().join("g");
     let o = run(Path::new(TOWN), &g, &["--max-zoom", "8"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert!(index(&g).get("latitude").is_none());
+    assert!(index(&g).get("lat").is_none());
+    assert!(index(&g).get("ellipsoid").is_none());
     // EqualTiles A on GRS80 unless another ellipsoid is given.
     let a = dir.path().join("a");
     let o = run(Path::new(TOWN), &a, &["--max-zoom", "8", "--latitude", "authalic"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let i = index(&a);
-    assert_eq!(i["latitude"], "authalic");
-    assert_eq!(i["ellipsoid"]["name"], "grs80");
-    assert_eq!(i["ellipsoid"]["semiMajorAxis"], 6378137.0);
-    assert!((i["ellipsoid"]["inverseFlattening"].as_f64().unwrap() - 298.257222101).abs() < 1e-6);
+    // As SPEC section 7 names them: `lat`, and the ellipsoid as "WGS84" or "GRS80".
+    assert_eq!(i["lat"], "authalic");
+    assert_eq!(i["ellipsoid"], "GRS80");
+    assert!(i.get("latitude").is_none());
     assert_eq!(i["tiles"], index(&g)["tiles"]);
     let w = dir.path().join("w");
     let o = run(Path::new(TOWN), &w, &["--max-zoom", "8", "--latitude", "authalic", "--ellipsoid", "wgs84"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(index(&w)["ellipsoid"]["name"], "wgs84");
+    assert_eq!(index(&w)["ellipsoid"], "WGS84");
     // Not for Web Mercator, and an ellipsoid only with authalic latitude.
     let o = run(Path::new(TOWN), &dir.path().join("m.pmtiles"), &["--projection", "mercator", "--latitude", "authalic"]);
     assert!(!o.status.success());
