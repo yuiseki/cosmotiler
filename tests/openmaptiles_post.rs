@@ -101,3 +101,18 @@ fn a_tag_is_true_unless_it_is_empty_0_false_or_no_as_imposm_reads_it() {
     }
     assert!(!truthy(&[], "tunnel"));
 }
+
+#[test]
+fn a_lake_is_named_where_it_is_128_pixels_across_and_at_zoom_14_at_the_latest() {
+    use cosmotiler::schema::Shape;
+    let lake = |px_at_13: f64| {
+        let side = px_at_13 / 256.0 / 8192.0;
+        let shape = Shape { polygon: true, area_world: side * side, bbox_world: side * side, ..Default::default() };
+        let made = omt().way(&[("natural", "water"), ("name", "Pond")], shape);
+        made.iter().find(|(c, _)| c.layer == layer("water_name")).map(|(c, _)| c.min)
+    };
+    // 100 pixels across at zoom 13: under Planetiler's 128 at and below 13, so from 14.
+    assert_eq!(lake(100.0), Some(14));
+    // 1024 pixels at 13 is 128 at 10.
+    assert_eq!(lake(1024.0), Some(10));
+}

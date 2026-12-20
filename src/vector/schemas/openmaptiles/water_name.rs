@@ -54,8 +54,9 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, ne: &super::natura
                 "lake"
             };
             let first = if matches!(place, Some("sea" | "ocean")) { 0 } else { 3 };
-            // Shown where the water is at least 128 pixels across, and at 13 and above.
-            let min = first.max(zoom_for_size(shape.area_world, 128.0).min(13));
+            // Shown where the water is at least 128 pixels across, at zoom 13 too (Planetiler's
+            // `setMinPixelSizeBelowZoom(13, 128)` holds at and below 13), and at 14 whatever its size.
+            let min = first.max(zoom_for_size(shape.area_world, 128.0).min(14));
             let mut p = Props::new();
             names(&mut p, t);
             p.set("class", c, 0);
