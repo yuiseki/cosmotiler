@@ -6,7 +6,9 @@
 //! those relations and the coastlines (as coordinates), and the properties.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -75,6 +77,105 @@ struct Relation {
     tags: Vec<(Box<str>, Box<str>)>,
     outer: Vec<i64>,
     inner: Vec<i64>,
+}
+
+/// Spills Pass-1 multipolygon [`Relation`]s to a temporary file in `cache` before Pass 2 starts,
+/// freeing their RAM for `nodes.bin` page cache, then streams them back in bounded chunks after
+/// Pass 2 finishes. The file is removed when dropped.
+struct RelStore {
+    path: PathBuf,
+    count: usize,
+}
+
+impl RelStore {
+    fn write(cache: &Path, rels: &[Relation]) -> Result<Self> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::fs::create_dir_all(cache)?;
+        let path = cache.join(format!("rels-{}-{n}.bin", std::process::id()));
+        let mut w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
+        for r in rels {
+            w.write_all(&(r.tags.len() as u32).to_le_bytes())?;
+            for (k, v) in &r.tags {
+                w.write_all(&(k.len() as u32).to_le_bytes())?;
+                w.write_all(k.as_bytes())?;
+                w.write_all(&(v.len() as u32).to_le_bytes())?;
+                w.write_all(v.as_bytes())?;
+            }
+            w.write_all(&(r.outer.len() as u32).to_le_bytes())?;
+            for &id in &r.outer {
+                w.write_all(&id.to_le_bytes())?;
+            }
+            w.write_all(&(r.inner.len() as u32).to_le_bytes())?;
+            for &id in &r.inner {
+                w.write_all(&id.to_le_bytes())?;
+            }
+        }
+        w.flush()?;
+        Ok(RelStore { path, count: rels.len() })
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn read_chunks(&self, chunk_size: usize, mut f: impl FnMut(Vec<Relation>) -> Result<()>) -> Result<()> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        let mut r = BufReader::with_capacity(1 << 20, File::open(&self.path)?);
+        let read_u32 = |r: &mut BufReader<File>| -> Result<u32> {
+            let mut b = [0u8; 4];
+            r.read_exact(&mut b)?;
+            Ok(u32::from_le_bytes(b))
+        };
+        let read_i64 = |r: &mut BufReader<File>| -> Result<i64> {
+            let mut b = [0u8; 8];
+            r.read_exact(&mut b)?;
+            Ok(i64::from_le_bytes(b))
+        };
+        let mut str_buf = Vec::new();
+        let mut read_str = |r: &mut BufReader<File>| -> Result<Box<str>> {
+            let len = read_u32(r)? as usize;
+            str_buf.resize(len, 0);
+            r.read_exact(&mut str_buf)?;
+            Ok(std::str::from_utf8(&str_buf)?.into())
+        };
+        let mut remaining = self.count;
+        while remaining > 0 {
+            let take = remaining.min(chunk_size);
+            let mut chunk = Vec::with_capacity(take);
+            for _ in 0..take {
+                let ntags = read_u32(&mut r)? as usize;
+                let mut tags = Vec::with_capacity(ntags);
+                for _ in 0..ntags {
+                    let k = read_str(&mut r)?;
+                    let v = read_str(&mut r)?;
+                    tags.push((k, v));
+                }
+                let nouter = read_u32(&mut r)? as usize;
+                let mut outer = Vec::with_capacity(nouter);
+                for _ in 0..nouter {
+                    outer.push(read_i64(&mut r)?);
+                }
+                let ninner = read_u32(&mut r)? as usize;
+                let mut inner = Vec::with_capacity(ninner);
+                for _ in 0..ninner {
+                    inner.push(read_i64(&mut r)?);
+                }
+                chunk.push(Relation { tags, outer, inner });
+            }
+            remaining -= take;
+            f(chunk)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RelStore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// The geometry a feature drawn `draw` has, from a way's line `pts` and, if it is closed, its
@@ -207,7 +308,7 @@ struct Dropper<T: Send + 'static> {
 
 impl<T: Send + 'static> Dropper<T> {
     fn new() -> Self {
-        let (tx, rx) = sync_channel::<T>(2);
+        let (tx, rx) = sync_channel::<T>(1);
         let thread = std::thread::spawn(move || rx.into_iter().for_each(drop));
         Dropper { tx: Some(tx), thread: Some(thread) }
     }
@@ -245,11 +346,19 @@ struct BlockOut {
     missing: u64,
 }
 
-/// Features to tile pieces, with properties local to the batch of features.
+/// Features to tile pieces, with properties deduplicated locally to the batch of features.
 fn cut_features(proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
+    let mut seen: HashMap<&Props, u32> = HashMap::new();
     for f in features {
-        let id = o.props.len() as u32;
-        o.props.push(f.class.props.clone());
+        let id = match seen.get(&f.class.props) {
+            Some(&id) => id,
+            None => {
+                let id = o.props.len() as u32;
+                o.props.push(f.class.props.clone());
+                seen.insert(&f.class.props, id);
+                id
+            }
+        };
         let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
         for ff in &ffs {
@@ -358,11 +467,13 @@ pub fn read_schema_with(
         stats.relations += n;
     }
     let member_ways: HashSet<i64> = rels.iter().flat_map(|r| r.outer.iter().chain(&r.inner).copied()).collect();
+    let rel_store = RelStore::write(cache, &rels)?;
+    drop(rels);
     stats.timings.pass1_relations = t_p1.elapsed();
     eprintln!(
         "pass 1 done: {} relations ({} multipolygons, {} member ways) in {:.2?} {}",
         stats.relations,
-        rels.len(),
+        rel_store.len(),
         member_ways.len(),
         stats.timings.pass1_relations,
         crate::mem()
@@ -398,7 +509,7 @@ pub fn read_schema_with(
             }
             Ok((w.finish()?, b))
         });
-        let (stx, srx) = sync_channel::<Vec<BlockOut>>(2);
+        let (stx, srx) = sync_channel::<Vec<BlockOut>>(1);
         let spill_to = &mut *out;
         let spill_h = sc.spawn(move || -> Result<(PropsInterner, CoastWriter, MemberWriter)> {
             let (mut interner, mut coast_writer, mut member_writer) = (PropsInterner::default(), coast_writer, member_writer);
@@ -500,7 +611,7 @@ pub fn read_schema_with(
                     "pass 2 nodes done: {} nodes (index {} MB, {} rels, {} member_ways; read {:.2?}, extract {:.2?}, write {:.2?}) {}",
                     stats.nodes,
                     store.as_ref().map_or(0, |st| st.index_bytes() >> 20),
-                    rels.len(),
+                    rel_store.len(),
                     member_ways.len(),
                     stats.timings.pass2_read_decode,
                     stats.timings.pass2_nodes_extract,
@@ -641,9 +752,10 @@ pub fn read_schema_with(
         crate::mem()
     );
 
-    // Relations, in bounded chunks so assembled geometries do not accumulate in RAM on planet builds.
+    // Relations, streamed back from disk in bounded chunks so assembled geometries do not
+    // accumulate in RAM on planet builds.
     const REL_CHUNK: usize = 4096;
-    for chunk in rels.chunks(REL_CHUNK) {
+    rel_store.read_chunks(REL_CHUNK, |chunk| {
         let t_la = Instant::now();
         let assembled: Vec<Option<Vec<Feature>>> = chunk
             .par_iter()
@@ -688,9 +800,10 @@ pub fn read_schema_with(
             intern_and_spill(&mut interner, o.pieces, o.props, out)?;
         }
         stats.timings.late_spill += t_ls.elapsed();
-    }
+        Ok(())
+    })?;
     let t_lf = Instant::now();
-    drop(rels);
+    drop(rel_store);
     drop(members);
     stats.timings.late_free = t_lf.elapsed();
 
@@ -762,4 +875,54 @@ pub fn header_bounds(path: &Path) -> Result<Option<Rect>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rel_store_round_trip_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let rels = vec![
+            Relation {
+                tags: vec![("type".into(), "multipolygon".into()), ("natural".into(), "water".into())],
+                outer: vec![10, 20, 30],
+                inner: vec![40],
+            },
+            Relation {
+                tags: vec![("name".into(), "琵琶湖".into())],
+                outer: vec![100],
+                inner: vec![],
+            },
+            Relation {
+                tags: vec![],
+                outer: vec![],
+                inner: vec![-5, 999_999_999_999],
+            },
+        ];
+        let store = RelStore::write(dir.path(), &rels).unwrap();
+        let path = store.path.clone();
+        assert!(path.exists());
+        assert_eq!(store.len(), 3);
+
+        let mut got = vec![];
+        let mut chunks = 0usize;
+        store
+            .read_chunks(2, |c| {
+                chunks += 1;
+                got.extend(c);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(chunks, 2);
+        assert_eq!(got.len(), rels.len());
+        for (a, b) in got.iter().zip(&rels) {
+            assert_eq!(a.tags, b.tags);
+            assert_eq!(a.outer, b.outer);
+            assert_eq!(a.inner, b.inner);
+        }
+        drop(store);
+        assert!(!path.exists());
+    }
 }

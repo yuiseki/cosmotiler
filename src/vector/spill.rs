@@ -12,6 +12,7 @@
 //! partly on disk and partly in memory.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -20,17 +21,44 @@ use rayon::prelude::*;
 
 use crate::tiler::{Piece, TileFeature, TileGeom};
 
+/// Fast non-cryptographic hasher for integer bucket keys `(k, face, block)`.
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
 /// Default bucket granularity: a bucket is a block of `2^block_bits x 2^block_bits` tiles (32x32).
 pub const DEFAULT_BLOCK_BITS: u8 = 5;
 /// Maximum supported `block_bits` (tile offsets inside a bucket are stored as `u8`).
 pub const MAX_BLOCK_BITS: u8 = 8;
 /// Buffered bytes, over all buckets, before they are written out.
-const BUFFER_LIMIT: usize = 512 << 20;
+const BUFFER_LIMIT: usize = 256 << 20;
 
 pub struct Spill {
     dir: PathBuf,
     block_bits: u8,
-    buffers: HashMap<(u8, u8, u32), Vec<u8>>,
+    buffers: FxMap<(u8, u8, u32), Vec<u8>>,
     buffered: usize,
     /// Buffered bytes before they are written out.
     limit: usize,
@@ -71,7 +99,7 @@ impl Spill {
         Ok(Spill {
             dir,
             block_bits: DEFAULT_BLOCK_BITS,
-            buffers: HashMap::new(),
+            buffers: FxMap::default(),
             buffered: 0,
             limit: BUFFER_LIMIT,
             keep: false,
