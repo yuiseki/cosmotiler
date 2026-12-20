@@ -202,6 +202,11 @@ pub trait Schema: Sync {
     fn measures_area(&self) -> bool {
         false
     }
+    /// Whether a way whose initial classification produced `made` actually needs a second
+    /// classification pass with computed polygon area / `at`.
+    fn needs_area_for(&self, _made: &[(Class, Draw)]) -> bool {
+        self.measures_area()
+    }
     /// The layer of GeoJSON features that name none.
     fn geojson_layer(&self) -> &'static str;
     /// A tile's features before they are encoded, at `zoom` of a run up to `max_zoom`: for work

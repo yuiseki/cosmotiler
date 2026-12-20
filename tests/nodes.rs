@@ -117,4 +117,13 @@ fn delta_zigzag_handles_extreme_i32_jumps_and_compresses_dense_coords() {
         file_size < (dense.len() as u64) * 5,
         "expected <5 B/node for dense delta-compressed nodes, got {file_size} bytes"
     );
+
+    // Test get_raw_into with ascending, repeated (closed ring), descending, and cross-chunk IDs.
+    let query = vec![1000, 1001, 1005, 1005, 1002, 1063, 1064, 1070, 1000];
+    let mut got = Vec::new();
+    assert!(s.get_raw_into(&query, &mut got));
+    let expected: Vec<[i32; 2]> = query.iter().map(|&id| s.get_raw(id).unwrap()).collect();
+    assert_eq!(got, expected);
+    // Missing ID must return false.
+    assert!(!s.get_raw_into(&[1000, 999_999, 1001], &mut got));
 }

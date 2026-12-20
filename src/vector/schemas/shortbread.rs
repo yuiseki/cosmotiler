@@ -590,6 +590,12 @@ impl Schema for Shortbread {
     fn measures_area(&self) -> bool {
         true
     }
+    fn needs_area_for(&self, made: &[(Class, Draw)]) -> bool {
+        let wp = layer("water_polygons");
+        let wpl = layer("water_polygons_labels");
+        let bl = layer("boundary_labels");
+        made.iter().any(|(c, _)| c.layer == wp || c.layer == wpl || c.layer == bl)
+    }
     fn geojson_layer(&self) -> &'static str {
         "land"
     }

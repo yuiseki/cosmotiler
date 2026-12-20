@@ -112,6 +112,122 @@ impl NodeStore {
         self.count == 0
     }
 
+    pub fn index_bytes(&self) -> usize {
+        self.index.len() * std::mem::size_of::<(i64, u64)>()
+    }
+
+    /// Look up all node IDs in `refs`, writing `[lon, lat]` (1e-7 deg) into `out`.
+    /// Reuses the decoded chunk state across consecutive IDs in the same 64-ID chunk (very common
+    /// for building rings and roads), avoiding repeated index binary searches and ZigZag re-decodes.
+    /// Returns `false` if any node ID is missing.
+    pub fn get_raw_into(&self, refs: &[i64], out: &mut Vec<[i32; 2]>) -> bool {
+        out.clear();
+        let Some(map) = self.map.as_ref() else {
+            return refs.is_empty();
+        };
+        out.reserve(refs.len());
+        // Cached state for the currently decoded 64-ID chunk.
+        let mut cur_chunk: i64 = i64::MIN;
+        let mut cur_mask: u64 = 0;
+        let mut cur_chunk_start: usize = 0;
+        let mut cur_bit: u32 = 64;
+        let mut cur_pos: usize = 0;
+        let mut cur_lon: i32 = 0;
+        let mut cur_lat: i32 = 0;
+
+        for &id in refs {
+            let chunk = id.div_euclid(64);
+            let bit = id.rem_euclid(64) as u32;
+            if chunk != cur_chunk {
+                let Some(page) = self.index.partition_point(|&(c, _)| c <= chunk).checked_sub(1) else {
+                    return false;
+                };
+                let (base_chunk, off) = self.index[page];
+                let Ok(delta) = chunk.checked_sub(base_chunk).ok_or(()).and_then(|d| u32::try_from(d).map_err(|_| ())) else {
+                    return false;
+                };
+                let p = &map[off as usize..];
+                let count = u16::from_le_bytes([p[0], p[1]]) as usize;
+                let deltas_start = 2;
+                let masks_start = deltas_start + count * 4;
+                let offsets_start = masks_start + count * 8;
+                let coords_start = offsets_start + count * 2;
+                let deltas = &p[deltas_start..masks_start];
+                let (mut lo, mut hi) = (0usize, count);
+                let mut found = None;
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let d = u32::from_le_bytes(deltas[mid * 4..mid * 4 + 4].try_into().unwrap());
+                    if d < delta {
+                        lo = mid + 1;
+                    } else if d > delta {
+                        hi = mid;
+                    } else {
+                        found = Some(mid);
+                        break;
+                    }
+                }
+                let Some(ci) = found else { return false };
+                let mask = u64::from_le_bytes(p[masks_start + ci * 8..masks_start + (ci + 1) * 8].try_into().unwrap());
+                if (mask >> bit) & 1 == 0 {
+                    return false;
+                }
+                let base_byte = u16::from_le_bytes([p[offsets_start + ci * 2], p[offsets_start + ci * 2 + 1]]) as usize;
+                cur_chunk = chunk;
+                cur_mask = mask;
+                cur_chunk_start = off as usize + coords_start + base_byte;
+                let mut pos = cur_chunk_start;
+                let mut lon = i32::from_le_bytes(map[pos..pos + 4].try_into().unwrap());
+                let mut lat = i32::from_le_bytes(map[pos + 4..pos + 8].try_into().unwrap());
+                pos += 8;
+                let rank = (mask & ((1u64 << bit) - 1)).count_ones();
+                for _ in 0..rank {
+                    lon = lon.wrapping_add(decode_zigzag_varint(map, &mut pos));
+                    lat = lat.wrapping_add(decode_zigzag_varint(map, &mut pos));
+                }
+                cur_bit = bit;
+                cur_pos = pos;
+                cur_lon = lon;
+                cur_lat = lat;
+                out.push([lon, lat]);
+            } else {
+                if (cur_mask >> bit) & 1 == 0 {
+                    return false;
+                }
+                if bit == cur_bit {
+                    out.push([cur_lon, cur_lat]);
+                } else if bit > cur_bit {
+                    // Advance incrementally from cur_bit to bit without restarting the chunk.
+                    let between_mask = ((1u64 << bit) - 1) & !((1u64 << cur_bit) | ((1u64 << cur_bit) - 1));
+                    let steps = (cur_mask & between_mask).count_ones() + 1;
+                    for _ in 0..steps {
+                        cur_lon = cur_lon.wrapping_add(decode_zigzag_varint(map, &mut cur_pos));
+                        cur_lat = cur_lat.wrapping_add(decode_zigzag_varint(map, &mut cur_pos));
+                    }
+                    cur_bit = bit;
+                    out.push([cur_lon, cur_lat]);
+                } else {
+                    // Earlier bit in the same chunk: restart from cur_chunk_start without index search.
+                    let mut pos = cur_chunk_start;
+                    let mut lon = i32::from_le_bytes(map[pos..pos + 4].try_into().unwrap());
+                    let mut lat = i32::from_le_bytes(map[pos + 4..pos + 8].try_into().unwrap());
+                    pos += 8;
+                    let rank = (cur_mask & ((1u64 << bit) - 1)).count_ones();
+                    for _ in 0..rank {
+                        lon = lon.wrapping_add(decode_zigzag_varint(map, &mut pos));
+                        lat = lat.wrapping_add(decode_zigzag_varint(map, &mut pos));
+                    }
+                    cur_bit = bit;
+                    cur_pos = pos;
+                    cur_lon = lon;
+                    cur_lat = lat;
+                    out.push([lon, lat]);
+                }
+            }
+        }
+        true
+    }
+
     /// Raw longitude and latitude of a node, in 1e-7 degrees.
     pub fn get_raw(&self, id: i64) -> Option<[i32; 2]> {
         let map = self.map.as_ref()?;

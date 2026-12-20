@@ -396,6 +396,17 @@ fn run_vector(args: &[String]) -> Result<()> {
             let d = d_total.saturating_sub(named);
             eprintln!("  {:<26} {:7.3}s ({:5.1}%)", "(unaccounted)", d.as_secs_f64(), pct(d));
         }
+        if let Some(ot) = &osm_timings {
+            let wt_tot = (ot.pass2_ways_lookup_thread + ot.pass2_ways_classify_thread + ot.pass2_ways_cut_geom_thread).as_secs_f64().max(1e-9);
+            eprintln!("  --- pass2_ways_cut: thread time ---");
+            for (name, d) in [
+                ("way.node_lookup", ot.pass2_ways_lookup_thread),
+                ("way.classify", ot.pass2_ways_classify_thread),
+                ("way.cut_geom", ot.pass2_ways_cut_geom_thread),
+            ] {
+                eprintln!("    {name:<24} {:7.3}s ({:5.1}% of ways)", d.as_secs_f64(), 100.0 * d.as_secs_f64() / wt_tot);
+            }
+        }
         let cpu_sum = |ns: &AtomicU64| Duration::from_nanos(ns.load(Ordering::Relaxed));
         let (cb, cg, ce, cz) = (cpu_sum(&ns_bread), cpu_sum(&ns_group), cpu_sum(&ns_encode), cpu_sum(&ns_gzip));
         let ctot = (cb + cg + ce + cz).as_secs_f64().max(1e-9);

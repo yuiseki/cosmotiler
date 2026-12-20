@@ -44,6 +44,10 @@ pub struct Timings {
     pub late_free: Duration,
     /// Turning the interned properties into the table the tiles refer to.
     pub props_table: Duration,
+    /// Thread-time breakdown inside `pass2_ways_cut`.
+    pub pass2_ways_lookup_thread: Duration,
+    pub pass2_ways_classify_thread: Duration,
+    pub pass2_ways_cut_geom_thread: Duration,
 }
 
 #[derive(Debug, Default)]
@@ -493,8 +497,11 @@ pub fn read_schema_with(
                 bounds = Some(bb);
                 stats.timings.pass2_nodes_write += t_fin.elapsed();
                 eprintln!(
-                    "pass 2 nodes done: {} nodes (read {:.2?}, extract {:.2?}, write {:.2?}) {}",
+                    "pass 2 nodes done: {} nodes (index {} MB, {} rels, {} member_ways; read {:.2?}, extract {:.2?}, write {:.2?}) {}",
                     stats.nodes,
+                    store.as_ref().map_or(0, |st| st.index_bytes() >> 20),
+                    rels.len(),
+                    member_ways.len(),
                     stats.timings.pass2_read_decode,
                     stats.timings.pass2_nodes_extract,
                     stats.timings.pass2_nodes_write,
@@ -503,27 +510,29 @@ pub fn read_schema_with(
                 last_log = Instant::now();
             }
             let s = store.as_ref().unwrap();
-            let raw_coords = |refs: &[i64], missing: &mut u64| -> Option<Vec<[i32; 2]>> {
-                let r: Option<Vec<[i32; 2]>> = refs.iter().map(|&r| s.get_raw(r)).collect();
-                if r.is_none() {
-                    *missing += 1;
-                }
-                r
-            };
             let t_wc = Instant::now();
+            let (ns_lookup, ns_classify, ns_cut) = (
+                std::sync::atomic::AtomicU64::new(0),
+                std::sync::atomic::AtomicU64::new(0),
+                std::sync::atomic::AtomicU64::new(0),
+            );
             let outs: Vec<BlockOut> = decoded
                 .par_iter()
                 .map(|block| {
                     let mut o = BlockOut::default();
                     let mut fs = vec![];
                     let mut refs: Vec<i64> = Vec::new();
+                    let mut raw: Vec<[i32; 2]> = Vec::new();
+                    let (mut d_lookup, mut d_classify, mut d_cut) = (0u64, 0u64, 0u64);
                     for g in block.groups() {
                         for w in g.ways() {
                             o.ways += 1;
+                            let t0 = Instant::now();
                             let member = member_ways.contains(&w.id());
                             let t = tags_of(w.tags());
                             let in_rels = way_rels.get(&w.id());
                             if t.is_empty() && !member && in_rels.is_none() {
+                                d_classify += t0.elapsed().as_nanos() as u64;
                                 continue;
                             }
                             refs.clear();
@@ -539,15 +548,23 @@ pub fn read_schema_with(
                             let closed = refs.len() >= 2 && refs.first() == refs.last();
                             let shape = |area| Shape::way(closed, Tags::get(t.as_slice(), "area"), refs.len(), area);
                             let made = schema.way_in(&t, shape(0.0), &rel_members);
+                            d_classify += t0.elapsed().as_nanos() as u64;
                             if made.is_empty() && !member && !coast {
                                 continue;
                             }
-                            let Some(raw) = raw_coords(&refs, &mut o.missing) else { continue };
+                            let t1 = Instant::now();
+                            let ok = s.get_raw_into(&refs, &mut raw);
+                            d_lookup += t1.elapsed().as_nanos() as u64;
+                            if !ok {
+                                o.missing += 1;
+                                continue;
+                            }
                             if !made.is_empty() {
+                                let t2 = Instant::now();
                                 let pts: Vec<Pt> = raw.iter().map(|&[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7]).collect();
                                 let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
-                                // Again with the area of a polygon and where the way starts.
-                                let made = if schema.measures_area() {
+                                // Re-classify with computed polygon area / `at` only when the schema needs it.
+                                let made = if schema.needs_area_for(&made) {
                                     let (m2, world, bbox) = if polys.is_empty() { (0.0, 0.0, 0.0) } else { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) };
                                     schema.way_in(&t, Shape { area_world: world, bbox_world: bbox, at: pts.first().copied(), ..shape(m2) }, &rel_members)
                                 } else {
@@ -557,22 +574,31 @@ pub fn read_schema_with(
                                     let geom = drawn(draw, &pts, &polys);
                                     fs.push(Feature { class, geom });
                                 }
+                                d_classify += t2.elapsed().as_nanos() as u64;
                             }
                             if member && coast {
                                 o.members.push((w.id(), raw.clone()));
-                                o.coastline.push(raw);
+                                o.coastline.push(raw.clone());
                             } else if member {
-                                o.members.push((w.id(), raw));
+                                o.members.push((w.id(), raw.clone()));
                             } else if coast {
-                                o.coastline.push(raw);
+                                o.coastline.push(raw.clone());
                             }
                         }
                     }
+                    let t3 = Instant::now();
                     cut_features(proj, &fs, min, max, &mut o);
+                    d_cut += t3.elapsed().as_nanos() as u64;
+                    ns_lookup.fetch_add(d_lookup, std::sync::atomic::Ordering::Relaxed);
+                    ns_classify.fetch_add(d_classify, std::sync::atomic::Ordering::Relaxed);
+                    ns_cut.fetch_add(d_cut, std::sync::atomic::Ordering::Relaxed);
                     o
                 })
                 .collect();
             stats.timings.pass2_ways_cut += t_wc.elapsed();
+            stats.timings.pass2_ways_lookup_thread += Duration::from_nanos(ns_lookup.load(std::sync::atomic::Ordering::Relaxed));
+            stats.timings.pass2_ways_classify_thread += Duration::from_nanos(ns_classify.load(std::sync::atomic::Ordering::Relaxed));
+            stats.timings.pass2_ways_cut_geom_thread += Duration::from_nanos(ns_cut.load(std::sync::atomic::Ordering::Relaxed));
             let t_ws = Instant::now();
             for o in &outs {
                 stats.ways += o.ways;
