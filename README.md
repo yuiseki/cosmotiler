@@ -46,11 +46,12 @@ Same input PBF (Geofabrik 2026-04-23), 8 threads, 8 GB memory cap, `--tile-forma
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Cosmotiler CPU | Planetiler CPU | Output |
 |---|---|---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **21.4 s** | 1 min 41 s | **4.7x faster** | **1 min 59 s** | 13 min 08 s | 196 MB / 247 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 53 s** | 7 min 17 s | **3.9x faster** | **9 min 57 s** | 56 min 50 s | 1.17 GB / 1.39 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **26.0 s** | 1 min 41 s | **3.9x faster** | **2 min 09 s** | 13 min 08 s | 236 MB / 247 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 55 s** | 7 min 17 s | **3.8x faster** | **10 min 20 s** | 56 min 50 s | 1.37 GB / 1.39 GB |
 
 > [!NOTE]
 > Cosmotiler's OpenMapTiles output is **not yet fully compatible** with Planetiler's. It merges lines and polygons as Planetiler's profile does, and on Japan most layers come within 0.97-1.07x of Planetiler's feature parts (line layers within 0.97-1.00x of its line length), but: `water_name` has 0.74x the parts, as Cosmotiler does not read the lake centerlines Planetiler labels large lakes and bays along; `transportation_name` 0.92x, mostly long road names at zooms 6-9; and land cover does not merge wood by its number of points as Planetiler does at zooms 7-13 (1.06x).
+> Each layer is written with Planetiler's buffer around the tile (`buffer_size`: 64 px for `poi`, 256 px for `place` and `water_name`). With it, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list` finds the z14 vertices of `poi`, `place`, `housenumber` and `aerodrome_label` on Kanto within 0.98-1.01x of Planetiler's; without it, `poi` had 0.44x.
 
 ### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
 
