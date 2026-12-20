@@ -208,14 +208,86 @@ pub fn parse_long(s: &str) -> i64 {
     digits.parse().unwrap_or(0)
 }
 
+const K_NATURAL: u32 = 1 << 0;
+const K_WATERWAY: u32 = 1 << 1;
+const K_LANDUSE: u32 = 1 << 2;
+const K_MAN_MADE: u32 = 1 << 3;
+const K_BOUNDARY: u32 = 1 << 4;
+const K_PLACE: u32 = 1 << 5;
+const K_AMENITY: u32 = 1 << 6;
+const K_LEISURE: u32 = 1 << 7;
+const K_WETLAND: u32 = 1 << 8;
+const K_MILITARY: u32 = 1 << 9;
+const K_BUILDING: u32 = 1 << 10;
+const K_ADDR: u32 = 1 << 11;
+const K_HIGHWAY: u32 = 1 << 12;
+const K_RAILWAY: u32 = 1 << 13;
+const K_AEROWAY: u32 = 1 << 14;
+const K_AREA_AEROWAY: u32 = 1 << 15;
+const K_AERIALWAY: u32 = 1 << 16;
+const K_ROUTE: u32 = 1 << 17;
+const K_POI_EXTRA: u32 = 1 << 18;
+
+#[inline]
+fn tag_mask(t: &[(&str, &str)]) -> u32 {
+    let mut m = 0u32;
+    for &(k, val) in t {
+        if val.is_empty() {
+            continue;
+        }
+        m |= match k {
+            "natural" => K_NATURAL,
+            "waterway" => K_WATERWAY,
+            "landuse" => K_LANDUSE,
+            "man_made" => K_MAN_MADE,
+            "boundary" => K_BOUNDARY,
+            "place" => K_PLACE,
+            "amenity" => K_AMENITY,
+            "leisure" => K_LEISURE,
+            "wetland" => K_WETLAND,
+            "military" => K_MILITARY,
+            "building" => K_BUILDING,
+            "addr:housenumber" | "addr:housename" => K_ADDR,
+            "highway" => K_HIGHWAY,
+            "railway" => K_RAILWAY,
+            "aeroway" => K_AEROWAY,
+            "area:aeroway" => K_AREA_AEROWAY,
+            "aerialway" => K_AERIALWAY,
+            "route" => K_ROUTE,
+            "tourism" | "shop" | "historic" | "emergency" | "office" => K_POI_EXTRA,
+            _ => 0,
+        };
+    }
+    m
+}
+
+/// Fast slice entry point using a 1-pass key presence bitmask to skip irrelevant layer checks.
+fn classify_slice(t: &[(&str, &str)], shape: Shape) -> Made {
+    let mask = tag_mask(t);
+    if mask == 0 {
+        return vec![];
+    }
+    if mask == K_BUILDING {
+        if shape.polygon && v(t, "building").is_some_and(|b| b != "no") {
+            return vec![(Class { layer: 14, props: Props::new(), min: 14, max: u8::MAX, min_px: None }, Draw::Polygon)];
+        }
+        return vec![];
+    }
+    classify_masked(t, shape, mask)
+}
+
 /// The features an object of the `osm` source gives.
 pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
+    classify_masked(t, shape, u32::MAX)
+}
+
+fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
     let mut out = vec![];
     let mut push = |name: &str, draw: Draw, min: u8, props: Props| out.push((Class { layer: layer(name), props, min, max: u8::MAX, min_px: None }, draw));
     let km2 = shape.area_m2 / 1e6;
 
     // Water
-    if shape.polygon {
+    if shape.polygon && (mask & (K_NATURAL | K_WATERWAY | K_LANDUSE)) != 0 {
         if let Some(kind) = first(t, WATER) {
             let min = if is(t, "waterway", &["dock", "canal"]).is_some() { 10 } else { 4 };
             push("water_polygons", Draw::Polygon, min, Props::new().with("kind", kind).with("way_area", shape.area_m2));
@@ -228,7 +300,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
             }
         }
     }
-    if shape.line {
+    if shape.line && (mask & K_WATERWAY) != 0 {
         if let Some(kind) = is(t, "waterway", WATERWAYS) {
             let min = if matches!(kind, "stream" | "ditch") { 14 } else { 9 };
             let p = Props::new().with("kind", kind).with_from("tunnel", tunnel(t), 11).with_from("bridge", bridge(t), 11);
@@ -243,7 +315,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
             }
         }
     }
-    if is(t, "waterway", &["dam"]).is_some() {
+    if (mask & K_WATERWAY) != 0 && is(t, "waterway", &["dam"]).is_some() {
         if shape.line {
             push("dam_lines", Draw::Line, 12, Props::new().with("kind", "dam"));
         }
@@ -251,46 +323,50 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
             push("dam_polygons", Draw::Polygon, 12, Props::new().with("kind", "dam"));
         }
     }
-    if let Some(kind) = is(t, "man_made", PIERS) {
-        if shape.line {
-            push("pier_lines", Draw::Line, 12, Props::new().with("kind", kind));
-        }
-        if shape.polygon {
-            push("pier_polygons", Draw::Polygon, 12, Props::new().with("kind", kind));
+    if (mask & K_MAN_MADE) != 0 {
+        if let Some(kind) = is(t, "man_made", PIERS) {
+            if shape.line {
+                push("pier_lines", Draw::Line, 12, Props::new().with("kind", kind));
+            }
+            if shape.polygon {
+                push("pier_polygons", Draw::Polygon, 12, Props::new().with("kind", kind));
+            }
         }
     }
 
     // Countries, states, cities
-    let admin = is(t, "boundary", &["administrative"]).is_some() && is(t, "admin_level", &["2", "4"]).is_some();
-    let admin_level = v(t, "admin_level").and_then(|a| a.trim().parse::<i64>().ok());
-    if admin && shape.line {
-        let min = if is(t, "admin_level", &["2"]).is_some() { 0 } else { 7 };
-        let mut p = Props::new().with("maritime", v(t, "maritime").is_some() || is(t, "natural", &["coastline"]).is_some());
-        if let Some(a) = admin_level {
-            p.set("admin_level", a, 0);
+    if (mask & K_BOUNDARY) != 0 {
+        let admin = is(t, "boundary", &["administrative"]).is_some() && is(t, "admin_level", &["2", "4"]).is_some();
+        let admin_level = if admin { v(t, "admin_level").and_then(|a| a.trim().parse::<i64>().ok()) } else { None };
+        if admin && shape.line {
+            let min = if is(t, "admin_level", &["2"]).is_some() { 0 } else { 7 };
+            let mut p = Props::new().with("maritime", v(t, "maritime").is_some() || is(t, "natural", &["coastline"]).is_some());
+            if let Some(a) = admin_level {
+                p.set("admin_level", a, 0);
+            }
+            p.set("disputed", is(t, "disputed", &["yes"]).is_some(), 0);
+            push("boundaries", Draw::Line, min, p);
         }
-        p.set("disputed", is(t, "disputed", &["yes"]).is_some(), 0);
-        push("boundaries", Draw::Line, min, p);
-    }
-    if admin && shape.polygon {
-        let min = if is(t, "admin_level", &["2"]).is_some() && km2 >= 2e6 {
-            2
-        } else if km2 >= 7e5 {
-            3
-        } else if km2 >= 1e5 {
-            4
-        } else {
-            5
-        };
-        let mut p = Props::new();
-        if let Some(a) = admin_level {
-            p.set("admin_level", a, 0);
+        if admin && shape.polygon {
+            let min = if is(t, "admin_level", &["2"]).is_some() && km2 >= 2e6 {
+                2
+            } else if km2 >= 7e5 {
+                3
+            } else if km2 >= 1e5 {
+                4
+            } else {
+                5
+            };
+            let mut p = Props::new();
+            if let Some(a) = admin_level {
+                p.set("admin_level", a, 0);
+            }
+            names(&mut p, t);
+            p.set("way_area", shape.area_m2 / 1e4, 0);
+            push("boundary_labels", Draw::PointOnSurface, min, p);
         }
-        names(&mut p, t);
-        p.set("way_area", shape.area_m2 / 1e4, 0);
-        push("boundary_labels", Draw::PointOnSurface, min, p);
     }
-    if shape.point && v(t, "name").is_some() {
+    if shape.point && (mask & K_PLACE) != 0 && v(t, "name").is_some() {
         if let Some(place) = is(t, "place", PLACES) {
             let settlement = matches!(place, "city" | "town" | "village" | "hamlet");
             let capital = is(t, "capital", &["yes", "4"]);
@@ -330,33 +406,38 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
 
     // Land use, land cover, buildings
     if shape.polygon {
-        if let Some(kind) = first(t, LAND) {
-            let min = if is(t, "natural", &["wood"]).is_some() || is(t, "landuse", &["forest"]).is_some() {
-                7
-            } else if is(
-                t,
-                "landuse",
-                &["brownfield", "commercial", "farmland", "farmyard", "garages", "greenfield", "industrial", "landfill", "railway", "residential", "retail"],
-            )
-            .is_some()
-                || is(t, "natural", &["beach", "sand"]).is_some()
-            {
-                10
-            } else if is(t, "amenity", &["grave_yard"]).is_some() || is(t, "landuse", &["cemetery"]).is_some() {
-                13
-            } else {
-                11
-            };
-            push("land", Draw::Polygon, min, Props::new().with("kind", if kind == "wood" { "forest" } else { kind }));
+        if (mask & (K_AMENITY | K_LANDUSE | K_LEISURE | K_NATURAL | K_WETLAND)) != 0 {
+            if let Some(kind) = first(t, LAND) {
+                let min = if is(t, "natural", &["wood"]).is_some() || is(t, "landuse", &["forest"]).is_some() {
+                    7
+                } else if is(
+                    t,
+                    "landuse",
+                    &["brownfield", "commercial", "farmland", "farmyard", "garages", "greenfield", "industrial", "landfill", "railway", "residential", "retail"],
+                )
+                .is_some()
+                    || is(t, "natural", &["beach", "sand"]).is_some()
+                {
+                    10
+                } else if is(t, "amenity", &["grave_yard"]).is_some() || is(t, "landuse", &["cemetery"]).is_some() {
+                    13
+                } else {
+                    11
+                };
+                push("land", Draw::Polygon, min, Props::new().with("kind", if kind == "wood" { "forest" } else { kind }));
+            }
         }
-        if let Some(kind) = first(t, SITES) {
-            push("sites", Draw::Polygon, 14, Props::new().with("kind", kind));
+        if (mask & (K_MILITARY | K_LEISURE | K_LANDUSE | K_AMENITY)) != 0 {
+            if let Some(kind) = first(t, SITES) {
+                push("sites", Draw::Polygon, 14, Props::new().with("kind", kind));
+            }
         }
-        if v(t, "building").is_some_and(|b| b != "no") {
+        if (mask & K_BUILDING) != 0 && v(t, "building").is_some_and(|b| b != "no") {
             push("buildings", Draw::Polygon, 14, Props::new());
         }
     }
-    if (v(t, "addr:housenumber").is_some() || v(t, "addr:housename").is_some()) && !poi(t) {
+    const K_POI_ALL: u32 = K_AMENITY | K_LEISURE | K_MAN_MADE | K_HIGHWAY | K_POI_EXTRA;
+    if (mask & K_ADDR) != 0 && (v(t, "addr:housenumber").is_some() || v(t, "addr:housename").is_some()) && ((mask & K_POI_ALL) == 0 || !poi(t)) {
         let mut p = Props::new();
         tag_attr(&mut p, t, "housename", "addr:housename", 0);
         tag_attr(&mut p, t, "housenumber", "addr:housenumber", 0);
@@ -369,7 +450,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
     }
 
     // Streets and transport
-    if shape.line {
+    if shape.line && (mask & (K_HIGHWAY | K_AEROWAY | K_RAILWAY)) != 0 {
         if let Some(m) = first(t, STREETS) {
             let rail_service = is(t, "railway", &["rail", "narrow_gauge"]).is_some();
             let min = if starts(t, "highway", "motorway") {
@@ -435,7 +516,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
             }
         }
     }
-    if shape.polygon {
+    if shape.polygon && (mask & (K_AREA_AEROWAY | K_AEROWAY | K_HIGHWAY | K_MAN_MADE)) != 0 {
         let street_area = first(t, &[("area:aeroway", &["runway", "taxiway"]), ("highway", &["pedestrian", "service"])]);
         if let Some(kind) = street_area {
             let min = match v(t, "area:aeroway") {
@@ -455,11 +536,11 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
             names(&mut p, t);
             push("streets_polygons_labels", Draw::PointOnSurface, 14, p);
         }
-        if is(t, "man_made", &["bridge"]).is_some() {
+        if (mask & K_MAN_MADE) != 0 && is(t, "man_made", &["bridge"]).is_some() {
             push("bridges", Draw::Polygon, 12, Props::new().with("kind", "bridge"));
         }
     }
-    if shape.point {
+    if shape.point && (mask & K_HIGHWAY) != 0 {
         if let Some(kind) = is(t, "highway", &["motorway_junction"]) {
             let mut p = Props::new().with("kind", kind);
             tag_attr(&mut p, t, "ref", "ref", 0);
@@ -467,15 +548,19 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
             push("street_labels_points", Draw::Point, 12, p);
         }
     }
-    if shape.line {
-        if let Some(kind) = is(t, "aerialway", AERIALWAYS) {
-            push("aerialways", Draw::Line, 12, Props::new().with("kind", kind));
+    if shape.line && (mask & (K_AERIALWAY | K_ROUTE)) != 0 {
+        if (mask & K_AERIALWAY) != 0 {
+            if let Some(kind) = is(t, "aerialway", AERIALWAYS) {
+                push("aerialways", Draw::Line, 12, Props::new().with("kind", kind));
+            }
         }
-        if let Some(kind) = is(t, "route", &["ferry"]) {
-            let min = if is(t, "motor_vehicle", &["no"]).is_some() { 12 } else { 10 };
-            let mut p = Props::new().with("kind", kind);
-            names(&mut p, t);
-            push("ferries", Draw::Line, min, p);
+        if (mask & K_ROUTE) != 0 {
+            if let Some(kind) = is(t, "route", &["ferry"]) {
+                let min = if is(t, "motor_vehicle", &["no"]).is_some() { 12 } else { 10 };
+                let mut p = Props::new().with("kind", kind);
+                names(&mut p, t);
+                push("ferries", Draw::Line, min, p);
+            }
         }
     }
 
@@ -490,7 +575,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
         }
         d
     };
-    if first(t, PUBLIC_TRANSPORT).is_some() {
+    if (mask & (K_AERIALWAY | K_AEROWAY | K_AMENITY | K_HIGHWAY | K_RAILWAY)) != 0 && first(t, PUBLIC_TRANSPORT).is_some() {
         let min = if is(t, "aeroway", &["aerodrome"]).is_some() {
             11
         } else if is(t, "amenity", &["ferry_terminal"]).is_some() {
@@ -512,7 +597,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
             push("public_transport", d, min, p.clone());
         }
     }
-    if poi(t) {
+    if (mask & K_POI_ALL) != 0 && poi(t) {
         let mut p = Props::new();
         for &(key, vals) in POI {
             if let Some(x) = is(t, key, vals) {
@@ -572,17 +657,17 @@ impl Schema for Shortbread {
         &LAYERS
     }
     fn node(&self, t: &[(&str, &str)]) -> Made {
-        classify(t, Shape::point())
+        classify_slice(t, Shape::point())
     }
     fn way(&self, t: &[(&str, &str)], shape: Shape) -> Made {
-        classify(t, shape)
+        classify_slice(t, shape)
     }
     /// Multipolygon, boundary and land_area relations are polygons, as in Planetiler.
     fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
         if !matches!(Tags::get(t, "type"), Some("multipolygon" | "boundary" | "land_area")) {
             return vec![];
         }
-        classify(t, shape)
+        classify_slice(t, shape)
     }
     fn ocean(&self) -> Option<Class> {
         Some(ocean())

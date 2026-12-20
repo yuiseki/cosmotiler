@@ -254,11 +254,41 @@ impl std::hash::Hasher for KeyHasher {
 }
 
 /// The position of a key in [`KEYS`].
+#[inline]
 pub fn key_id(key: &str) -> u8 {
-    type FastMap = std::collections::HashMap<&'static str, u8, std::hash::BuildHasherDefault<KeyHasher>>;
-    static IDS: OnceLock<FastMap> = OnceLock::new();
-    let ids = IDS.get_or_init(|| KEYS.iter().enumerate().map(|(i, k)| (*k, i as u8)).collect());
-    *ids.get(key).unwrap_or_else(|| panic!("attribute key {key:?} is not in props::KEYS"))
+    match key {
+        "kind" => 0,
+        "kind_detail" => 1,
+        "name" => 2,
+        "name_en" => 3,
+        "name_de" => 4,
+        "ref" => 5,
+        "ref_cols" => 6,
+        "ref_rows" => 7,
+        "layer" => 8,
+        "is_bridge" => 9,
+        "is_tunnel" => 10,
+        "admin_level" => 11,
+        "maritime" => 12,
+        "disputed" => 13,
+        "population" => 14,
+        "way_area" => 15,
+        "link" => 16,
+        "rail" => 17,
+        "tunnel" => 18,
+        "bridge" => 19,
+        "oneway" => 20,
+        "oneway_reverse" => 21,
+        "tracktype" => 22,
+        "surface" => 23,
+        "service" => 24,
+        _ => {
+            type FastMap = std::collections::HashMap<&'static str, u8, std::hash::BuildHasherDefault<KeyHasher>>;
+            static IDS: OnceLock<FastMap> = OnceLock::new();
+            let ids = IDS.get_or_init(|| KEYS.iter().enumerate().map(|(i, k)| (*k, i as u8)).collect());
+            *ids.get(key).unwrap_or_else(|| panic!("attribute key {key:?} is not in props::KEYS"))
+        }
+    }
 }
 
 /// An attribute's value.

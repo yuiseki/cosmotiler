@@ -230,6 +230,7 @@ pub struct FaceSummary {
 /// buffer at once, which is what a tile is, faster than a streaming zlib.
 pub struct GzipCompressor {
     comp: libdeflater::Compressor,
+    buf: Vec<u8>,
 }
 
 impl Default for GzipCompressor {
@@ -240,14 +241,19 @@ impl Default for GzipCompressor {
 
 impl GzipCompressor {
     pub fn new() -> Self {
-        Self { comp: libdeflater::Compressor::new(libdeflater::CompressionLvl::new(6).expect("level 6 is valid")) }
+        Self {
+            comp: libdeflater::Compressor::new(libdeflater::CompressionLvl::new(6).expect("level 6 is valid")),
+            buf: Vec::with_capacity(64 * 1024),
+        }
     }
 
     pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        let mut out = vec![0u8; self.comp.gzip_compress_bound(data.len())];
-        let n = self.comp.gzip_compress(data, &mut out).map_err(|e| anyhow::anyhow!("gzip: {e:?}"))?;
-        out.truncate(n);
-        Ok(out)
+        let bound = self.comp.gzip_compress_bound(data.len());
+        if self.buf.len() < bound {
+            self.buf.resize(bound, 0);
+        }
+        let n = self.comp.gzip_compress(data, &mut self.buf[..bound]).map_err(|e| anyhow::anyhow!("gzip: {e:?}"))?;
+        Ok(self.buf[..n].to_vec())
     }
 }
 

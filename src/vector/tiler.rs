@@ -362,7 +362,7 @@ pub fn join_lines(ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
 /// determinism). Features in all other layers are left untouched.
 pub fn thin_point_labels<P: PropsRef + ?Sized>(fs: Vec<TileFeature>, props: &P, layer_id: u8, grid_cells: i32, limit: usize) -> Vec<TileFeature> {
     use crate::props::Val;
-    if grid_cells <= 0 || limit == 0 {
+    if grid_cells <= 0 || limit == 0 || !fs.iter().any(|f| f.layer == layer_id) {
         return fs;
     }
     let cell = ((EXTENT as i32) / grid_cells).max(1);
