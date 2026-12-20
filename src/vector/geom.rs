@@ -491,6 +491,100 @@ fn join_rings(parts: Vec<Vec<Pt>>, drop_open: bool) -> Option<Vec<Vec<Pt>>> {
     Some(rings)
 }
 
+/// Flat Y-band spatial index for fast exact point-in-ring tests on large polygons.
+pub struct RingIndex {
+    bb: Rect,
+    y0: f64,
+    inv_dy: f64,
+    /// CSR offsets per Y-band (`nbands + 1` entries); empty when the ring is small enough for direct scan.
+    offsets: Vec<u32>,
+    /// Edge start indices into the ring (`ring[e] -> ring[e + 1]`).
+    edges: Vec<u32>,
+}
+
+impl RingIndex {
+    pub fn build(ring: &[Pt]) -> Self {
+        let mut bb = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+        for p in ring {
+            bb.x0 = bb.x0.min(p[0]);
+            bb.y0 = bb.y0.min(p[1]);
+            bb.x1 = bb.x1.max(p[0]);
+            bb.y1 = bb.y1.max(p[1]);
+        }
+        let n_edges = ring.len().saturating_sub(1);
+        if n_edges < 256 || bb.y1 <= bb.y0 {
+            return Self { bb, y0: bb.y0, inv_dy: 0.0, offsets: Vec::new(), edges: Vec::new() };
+        }
+        let nbands = (n_edges / 16).clamp(64, 4096);
+        let inv_dy = nbands as f64 / (bb.y1 - bb.y0);
+        let band_of = |y: f64| -> usize {
+            (((y - bb.y0) * inv_dy).floor() as isize).clamp(0, nbands as isize - 1) as usize
+        };
+        let mut counts = vec![0u32; nbands];
+        for i in 0..n_edges {
+            let (ay, by) = (ring[i][1], ring[i + 1][1]);
+            if ay == by {
+                continue;
+            }
+            let (ymin, ymax) = if ay < by { (ay, by) } else { (by, ay) };
+            let b0 = band_of(ymin);
+            let b1 = band_of(ymax);
+            for c in &mut counts[b0..=b1] {
+                *c += 1;
+            }
+        }
+        let mut offsets = Vec::with_capacity(nbands + 1);
+        let mut total = 0u32;
+        offsets.push(0);
+        for c in &counts {
+            total += *c;
+            offsets.push(total);
+        }
+        let mut edges = vec![0u32; total as usize];
+        let mut write_pos = offsets[..nbands].to_vec();
+        for i in 0..n_edges {
+            let (ay, by) = (ring[i][1], ring[i + 1][1]);
+            if ay == by {
+                continue;
+            }
+            let (ymin, ymax) = if ay < by { (ay, by) } else { (by, ay) };
+            let b0 = band_of(ymin);
+            let b1 = band_of(ymax);
+            let idx = i as u32;
+            for b in b0..=b1 {
+                let pos = write_pos[b] as usize;
+                edges[pos] = idx;
+                write_pos[b] += 1;
+            }
+        }
+        Self { bb, y0: bb.y0, inv_dy, offsets, edges }
+    }
+
+    #[inline]
+    pub fn contains(&self, ring: &[Pt], p: Pt) -> bool {
+        if p[0] < self.bb.x0 || p[0] > self.bb.x1 || p[1] < self.bb.y0 || p[1] > self.bb.y1 {
+            return false;
+        }
+        if self.offsets.is_empty() {
+            return contains(ring, p);
+        }
+        let nbands = self.offsets.len() - 1;
+        let band = (((p[1] - self.y0) * self.inv_dy).floor() as isize).clamp(0, nbands as isize - 1) as usize;
+        let start = self.offsets[band] as usize;
+        let end = self.offsets[band + 1] as usize;
+        let mut inside = false;
+        for &ei in &self.edges[start..end] {
+            let i = ei as usize;
+            let a = ring[i];
+            let b = ring[i + 1];
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
+
 /// Closed rings made polygons as Planetiler's `OsmMultipolygon` makes them, whatever the members'
 /// roles: largest first, each ring's parent the smallest ring holding it, rings at odd depth
 /// holes and at even depth shells again. Shells are counter-clockwise, holes clockwise; the
@@ -501,37 +595,47 @@ pub fn group_rings(rings: Vec<Vec<Pt>>) -> Vec<Polygon> {
         .filter(|r| r.len() >= 4)
         .filter_map(|r| Some((signed_area(&r).abs(), ring_bbox(&r)?, r)))
         .collect();
+    if rings.len() <= 1 {
+        return rings.into_iter().map(|(_, _, r)| (orient(r, true), vec![])).collect();
+    }
     rings.sort_by(|a, b| b.0.total_cmp(&a.0));
     let n = rings.len();
     let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
-    // Whether ring `j` lies in ring `i`: its points that are not the other's lie inside.
-    let inside = |i: usize, j: usize| -> bool {
-        let (bi, bj) = (rings[i].1, rings[j].1);
-        if bj.x0 < bi.x0 || bj.x1 > bi.x1 || bj.y0 < bi.y0 || bj.y1 > bi.y1 {
-            return false;
-        }
-        let shared: std::collections::HashSet<(u64, u64)> = rings[i].2.iter().map(key).collect();
-        let mut tested = false;
-        for p in &rings[j].2 {
-            if shared.contains(&key(p)) {
+    // Lazily cached spatial index + vertex set per candidate parent ring `i`, built at most once.
+    let mut cache: Vec<Option<(RingIndex, std::collections::HashSet<(u64, u64)>)>> = (0..n).map(|_| None).collect();
+    let mut parent: Vec<Option<usize>> = vec![None; n];
+    for j in 1..n {
+        let bj = rings[j].1;
+        // Search from smallest larger ring downward so the first containing parent is the smallest.
+        for i in (0..j).rev() {
+            let bi = rings[i].1;
+            if bj.x0 < bi.x0 || bj.x1 > bi.x1 || bj.y0 < bi.y0 || bj.y1 > bi.y1 {
                 continue;
             }
-            if !contains(&rings[i].2, *p) {
-                return false;
+            let (idx, shared) = cache[i].get_or_insert_with(|| {
+                let r = &rings[i].2;
+                (RingIndex::build(r), r.iter().map(key).collect())
+            });
+            let ri = &rings[i].2;
+            let rj = &rings[j].2;
+            let mut is_inside = None;
+            for p in rj {
+                if !shared.contains(&key(p)) {
+                    is_inside = Some(idx.contains(ri, *p));
+                    break;
+                }
             }
-            tested = true;
-        }
-        // All its points are the other's: inside if the middle of an edge is.
-        tested || rings[j].2.windows(2).any(|w| {
-            let m = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
-            contains(&rings[i].2, m)
-        })
-    };
-    let mut parent: Vec<Option<usize>> = vec![None; n];
-    for i in 0..n {
-        for j in i + 1..n {
-            if inside(i, j) {
+            let holds = match is_inside {
+                Some(v) => v,
+                // All vertices of ring `j` are shared with ring `i`: test an edge midpoint.
+                None => rj.windows(2).any(|w| {
+                    let m = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
+                    idx.contains(ri, m)
+                }),
+            };
+            if holds {
                 parent[j] = Some(i);
+                break;
             }
         }
     }
