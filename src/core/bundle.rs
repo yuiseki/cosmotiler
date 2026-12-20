@@ -134,6 +134,32 @@ pub struct BundleSpec {
     pub attribution: String,
     /// Optional geographic bounds `[min_lon, min_lat, max_lon, max_lat]` written to XYZ PMTiles headers.
     pub bounds: Option<[f64; 4]>,
+    /// For EqualTiles A, the ellipsoid of the authalic latitude tiles are cut by; none for
+    /// EqualTiles G (geodetic latitude), which writes nothing about it.
+    pub authalic: Option<Ellipsoid>,
+}
+
+/// An ellipsoid as the metadata names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ellipsoid {
+    pub name: String,
+    pub semi_major_axis: f64,
+    /// 0 for a sphere.
+    pub inverse_flattening: f64,
+}
+
+impl Ellipsoid {
+    pub fn of(b: &dyn crate::core::body::ReferenceBody) -> Self {
+        let f = b.flattening();
+        Self { name: b.name().to_string(), semi_major_axis: b.semi_major_axis(), inverse_flattening: if f > 0.0 { 1.0 / f } else { 0.0 } }
+    }
+    /// `"latitude"` and `"ellipsoid"` for the metadata and index.json.
+    fn json(&self) -> [(String, Value); 2] {
+        [
+            ("latitude".into(), json!("authalic")),
+            ("ellipsoid".into(), json!({"name": self.name, "semiMajorAxis": self.semi_major_axis, "inverseFlattening": self.inverse_flattening})),
+        ]
+    }
 }
 
 impl BundleSpec {
@@ -153,6 +179,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            authalic: None,
         }
     }
 
@@ -164,6 +191,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            authalic: None,
         }
     }
 
@@ -175,11 +203,18 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            authalic: None,
         }
     }
 
     pub fn with_bounds(mut self, bounds: [f64; 4]) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// Notes the projection's latitude: for EqualTiles A, its ellipsoid.
+    pub fn with_projection(mut self, proj: &dyn crate::core::projection::TileProjection) -> Self {
+        self.authalic = proj.authalic_body().map(Ellipsoid::of);
         self
     }
 }
@@ -300,6 +335,11 @@ impl FaceWriters {
         let healpix = |size: (&str, Value)| {
             let mut h = json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "tileY": "up"});
             h[size.0] = size.1;
+            if let Some(e) = &self.spec.authalic {
+                for (k, v) in e.json() {
+                    h[k] = v;
+                }
+            }
             h
         };
         match &self.spec.kind {
@@ -428,6 +468,11 @@ pub fn write_index_with_spec(dir: &Path, faces: &[FaceSummary], spec: &BundleSpe
     index.insert("format".into(), json!(spec.kind.format_str()));
     index.insert("minOrder".into(), json!(spec.min_order));
     index.insert("maxOrder".into(), json!(spec.max_order));
+    if let Some(e) = &spec.authalic {
+        for (k, v) in e.json() {
+            index.insert(k, v);
+        }
+    }
     match &spec.kind {
         TileKind::VectorMlt { layers, extent } => {
             index.insert("layers".into(), json!(layers));

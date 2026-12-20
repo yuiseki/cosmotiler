@@ -147,7 +147,7 @@ pub fn build_imagery_with(
     cache_dir: &Path,
 ) -> Result<RasterStats> {
     let b = src.bounds();
-    let mut spec = BundleSpec::imagery(format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
+    let mut spec = BundleSpec::imagery(format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj);
     if xyz {
         spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
     }
@@ -299,7 +299,7 @@ pub fn build_dem_with(
     cache_dir: &Path,
 ) -> Result<RasterStats> {
     let b = src.bounds();
-    let mut spec = BundleSpec::dem(encoding, format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution);
+    let mut spec = BundleSpec::dem(encoding, format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj);
     if xyz {
         spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
     }

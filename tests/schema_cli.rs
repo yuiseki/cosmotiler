@@ -65,3 +65,36 @@ fn geojson_goes_into_any_schema_shortbread_by_default() {
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("shortbread"));
 }
+
+fn index(out: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(out.join("index.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn equaltiles_a_is_asked_for_and_named_in_index_json() {
+    let dir = tempfile::tempdir().unwrap();
+    // EqualTiles G, the default, says nothing about latitude.
+    let g = dir.path().join("g");
+    let o = run(Path::new(TOWN), &g, &["--max-zoom", "8"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(index(&g).get("latitude").is_none());
+    // EqualTiles A on GRS80 unless another ellipsoid is given.
+    let a = dir.path().join("a");
+    let o = run(Path::new(TOWN), &a, &["--max-zoom", "8", "--latitude", "authalic"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let i = index(&a);
+    assert_eq!(i["latitude"], "authalic");
+    assert_eq!(i["ellipsoid"]["name"], "grs80");
+    assert_eq!(i["ellipsoid"]["semiMajorAxis"], 6378137.0);
+    assert!((i["ellipsoid"]["inverseFlattening"].as_f64().unwrap() - 298.257222101).abs() < 1e-6);
+    assert_eq!(i["tiles"], index(&g)["tiles"]);
+    let w = dir.path().join("w");
+    let o = run(Path::new(TOWN), &w, &["--max-zoom", "8", "--latitude", "authalic", "--ellipsoid", "wgs84"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(index(&w)["ellipsoid"]["name"], "wgs84");
+    // Not for Web Mercator, and an ellipsoid only with authalic latitude.
+    let o = run(Path::new(TOWN), &dir.path().join("m.pmtiles"), &["--projection", "mercator", "--latitude", "authalic"]);
+    assert!(!o.status.success());
+    let o = run(Path::new(TOWN), &dir.path().join("e"), &["--ellipsoid", "grs80"]);
+    assert!(!o.status.success());
+}

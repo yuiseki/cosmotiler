@@ -93,7 +93,7 @@ cargo build --release
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema protomaps --natural-earth natural_earth_vector.gpkg.zip --landcover daylight-landcover.gpkg --qrank qrank.csv.gz --min-zoom 0 --max-zoom 15
 
 # Vector (HEALPix multi-face bundle)
-./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--min-zoom 4] [--max-zoom 14]
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--min-zoom 4] [--max-zoom 14]
 
 # Imagery (single or multi-file GeoTIFF mosaic: Earth, Moon, Mars, etc.)
 ./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 6] [--format webp]
@@ -101,7 +101,7 @@ cargo build --release
 ./target/release/cosmotiler imagery hrsc_globalmosaic.rgb.tif out/mars.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 
 # DEM (Mapterhorn-compatible Terrarium lossless WebP, 512x512 default)
-./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--body wgs84|earth|moon|mars] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512]
+./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512]
 ```
 
 <details>
@@ -141,10 +141,11 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 
 - **`WebMercator`** (default, `--projection mercator`): Single face (`z/x/y` XYZ archive, latitude clamped to ±85.0511°, antimeridian cutting), writing one `.pmtiles` file.
 - **`Healpix`** (`--projection healpix`): 12 equal-area faces (`level = Norder`), writing `face{f}.pmtiles` + `index.json` following [EqualTiles](https://equaltiles.org) `SPEC.md` (viewable in [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles)).
+- **`HealpixAuthalic`** (`--projection healpix --latitude authalic [--ellipsoid grs80|wgs84]`, experimental): "EqualTiles A", ahead of `SPEC.md`. The same 12 faces, but tiles are cut by **authalic latitude** on an ellipsoid (GRS80 unless `--ellipsoid` says otherwise), so that a level's tiles have equal areas on the ellipsoid and not only on the sphere. The default (`--latitude geodetic`, "EqualTiles G") cuts by geodetic latitude as `SPEC.md` does. Features stay in geodetic longitude and latitude; the authalic latitude (up to 0.128° below geodetic) only places tile edges and coordinates inside tiles. `index.json` and each face's metadata say `"latitude": "authalic"` and name the ellipsoid. GRS80 and WGS84 give the same tile edges within 0.1 mm. Works for `vector`, `imagery` and `dem`.
 
 ### Reference Bodies (`src/core/body.rs`)
 
-- Earth (`Wgs84`) is not a hardcoded primitive; it implements `ReferenceBody` alongside `Moon` (IAU 2015 sphere, R = 1,737,400 m), `Mars` (IAU 2015 ellipsoid, a = 3,396,190 m, b = 3,376,200 m), and `CustomBody`.
+- Earth (`Wgs84`, and `Grs80`: a = 6,378,137 m, 1/f = 298.257222101, the ellipsoid of JGD2011, ETRS89, NAD83 and GDA2020) is not a hardcoded primitive; it implements `ReferenceBody` (with geodetic, planetocentric and authalic latitudes) alongside `Moon` (IAU 2015 sphere, R = 1,737,400 m), `Mars` (IAU 2015 ellipsoid, a = 3,396,190 m, b = 3,376,200 m), and `CustomBody`.
 - Projected Equirectangular GeoTIFFs automatically construct a `CustomBody` from embedded GeoKeys (`GeogSemiMajorAxisGeoKey`, `GeogSemiMinorAxisGeoKey`, `GeogInvFlatteningGeoKey`), falling back to `--body` only when absent.
 
 ## Architecture & Internals

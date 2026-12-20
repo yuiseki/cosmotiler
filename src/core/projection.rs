@@ -22,6 +22,10 @@ pub trait TileProjection: Send + Sync {
     /// piece that leaves its face ends on the face's edge, and the next starts on the edge of its
     /// face. `tol` is how far, in face units, the projected line may stray from the true one.
     fn project_line(&self, line: &[Pt], tol: f64) -> Vec<(u8, Vec<Pt>)>;
+    /// For EqualTiles A, the ellipsoid tiles are cut on by authalic latitude; none otherwise.
+    fn authalic_body(&self) -> Option<&'static dyn ReferenceBody> {
+        None
+    }
     /// A polygon (counter-clockwise outer ring, clockwise holes) per face it covers part of.
     fn project_polygon(&self, outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<Polygon>)> {
         crate::vector::project::polygon_from_lines(outer, holes, |r| self.project_line(r, tol))
@@ -75,6 +79,9 @@ impl HealpixAuthalic {
 impl TileProjection for HealpixAuthalic {
     fn faces(&self) -> u8 {
         12
+    }
+    fn authalic_body(&self) -> Option<&'static dyn ReferenceBody> {
+        Some(self.body)
     }
     fn to_face(&self, lon: f64, lat: f64) -> FaceXY {
         hpx::to_face(lon, self.body.geodetic_to_authalic_lat(lat))
