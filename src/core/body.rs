@@ -77,6 +77,66 @@ pub trait ReferenceBody: Send + Sync {
         (x, y)
     }
 
+    /// The square of the first eccentricity, $e^2 = 1 - b^2/a^2$ (0 for a sphere).
+    fn eccentricity_sq(&self) -> f64 {
+        let r = self.semi_minor_axis() / self.semi_major_axis();
+        1.0 - r * r
+    }
+
+    /// The authalic radius $R_q = a\sqrt{q_p/2}$: the radius of the sphere of the same area.
+    fn authalic_radius(&self) -> f64 {
+        let e2 = self.eccentricity_sq();
+        if e2 <= 0.0 {
+            return self.semi_major_axis();
+        }
+        self.semi_major_axis() * (authalic_q(1.0, e2) / 2.0).sqrt()
+    }
+
+    /// Geodetic (planetodetic) latitude to authalic latitude, in degrees: the latitude on the sphere
+    /// of the same area at which as much of the surface lies between it and the equator (Snyder,
+    /// Map Projections: A Working Manual, 3-11 and 3-12). EqualTiles A cuts tiles by it.
+    fn geodetic_to_authalic_lat(&self, lat_deg: f64) -> f64 {
+        let e2 = self.eccentricity_sq();
+        if e2 <= 0.0 {
+            return lat_deg;
+        }
+        let q = authalic_q(lat_deg.to_radians().sin(), e2);
+        (q / authalic_q(1.0, e2)).clamp(-1.0, 1.0).asin().to_degrees()
+    }
+
+    /// Authalic latitude back to geodetic latitude, in degrees: Snyder's series (3-18), then Newton
+    /// steps on 3-16 to the precision of a double.
+    fn authalic_to_geodetic_lat(&self, beta_deg: f64) -> f64 {
+        let e2 = self.eccentricity_sq();
+        if e2 <= 0.0 {
+            return beta_deg;
+        }
+        if beta_deg.abs() >= 90.0 {
+            return beta_deg.clamp(-90.0, 90.0);
+        }
+        let beta = beta_deg.to_radians();
+        let (e4, e6) = (e2 * e2, e2 * e2 * e2);
+        let mut phi = beta
+            + (e2 / 3.0 + 31.0 * e4 / 180.0 + 517.0 * e6 / 5040.0) * (2.0 * beta).sin()
+            + (23.0 * e4 / 360.0 + 251.0 * e6 / 3780.0) * (4.0 * beta).sin()
+            + (761.0 * e6 / 45360.0) * (6.0 * beta).sin();
+        let e = e2.sqrt();
+        let q = authalic_q(1.0, e2) * beta.sin();
+        for _ in 0..8 {
+            let (s, c) = phi.sin_cos();
+            if c.abs() < 1e-12 {
+                break;
+            }
+            let w = 1.0 - e2 * s * s;
+            let step = w * w / (2.0 * c) * (q / (1.0 - e2) - s / w - (e * s).atanh() / e);
+            phi += step;
+            if step.abs() < 1e-16 {
+                break;
+            }
+        }
+        phi.to_degrees()
+    }
+
     /// Surface area of a polygon in m^2 on this body (spherical approximation with `mean_radius()`).
     fn polygon_area_m2(&self, outer: &[Pt], holes: &[Vec<Pt>]) -> f64 {
         spherical_area_m2_with_radius(outer, holes, self.mean_radius())
@@ -97,6 +157,31 @@ impl ReferenceBody for Wgs84 {
     fn semi_minor_axis(&self) -> f64 {
         6_356_752.314_245_179
     }
+}
+
+/// The GRS 80 ellipsoid (IUGG 1979; $a = 6\,378\,137\text{ m}$, $1/f = 298.257222101$): that of
+/// JGD2011 (the Japanese Survey Act's order, article 3), ETRS89, NAD83 and GDA2020. Its polar
+/// radius is about 0.1 mm longer than WGS84's.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Grs80;
+
+impl ReferenceBody for Grs80 {
+    fn name(&self) -> &str {
+        "grs80"
+    }
+    fn semi_major_axis(&self) -> f64 {
+        6_378_137.0
+    }
+    fn semi_minor_axis(&self) -> f64 {
+        6_378_137.0 * (1.0 - 1.0 / 298.257_222_101)
+    }
+}
+
+/// Snyder's $q$ (3-12) for $\sin\varphi$ and $e^2$: $(1-e^2)\,[\sin\varphi/(1-e^2\sin^2\varphi) +
+/// \operatorname{artanh}(e\sin\varphi)/e]$.
+fn authalic_q(sin_phi: f64, e2: f64) -> f64 {
+    let e = e2.sqrt();
+    (1.0 - e2) * (sin_phi / (1.0 - e2 * sin_phi * sin_phi) + (e * sin_phi).atanh() / e)
 }
 
 /// Earth's Moon IAU 2015 / LRO reference sphere ($R = 1\,737\,400\text{ m}$).
@@ -166,7 +251,7 @@ impl ReferenceBody for CustomBody {
     }
 }
 
-static BUILTIN_BODIES: [&'static dyn ReferenceBody; 3] = [&Wgs84, &Moon, &Mars];
+static BUILTIN_BODIES: [&'static dyn ReferenceBody; 4] = [&Wgs84, &Grs80, &Moon, &Mars];
 
 /// All built-in reference bodies.
 pub fn all() -> &'static [&'static dyn ReferenceBody] {
@@ -182,6 +267,7 @@ pub fn default_body() -> &'static dyn ReferenceBody {
 pub fn by_name(name: &str) -> Option<&'static dyn ReferenceBody> {
     match name.to_ascii_lowercase().as_str() {
         "wgs84" | "earth" => Some(&Wgs84),
+        "grs80" | "grs 80" | "grs1980" => Some(&Grs80),
         "moon" | "luna" => Some(&Moon),
         "mars" => Some(&Mars),
         _ => None,

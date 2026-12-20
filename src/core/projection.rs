@@ -3,9 +3,11 @@
 //! far as a face has them), so that areas wind counter-clockwise with a positive area in both.
 //!
 //! - [`Healpix`]: EqualTiles, 12 faces, level = Norder.
+//! - [`HealpixAuthalic`]: EqualTiles A, the same faces cut by authalic latitude (experimental).
 //! - [`WebMercator`]: the XYZ tiles of web maps, one face, level = zoom. The tile row of XYZ counts
 //!   from the top: row = 2^z - 1 - iy.
 
+use crate::core::body::ReferenceBody;
 use crate::core::hpx::{self, FaceXY};
 use crate::vector::geom::{Polygon, Pt};
 
@@ -46,6 +48,47 @@ impl TileProjection for Healpix {
     }
     fn project_polygon(&self, outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<Polygon>)> {
         crate::vector::project::project_polygon(outer, holes, tol)
+    }
+}
+
+/// EqualTiles A (experimental, ahead of SPEC.md): the HEALPix faces cut by authalic latitude on an
+/// ellipsoid, so that tiles of a level have equal areas on the ellipsoid and not only on the sphere.
+/// Features stay in geodetic longitude and latitude: the authalic latitude is only how tile edges
+/// and coordinates inside a tile are computed. [`Healpix`] (EqualTiles G) cuts by geodetic latitude.
+pub struct HealpixAuthalic {
+    body: &'static dyn ReferenceBody,
+}
+
+impl HealpixAuthalic {
+    pub fn new(body: &'static dyn ReferenceBody) -> Self {
+        Self { body }
+    }
+    /// The ellipsoid the authalic latitude is taken on.
+    pub fn body(&self) -> &'static dyn ReferenceBody {
+        self.body
+    }
+    fn authalic(&self, pts: &[Pt]) -> Vec<Pt> {
+        pts.iter().map(|p| [p[0], self.body.geodetic_to_authalic_lat(p[1])]).collect()
+    }
+}
+
+impl TileProjection for HealpixAuthalic {
+    fn faces(&self) -> u8 {
+        12
+    }
+    fn to_face(&self, lon: f64, lat: f64) -> FaceXY {
+        hpx::to_face(lon, self.body.geodetic_to_authalic_lat(lat))
+    }
+    fn to_lon_lat(&self, face: u8, x: f64, y: f64) -> (f64, f64) {
+        let (lon, beta) = hpx::to_lon_lat(face, x, y);
+        (lon, self.body.authalic_to_geodetic_lat(beta))
+    }
+    fn project_line(&self, line: &[Pt], tol: f64) -> Vec<(u8, Vec<Pt>)> {
+        crate::vector::project::project_line(&self.authalic(line), tol)
+    }
+    fn project_polygon(&self, outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<Polygon>)> {
+        let holes: Vec<Vec<Pt>> = holes.iter().map(|h| self.authalic(h)).collect();
+        crate::vector::project::project_polygon(&self.authalic(outer), &holes, tol)
     }
 }
 
