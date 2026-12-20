@@ -173,6 +173,20 @@ pub fn read_imagery_file(path: &Path) -> Result<RgbaGrid> {
     read_imagery_file_on(path, body::default_body())
 }
 
+/// The semi-major axis a GeoTIFF names in its GeoKeys (`GeogSemiMajorAxisGeoKey`, 2057), if any:
+/// which body it maps, when the file says. None for other files and when it cannot be read.
+pub fn geotiff_semi_major_axis(path: &Path) -> Option<f64> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "tif" | "tiff") {
+        return None;
+    }
+    let mut dec = Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?)).ok()?;
+    let keys = dec.get_tag_u16_vec(Tag::GeoKeyDirectoryTag).ok()?;
+    let doubles = dec.get_tag_f64_vec(Tag::GeoDoubleParamsTag).unwrap_or_default();
+    let n = *keys.get(3)? as usize;
+    (0..n).filter_map(|k| keys.get(4 + k * 4..8 + k * 4)).find(|e| e[0] == 2057 && e[1] == 34736).and_then(|e| doubles.get(e[3] as usize).copied())
+}
+
 /// Read an imagery raster file on `fallback_body`: GeoTIFF (`.tif`/`.tiff`) with embedded
 /// georeferencing, or a global equirectangular image (`.jpg`/`.jpeg`/`.png`/`.webp`).
 pub fn read_imagery_file_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Result<RgbaGrid> {

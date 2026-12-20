@@ -2,8 +2,8 @@
 //!
 //! Usage:
 //!   cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [options]
-//!   cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
-//!   cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
+//!   cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
+//!   cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,9 +45,9 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
-                 cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
-                 cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
+                 cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
             Ok(())
         }
@@ -68,7 +68,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut attribution_opt: Option<String> = None;
     let mut profile = false;
     let mut mercator = true;
-    let mut latitude = String::from("geodetic");
+    let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
     let mut mlt_profile = tiler::MltProfile::default();
     let mut schema_opt: Option<&'static dyn Schema> = None;
@@ -105,8 +105,8 @@ fn run_vector(args: &[String]) -> Result<()> {
                 i += 1;
             }
             "--spill-memory" => { spill_memory = cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
-            "--latitude" => { latitude = args.get(i + 1).context("--latitude geodetic|authalic")?.clone(); i += 1; }
-            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid grs80|wgs84")?.clone()); i += 1; }
+            "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
+            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
             "--projection" => {
                 mercator = match args.get(i + 1).context("--projection mercator|healpix")?.as_str() {
                     "healpix" | "equaltiles" => false,
@@ -120,7 +120,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -129,7 +129,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         bail!("--min-zoom {min} is above --max-zoom {max}");
     }
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
-    let proj: &dyn TileProjection = tile_projection(mercator, &latitude, ellipsoid.as_deref())?;
+    let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), true)?;
     if mercator {
         if out.extension().is_none_or(|e| e != "pmtiles") {
             bail!("with --projection mercator the output is one archive: give a path ending in .pmtiles");
@@ -439,27 +439,45 @@ fn parse_projection(s: &str) -> Result<bool> {
     }
 }
 
-/// The tile projection: Web Mercator, EqualTiles G (HEALPix by geodetic latitude), or with
-/// `--latitude authalic` EqualTiles A (by authalic latitude on `--ellipsoid`, GRS80 unless given).
-fn tile_projection(mercator: bool, latitude: &str, ellipsoid: Option<&str>) -> Result<&'static dyn TileProjection> {
-    match (mercator, latitude) {
-        (true, "geodetic") => Ok(&WebMercator),
-        (true, _) => bail!("--latitude {latitude} is for EqualTiles (--projection healpix), not Web Mercator"),
-        (false, "geodetic") => {
+/// The tile projection: Web Mercator, or EqualTiles (HEALPix). EqualTiles follow the SPEC (revised
+/// 2026-12-20, experimental): cut by authalic latitude on `--ellipsoid` (WGS84 unless given), or
+/// with `--latitude geodetic` by geodetic latitude, as bundles made before 2026-12-08 are and as
+/// maps of other bodies than the Earth are.
+fn tile_projection(mercator: bool, latitude: Option<&str>, ellipsoid: Option<&str>, earth: bool) -> Result<&'static dyn TileProjection> {
+    if mercator {
+        if let Some(l) = latitude.filter(|l| *l != "geodetic") {
+            bail!("--latitude {l} is for EqualTiles (--projection healpix), not Web Mercator");
+        }
+        if ellipsoid.is_some() {
+            bail!("--ellipsoid is for EqualTiles (--projection healpix), not Web Mercator");
+        }
+        return Ok(&WebMercator);
+    }
+    // The SPEC's authalic latitude is on WGS84 or GRS80: other bodies keep their own latitude.
+    match latitude.unwrap_or(if earth { "authalic" } else { "geodetic" }) {
+        "geodetic" => {
             if ellipsoid.is_some() {
-                bail!("--ellipsoid goes with --latitude authalic");
+                bail!("--ellipsoid goes with authalic latitude, not --latitude geodetic");
             }
             Ok(&Healpix)
         }
-        (false, "authalic") => {
+        "authalic" if !earth => bail!("--latitude authalic (EqualTiles A) is on WGS84 or GRS80, for maps of the Earth only"),
+        "authalic" => {
             let b = match ellipsoid {
                 Some(name) => parse_body(name)?,
-                None => &body::Grs80,
+                None => &body::Wgs84,
             };
             Ok(Box::leak(Box::new(HealpixAuthalic::new(b))))
         }
-        (false, other) => bail!("unknown --latitude {other:?} (expected geodetic or authalic)"),
+        other => bail!("unknown --latitude {other:?} (expected authalic or geodetic)"),
     }
+}
+
+/// Whether rasters map the Earth: `--body` (or the default) and every GeoTIFF that names its
+/// ellipsoid have the Earth's semi-major axis (within 10 km, for spheres of the Earth's radius).
+fn maps_earth(fallback: &dyn ReferenceBody, inputs: &[PathBuf]) -> bool {
+    let earth = |a: f64| (a - 6_378_137.0).abs() < 10_000.0;
+    earth(fallback.semi_major_axis()) && inputs.iter().all(|p| cosmotiler::raster::geotiff::geotiff_semi_major_axis(p).is_none_or(earth))
 }
 
 fn prepare_output(out: &std::path::Path, mercator: bool) -> Result<()> {
@@ -488,7 +506,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
     let mut opts = RasterOptions::default();
     let mut format = ImageFormat::Png;
     let mut mercator = true;
-    let mut latitude = String::from("geodetic");
+    let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
     let mut ref_body: &'static dyn ReferenceBody = body::default_body();
     let mut cache = default_cache()?;
@@ -508,8 +526,8 @@ fn run_imagery(args: &[String]) -> Result<()> {
                 i += 1;
             }
             "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
-            "--latitude" => { latitude = args.get(i + 1).context("--latitude geodetic|authalic")?.clone(); i += 1; }
-            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid grs80|wgs84")?.clone()); i += 1; }
+            "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
+            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
             "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
@@ -519,7 +537,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
@@ -546,7 +564,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
         t.elapsed(),
         cosmotiler::mem()
     );
-    let proj: &dyn TileProjection = tile_projection(mercator, &latitude, ellipsoid.as_deref())?;
+    let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), maps_earth(ref_body, &inputs))?;
     let t2 = Instant::now();
     let st = if grids.len() == 1 {
         let src: &dyn ImagerySource = &grids[0];
@@ -575,7 +593,7 @@ fn run_dem(args: &[String]) -> Result<()> {
     let mut encoding = DemEncoding::Terrarium;
     let mut format = DemFormat::Webp;
     let mut mercator = true;
-    let mut latitude = String::from("geodetic");
+    let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
     let mut ref_body: &'static dyn ReferenceBody = body::default_body();
     let mut cache = default_cache()?;
@@ -602,8 +620,8 @@ fn run_dem(args: &[String]) -> Result<()> {
                 i += 1;
             }
             "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
-            "--latitude" => { latitude = args.get(i + 1).context("--latitude geodetic|authalic")?.clone(); i += 1; }
-            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid grs80|wgs84")?.clone()); i += 1; }
+            "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
+            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
             "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
@@ -613,7 +631,7 @@ fn run_dem(args: &[String]) -> Result<()> {
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
@@ -640,7 +658,7 @@ fn run_dem(args: &[String]) -> Result<()> {
         t.elapsed(),
         cosmotiler::mem()
     );
-    let proj: &dyn TileProjection = tile_projection(mercator, &latitude, ellipsoid.as_deref())?;
+    let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), maps_earth(ref_body, &inputs))?;
     let t2 = Instant::now();
     let st = if grids.len() == 1 {
         let src: &dyn DemSource = &grids[0];
