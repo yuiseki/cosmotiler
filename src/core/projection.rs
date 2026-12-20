@@ -88,15 +88,16 @@ impl TileProjection for WebMercator {
         (lon, lat)
     }
     fn project_line(&self, line: &[Pt], _tol: f64) -> Vec<(u8, Vec<Pt>)> {
-        let mut out: Vec<(u8, Vec<Pt>)> = vec![];
-        let Some(&first) = line.first() else { return out };
+        let Some(&first) = line.first() else { return vec![] };
+        let mut out: Vec<(u8, Vec<Pt>)> = Vec::with_capacity(1);
         // lon: the longitude unwrapped so far; raw: as given.
         let (mut lon, mut raw) = (first[0], first[0]);
         let (x0, y0) = Self::xy(lon, first[1]);
         // The world copy the line is in: its points are at x - k.
         let mut k = if (0.0..=1.0).contains(&x0) { 0.0 } else { x0.floor() };
         let mut prev = [x0, y0];
-        let mut cur = vec![[x0 - k, y0]];
+        let mut cur = Vec::with_capacity(line.len());
+        cur.push([x0 - k, y0]);
         for p in &line[1..] {
             // Unwrapped: within 180 degrees of the point before; but an edge from one side of the
             // antimeridian exactly to the other (along the box of the world) is taken as given.
@@ -128,6 +129,44 @@ impl TileProjection for WebMercator {
         out.retain(|(_, pts)| pts.len() >= 2);
         out
     }
+    fn project_polygon(&self, outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<Polygon>)> {
+        if holes.is_empty() && outer.len() >= 4 {
+            let first = outer[0];
+            let (mut lon, mut raw) = (first[0], first[0]);
+            let (x0, y0) = Self::xy(lon, first[1]);
+            let k = if (0.0..=1.0).contains(&x0) { 0.0 } else { x0.floor() };
+            let mut pts = Vec::with_capacity(outer.len());
+            pts.push([x0 - k, y0]);
+            let mut crossed = false;
+            for p in &outer[1..] {
+                let mut l = lon + (p[0] - raw);
+                if !(raw.abs() == 180.0 && p[0].abs() == 180.0) {
+                    while l - lon > 180.0 {
+                        l -= 360.0;
+                    }
+                    while l - lon < -180.0 {
+                        l += 360.0;
+                    }
+                }
+                (lon, raw) = (l, p[0]);
+                let (x, y) = Self::xy(l, p[1]);
+                if x > k + 1.0 || x < k {
+                    crossed = true;
+                    break;
+                }
+                pts.push([x - k, y]);
+            }
+            if !crossed {
+                let (a, b) = (pts[0], pts[pts.len() - 1]);
+                if (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 {
+                    let n = pts.len();
+                    pts[n - 1] = a;
+                    return vec![(0, vec![(pts, vec![])])];
+                }
+            }
+        }
+        crate::vector::project::polygon_from_lines(outer, holes, |r| self.project_line(r, tol))
+    }
 }
 
 impl WebMercator {
@@ -150,5 +189,26 @@ impl WebMercator {
         let (z, _, ix, iy) = key;
         let (ix0, ix1, iy0, iy1) = Self::tile_range(z, bounds);
         ix >= ix0 && ix <= ix1 && iy >= iy0 && iy <= iy1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_mercator_project_polygon_matches_generic() {
+        let wm = WebMercator;
+        // Normal building ring (no antimeridian crossing)
+        let outer = vec![[139.70, 35.68], [139.71, 35.68], [139.71, 35.69], [139.70, 35.69], [139.70, 35.68]];
+        let fast = wm.project_polygon(&outer, &[], 0.0);
+        let generic = crate::vector::project::polygon_from_lines(&outer, &[], |r| wm.project_line(r, 0.0));
+        assert_eq!(fast, generic);
+
+        // Antimeridian crossing polygon
+        let cross = vec![[179.5, 10.0], [-179.5, 10.0], [-179.5, 11.0], [179.5, 11.0], [179.5, 10.0]];
+        let fast_c = wm.project_polygon(&cross, &[], 0.0);
+        let generic_c = crate::vector::project::polygon_from_lines(&cross, &[], |r| wm.project_line(r, 0.0));
+        assert_eq!(fast_c, generic_c);
     }
 }

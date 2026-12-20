@@ -9,7 +9,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{GeometryType, LayerWriter, PropKind};
 
-use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_scaled};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup};
@@ -84,27 +84,50 @@ pub fn project_one_with(proj: &dyn TileProjection, f: &Feature, id: u32) -> (Vec
             push(q.face, FaceGeom::Point([q.x, q.y]));
         }
         Geom::Line(l) => {
-            let mut by_face: BTreeMap<u8, Vec<Vec<Pt>>> = BTreeMap::new();
-            for (face, pts) in proj.project_line(l, TOL) {
-                by_face.entry(face).or_default().push(pts);
-            }
-            for (face, lines) in by_face {
-                push(face, FaceGeom::Lines(lines));
+            if proj.faces() == 1 {
+                let lines: Vec<Vec<Pt>> = proj.project_line(l, TOL).into_iter().map(|(_, pts)| pts).collect();
+                if !lines.is_empty() {
+                    push(0, FaceGeom::Lines(lines));
+                }
+            } else {
+                let mut by_face: BTreeMap<u8, Vec<Vec<Pt>>> = BTreeMap::new();
+                for (face, pts) in proj.project_line(l, TOL) {
+                    by_face.entry(face).or_default().push(pts);
+                }
+                for (face, lines) in by_face {
+                    push(face, FaceGeom::Lines(lines));
+                }
             }
         }
         Geom::Area(polys) => {
-            let mut by_face: BTreeMap<u8, Vec<(Vec<Pt>, Vec<Vec<Pt>>)>> = BTreeMap::new();
-            for (outer, holes) in polys {
-                let parts = proj.project_polygon(outer, holes, TOL);
-                if parts.len() > 1 {
-                    across += 1;
+            if proj.faces() == 1 {
+                let mut ps: Vec<(Vec<Pt>, Vec<Vec<Pt>>)> = Vec::with_capacity(polys.len());
+                for (outer, holes) in polys {
+                    let parts = proj.project_polygon(outer, holes, TOL);
+                    if parts.len() > 1 {
+                        across += 1;
+                    }
+                    for (_, p) in parts {
+                        ps.extend(p);
+                    }
                 }
-                for (face, ps) in parts {
-                    by_face.entry(face).or_default().extend(ps);
+                if !ps.is_empty() {
+                    push(0, FaceGeom::Polygons(ps));
                 }
-            }
-            for (face, ps) in by_face {
-                push(face, FaceGeom::Polygons(ps));
+            } else {
+                let mut by_face: BTreeMap<u8, Vec<(Vec<Pt>, Vec<Vec<Pt>>)>> = BTreeMap::new();
+                for (outer, holes) in polys {
+                    let parts = proj.project_polygon(outer, holes, TOL);
+                    if parts.len() > 1 {
+                        across += 1;
+                    }
+                    for (face, ps) in parts {
+                        by_face.entry(face).or_default().extend(ps);
+                    }
+                }
+                for (face, ps) in by_face {
+                    push(face, FaceGeom::Polygons(ps));
+                }
             }
         }
     }
@@ -342,17 +365,75 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
             out.push(((k, f.face, ix, iy), TileGeom::Point(g)));
         }
         FaceGeom::Lines(lines) => {
+            if lines.len() == 1 {
+                let raw = &lines[0];
+                let Some(fb) = bbox(raw) else { return out };
+                if min_length.is_none() && (fb.x1 - fb.x0).max(fb.y1 - fb.y0) * s < 1.0 {
+                    return out;
+                }
+                let l = simplify_scaled(raw, s, SIMPLIFY_PX);
+                let Some(b) = bbox(&l) else { return out };
+                match min_length {
+                    None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => return out,
+                    Some(m) if m > 0.0 && l.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum::<f64>() < m => return out,
+                    _ => {}
+                }
+                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
+                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                if ix0 == ix1 && iy0 == iy1 {
+                    let r = tile_rect(ix0, iy0);
+                    if b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1 {
+                        let q = quantize(&l, ix0, iy0);
+                        if q.len() >= 2 {
+                            out.push(((k, f.face, ix0, iy0), TileGeom::Lines(vec![q])));
+                        }
+                        return out;
+                    }
+                }
+                for iy in iy0..=iy1 {
+                    for ix in ix0..=ix1 {
+                        let r = tile_rect(ix, iy);
+                        let mut ls = vec![];
+                        for piece in clip_line(&l, &r) {
+                            let q = quantize(&piece, ix, iy);
+                            if q.len() >= 2 {
+                                ls.push(q);
+                            }
+                        }
+                        if !ls.is_empty() {
+                            out.push(((k, f.face, ix, iy), TileGeom::Lines(ls)));
+                        }
+                    }
+                }
+                return out;
+            }
             let mut per: BTreeMap<(u32, u32), Vec<Vec<[i32; 2]>>> = BTreeMap::new();
-            for l in lines {
-                let l: Vec<Pt> = simplify(&l.iter().map(px).collect::<Vec<_>>(), SIMPLIFY_PX);
+            for raw in lines {
+                let Some(fb) = bbox(raw) else { continue };
+                if min_length.is_none() && (fb.x1 - fb.x0).max(fb.y1 - fb.y0) * s < 1.0 {
+                    continue;
+                }
+                let l = simplify_scaled(raw, s, SIMPLIFY_PX);
                 let Some(b) = bbox(&l) else { continue };
                 match min_length {
                     None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => continue,
                     Some(m) if m > 0.0 && l.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum::<f64>() < m => continue,
                     _ => {}
                 }
-                for iy in tile_of(b.y0)..=tile_of(b.y1) {
-                    for ix in tile_of(b.x0)..=tile_of(b.x1) {
+                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
+                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                if ix0 == ix1 && iy0 == iy1 {
+                    let r = tile_rect(ix0, iy0);
+                    if b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1 {
+                        let q = quantize(&l, ix0, iy0);
+                        if q.len() >= 2 {
+                            per.entry((ix0, iy0)).or_default().push(q);
+                        }
+                        continue;
+                    }
+                }
+                for iy in iy0..=iy1 {
+                    for ix in ix0..=ix1 {
                         let r = tile_rect(ix, iy);
                         for piece in clip_line(&l, &r) {
                             let q = quantize(&piece, ix, iy);
@@ -368,18 +449,119 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
             }
         }
         FaceGeom::Polygons(polys) => {
+            if polys.len() == 1 {
+                let (outer, holes) = &polys[0];
+                let Some(fb) = bbox(outer) else { return out };
+                if (fb.x1 - fb.x0) * (fb.y1 - fb.y0) * s * s < min_area {
+                    return out;
+                }
+                let o = simplify_scaled(outer, s, SIMPLIFY_PX);
+                if o.len() < 4 {
+                    return out;
+                }
+                let o_area = signed_area(&o);
+                if o_area.abs() < min_area {
+                    return out;
+                }
+                let mut hs: Vec<Vec<Pt>> = Vec::new();
+                let mut hs_area = 0.0f64;
+                let mut all_holes_neg = true;
+                for h in holes {
+                    let Some(hfb) = bbox(h) else { continue };
+                    if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
+                        continue;
+                    }
+                    let sh = simplify_scaled(h, s, SIMPLIFY_PX);
+                    if sh.len() < 4 {
+                        continue;
+                    }
+                    let ha = signed_area(&sh);
+                    if ha.abs() >= min_area {
+                        if ha >= 0.0 {
+                            all_holes_neg = false;
+                        }
+                        hs_area += ha;
+                        hs.push(sh);
+                    }
+                }
+                let Some(b) = bbox(&o) else { return out };
+                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
+                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
+                    let r = tile_rect(ix0, iy0);
+                    if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
+                        && hs.iter().all(|h| bbox(h).is_some_and(|hb| hb.x0 > r.x0 && hb.x1 < r.x1 && hb.y0 > r.y0 && hb.y1 < r.y1))
+                    {
+                        let co = quantize_ring(&o, ix0, iy0);
+                        if !co.is_empty() {
+                            let mut rings = Vec::with_capacity(1 + hs.len());
+                            rings.push(co);
+                            for h in &hs {
+                                let ch = quantize_ring(h, ix0, iy0);
+                                if !ch.is_empty() {
+                                    rings.push(ch);
+                                }
+                            }
+                            out.push(((k, f.face, ix0, iy0), TileGeom::Polygons(vec![rings])));
+                        }
+                        return out;
+                    }
+                }
+                let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
+                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, &mut per);
+                for ((ix, iy), ps) in per {
+                    out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
+                }
+                return out;
+            }
             let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
             for (outer, holes) in polys {
-                let o: Vec<Pt> = simplify_ring(&outer.iter().map(px).collect::<Vec<_>>());
-                if o.len() < 4 || signed_area(&o).abs() < min_area {
+                let Some(fb) = bbox(outer) else { continue };
+                if (fb.x1 - fb.x0) * (fb.y1 - fb.y0) * s * s < min_area {
                     continue;
                 }
-                let hs: Vec<Vec<Pt>> = holes
-                    .iter()
-                    .map(|h| simplify_ring(&h.iter().map(px).collect::<Vec<_>>()))
-                    .filter(|h| h.len() >= 4 && signed_area(h).abs() >= min_area)
-                    .collect();
-                cut_area(k, &o, &hs, SUBDIVIDE_FROM, &mut per);
+                let o = simplify_scaled(outer, s, SIMPLIFY_PX);
+                if o.len() < 4 {
+                    continue;
+                }
+                let o_area = signed_area(&o);
+                if o_area.abs() < min_area {
+                    continue;
+                }
+                let mut hs: Vec<Vec<Pt>> = Vec::new();
+                let mut hs_area = 0.0f64;
+                let mut all_holes_neg = true;
+                for h in holes {
+                    let Some(hfb) = bbox(h) else { continue };
+                    if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
+                        continue;
+                    }
+                    let sh = simplify_scaled(h, s, SIMPLIFY_PX);
+                    if sh.len() < 4 {
+                        continue;
+                    }
+                    let ha = signed_area(&sh);
+                    if ha.abs() >= min_area {
+                        if ha >= 0.0 {
+                            all_holes_neg = false;
+                        }
+                        hs_area += ha;
+                        hs.push(sh);
+                    }
+                }
+                let Some(b) = bbox(&o) else { continue };
+                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
+                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
+                    let r = tile_rect(ix0, iy0);
+                    if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
+                        && hs.iter().all(|h| bbox(h).is_some_and(|hb| hb.x0 > r.x0 && hb.x1 < r.x1 && hb.y0 > r.y0 && hb.y1 < r.y1))
+                    {
+                        push_tile_poly(&mut per, ix0, iy0, &o, &hs);
+                        continue;
+                    }
+                }
+                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, &mut per);
             }
             for ((ix, iy), ps) in per {
                 out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
@@ -396,10 +578,14 @@ pub const SUBDIVIDE_FROM: u64 = 5;
 /// cut into tiles and rounded, added to `per` by tile. Areas over `subdivide_from` tiles or more
 /// are split in halves along tile edges first, which must not change the result (tests compare).
 pub fn cut_area(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
-    let last = (1u32 << k) - 1;
-    let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
     let own = signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
     let Some(b) = bbox(o) else { return };
+    cut_area_with_own(k, o, hs, own, b, subdivide_from, per);
+}
+
+fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
+    let last = (1u32 << k) - 1;
+    let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
     let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
     let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
     let tiles = (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
@@ -563,11 +749,6 @@ fn bbox(p: &[Pt]) -> Option<Rect> {
     Some(r)
 }
 
-fn simplify_ring(r: &[Pt]) -> Vec<Pt> {
-    // Keep the ring's start fixed; Douglas-Peucker from it to the far end and back.
-    simplify(r, SIMPLIFY_PX)
-}
-
 /// To the tile's grid, without repeated points.
 fn quantize(p: &[Pt], ix: u32, iy: u32) -> Vec<[i32; 2]> {
     let (ox, oy) = (ix as f64 * EXTENT, iy as f64 * EXTENT);
@@ -706,4 +887,55 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
         out.extend(w.encode(cfg)?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vector::geom::simplify;
+
+    #[test]
+    fn simplify_scaled_matches_simplify_small_and_large() {
+        for n in [4usize, 16, 64, 128] {
+            let pts: Vec<Pt> = (0..n)
+                .map(|i| {
+                    let t = i as f64 / n as f64;
+                    [t, (t * 10.0).sin() * 0.05]
+                })
+                .collect();
+            let s = 4096.0 * 16.0;
+            let expected = simplify(&pts.iter().map(|p| [p[0] * s, p[1] * s]).collect::<Vec<_>>(), SIMPLIFY_PX);
+            let actual = simplify_scaled(&pts, s, SIMPLIFY_PX);
+            assert_eq!(actual, expected, "mismatch for n={n}");
+        }
+    }
+
+    #[test]
+    fn cut_sized_single_tile_polygon_matches_cut_area() {
+        // Strictly inside tile (2, 3) at k=4 (tile x in [2/16, 3/16], y in [3/16, 4/16])
+        let outer = vec![[0.14, 0.20], [0.17, 0.20], [0.17, 0.23], [0.14, 0.23], [0.14, 0.20]];
+        let hole = vec![[0.15, 0.21], [0.15, 0.22], [0.16, 0.22], [0.16, 0.21], [0.15, 0.21]];
+        let f = FaceFeature {
+            face: 0,
+            layer: 0,
+            props: 0,
+            min: 0,
+            max: 14,
+            geom: FaceGeom::Polygons(vec![(outer.clone(), vec![hole.clone()])]),
+        };
+        let got = cut_sized(&f, 4, MIN_AREA_PX, None);
+        assert_eq!(got.len(), 1);
+        let s = (1u64 << 4) as f64 * EXTENT;
+        let o = simplify_scaled(&outer, s, SIMPLIFY_PX);
+        let h = simplify_scaled(&hole, s, SIMPLIFY_PX);
+        let mut per = BTreeMap::new();
+        cut_area(4, &o, &[h], SUBDIVIDE_FROM, &mut per);
+        let expected: Vec<(TileKey, TileGeom)> = per.into_iter().map(|((ix, iy), ps)| ((4, 0, ix, iy), TileGeom::Polygons(ps))).collect();
+        assert_eq!(got.len(), expected.len());
+        assert_eq!(got[0].0, expected[0].0);
+        match (&got[0].1, &expected[0].1) {
+            (TileGeom::Polygons(a), TileGeom::Polygons(b)) => assert_eq!(a, b),
+            _ => panic!("expected polygons"),
+        }
+    }
 }

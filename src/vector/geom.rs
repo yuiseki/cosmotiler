@@ -197,11 +197,45 @@ pub fn simplify(pts: &[Pt], tol: f64) -> Vec<Pt> {
     if pts.len() <= 2 {
         return pts.to_vec();
     }
-    let mut keep = vec![false; pts.len()];
-    keep[0] = true;
-    keep[pts.len() - 1] = true;
-    let mut stack = vec![(0usize, pts.len() - 1)];
+    let n = pts.len();
     let tol2 = tol * tol;
+    if n <= 64 {
+        let mut keep = [false; 64];
+        keep[0] = true;
+        keep[n - 1] = true;
+        let mut stack = [(0usize, 0usize); 64];
+        stack[0] = (0, n - 1);
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let (i, j) = stack[sp];
+            let (mut best, mut bd) = (0, tol2);
+            for k in i + 1..j {
+                let d = seg_dist2(pts[k], pts[i], pts[j]);
+                if d > bd {
+                    bd = d;
+                    best = k;
+                }
+            }
+            if best != 0 {
+                keep[best] = true;
+                stack[sp] = (i, best);
+                stack[sp + 1] = (best, j);
+                sp += 2;
+            }
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            if keep[i] {
+                out.push(pts[i]);
+            }
+        }
+        return out;
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[n - 1] = true;
+    let mut stack = vec![(0usize, n - 1)];
     while let Some((i, j)) = stack.pop() {
         let (mut best, mut bd) = (0, tol2);
         for k in i + 1..j {
@@ -218,6 +252,21 @@ pub fn simplify(pts: &[Pt], tol: f64) -> Vec<Pt> {
         }
     }
     pts.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
+}
+
+/// Scale `pts` by `s` and run Douglas-Peucker with tolerance `tol`, avoiding an intermediate
+/// heap allocation for small geometries (`pts.len() <= 64`).
+pub fn simplify_scaled(pts: &[Pt], s: f64, tol: f64) -> Vec<Pt> {
+    let n = pts.len();
+    if n <= 64 {
+        let mut buf = [[0.0f64; 2]; 64];
+        for i in 0..n {
+            buf[i] = [pts[i][0] * s, pts[i][1] * s];
+        }
+        return simplify(&buf[..n], tol);
+    }
+    let scaled: Vec<Pt> = pts.iter().map(|p| [p[0] * s, p[1] * s]).collect();
+    simplify(&scaled, tol)
 }
 
 fn seg_dist2(p: Pt, a: Pt, b: Pt) -> f64 {
