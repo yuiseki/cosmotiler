@@ -75,6 +75,21 @@ fn advise_evict_written(f: &std::fs::File) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn advise_evict_read(f: &std::fs::File) {
+    use std::os::unix::io::AsRawFd;
+    const POSIX_FADV_DONTNEED: i32 = 4;
+    unsafe extern "C" {
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    unsafe {
+        let _ = posix_fadvise(f.as_raw_fd(), 0, 0, POSIX_FADV_DONTNEED);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_evict_read(_f: &std::fs::File) {}
+
 #[cfg(not(target_os = "linux"))]
 fn advise_evict_written(_f: &std::fs::File) {}
 
@@ -265,7 +280,15 @@ impl Bucket {
 
     pub fn read(&self) -> Result<Vec<Piece>> {
         let file = match &self.path {
-            Some(p) => std::fs::read(p)?,
+            Some(p) => {
+                use std::io::Read;
+                let mut f = std::fs::File::open(p)?;
+                let len = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+                let mut buf = Vec::with_capacity(len);
+                f.read_to_end(&mut buf)?;
+                advise_evict_read(&f);
+                buf
+            }
             None => vec![],
         };
         let mut out = self.decode_all(&file)?;
@@ -338,8 +361,15 @@ fn encode(b: &mut Vec<u8>, block_bits: u8, key: (u8, u8, u32, u32), f: &TileFeat
     put_u32(b, f.props);
     match &f.geom {
         TileGeom::Point(p) => {
-            b.push(0);
-            put_pts(b, &[*p]);
+            if let (Ok(x), Ok(y)) = (i16::try_from(p[0]), i16::try_from(p[1])) {
+                b.push(4);
+                b.extend_from_slice(&x.to_le_bytes());
+                b.extend_from_slice(&y.to_le_bytes());
+            } else {
+                b.push(0);
+                b.extend_from_slice(&p[0].to_le_bytes());
+                b.extend_from_slice(&p[1].to_le_bytes());
+            }
         }
         TileGeom::Lines(ls) => {
             b.push(1);
@@ -349,12 +379,17 @@ fn encode(b: &mut Vec<u8>, block_bits: u8, key: (u8, u8, u32, u32), f: &TileFeat
             }
         }
         TileGeom::Polygons(ps) => {
-            b.push(2);
-            put_u32(b, ps.len() as u32);
-            for rings in ps {
-                put_u32(b, rings.len() as u32);
-                for r in rings {
-                    put_pts(b, r);
+            const FULL_SQ: [[i32; 2]; 5] = [[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]];
+            if ps.len() == 1 && ps[0].len() == 1 && ps[0][0].as_slice() == FULL_SQ {
+                b.push(3);
+            } else {
+                b.push(2);
+                put_u32(b, ps.len() as u32);
+                for rings in ps {
+                    put_u32(b, rings.len() as u32);
+                    for r in rings {
+                        put_pts(b, r);
+                    }
                 }
             }
         }
@@ -406,11 +441,19 @@ fn decode(d: &[u8], pos: &mut usize, k: u8, face: u8, bx: u32, by: u32) -> Resul
     let layer = get_u8(d, pos)?;
     let props = get_u32(d, pos)?;
     let geom = match get_u8(d, pos)? {
-        0 => TileGeom::Point(get_pts(d, pos)?[0]),
+        0 => {
+            let raw = take(d, pos, 8)?;
+            TileGeom::Point([i32::from_le_bytes(raw[..4].try_into().unwrap()), i32::from_le_bytes(raw[4..].try_into().unwrap())])
+        }
+        4 => {
+            let raw = take(d, pos, 4)?;
+            TileGeom::Point([i16::from_le_bytes([raw[0], raw[1]]) as i32, i16::from_le_bytes([raw[2], raw[3]]) as i32])
+        }
         1 => {
             let n = get_u32(d, pos)?;
             TileGeom::Lines((0..n).map(|_| get_pts(d, pos)).collect::<Result<_>>()?)
         }
+        3 => TileGeom::Polygons(vec![vec![vec![[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]]]]),
         2 => {
             let n = get_u32(d, pos)?;
             TileGeom::Polygons(

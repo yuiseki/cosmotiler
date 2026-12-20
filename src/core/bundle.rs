@@ -417,25 +417,36 @@ impl FaceWriters {
         self.scratch.join(format!("face{face}-{}.tiles", std::process::id()))
     }
 
+    /// Compute a tile's PMTiles Hilbert ID on a worker thread so the single writer thread does not
+    /// have to compute it for 138M+ tiles.
+    pub fn tile_id(z: u8, x: u32, y: u32) -> Result<u64> {
+        Ok(TileId::from(TileCoord::new(z, x, y)?).value())
+    }
+
     /// Add a tile of a face: z = Norder, x = ix, y = iy.
     pub fn add(&mut self, face: u8, z: u8, x: u32, y: u32, data: &[u8]) -> Result<()> {
-        self.add_inner(face, z, x, y, None, data)
+        let id = Self::tile_id(z, x, y)?;
+        self.add_inner(face, id, z, x, y, None, data)
+    }
+
+    /// Add a tile with a precomputed `id` from [`Self::tile_id`].
+    pub fn add_with_id(&mut self, face: u8, id: u64, z: u8, x: u32, y: u32, data: &[u8]) -> Result<()> {
+        self.add_inner(face, id, z, x, y, None, data)
     }
 
     /// Add a tile backed by a long-lived `Arc<[u8]>` whose address `ptr_key` stays valid until
     /// `finish()`, allowing an O(1) pointer-keyed dedup hit before hashing bytes.
-    pub fn add_shared(&mut self, face: u8, z: u8, x: u32, y: u32, ptr_key: usize, data: &[u8]) -> Result<()> {
-        self.add_inner(face, z, x, y, Some(ptr_key), data)
+    pub fn add_shared(&mut self, face: u8, id: u64, z: u8, x: u32, y: u32, ptr_key: usize, data: &[u8]) -> Result<()> {
+        self.add_inner(face, id, z, x, y, Some(ptr_key), data)
     }
 
-    fn add_inner(&mut self, face: u8, z: u8, x: u32, y: u32, ptr_key: Option<usize>, data: &[u8]) -> Result<()> {
+    fn add_inner(&mut self, face: u8, id: u64, z: u8, x: u32, y: u32, ptr_key: Option<usize>, data: &[u8]) -> Result<()> {
         use std::io::Write;
         if !self.open.contains_key(&face) {
             let out = BufWriter::with_capacity(4 << 20, File::create(self.scratch_path(face))?);
             self.open.insert(face, Scratch { out, len: 0, tiles: vec![], dedup: TileDedupMap::default(), ptr_dedup: PtrDedupMap::default(), dedup_hits: 0 });
         }
         let s = self.open.get_mut(&face).unwrap();
-        let id = TileId::from(TileCoord::new(z, x, y)?).value();
         if let Some(pk) = ptr_key {
             if let Some(&(off, len)) = s.ptr_dedup.get(&pk) {
                 s.tiles.push((id, z, x, y, off, len));

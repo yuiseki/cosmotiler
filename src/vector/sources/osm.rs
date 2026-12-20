@@ -483,8 +483,9 @@ fn blocks_from<T: Send>(path: &Path, start: ByteOffset, f: impl Fn(&PrimitiveBlo
 }
 
 /// The file's data blocks, from `start` (or the beginning), in batches of [`BATCH`] decoded in
-/// parallel, a batch ahead of the caller on a thread of its own. The thread stops when the
-/// receiver is dropped.
+/// parallel, a batch ahead of the caller. Reading raw blobs from HDD runs on its own dedicated
+/// I/O thread decoupled from parallel zlib decompression so the HDD streams continuously without
+/// pausing for CPU decode or downstream processing.
 fn read_ahead(path: &Path, start: Option<ByteOffset>) -> Result<Receiver<Result<Vec<PrimitiveBlock>>>> {
     let mut file = File::open(path)?;
     if let Some(s) = start {
@@ -492,40 +493,58 @@ fn read_ahead(path: &Path, start: Option<ByteOffset>) -> Result<Receiver<Result<
     }
     let advise_file = file.try_clone()?;
     let reader = BlobReader::new(BufReader::with_capacity(4 << 20, file));
-    let (tx, rx) = sync_channel(1);
+    let (raw_tx, raw_rx) = sync_channel::<Result<(Vec<Blob>, u64)>>(2);
     std::thread::spawn(move || {
         let mut advise_file = advise_file;
-        let mut decode = |batch: &mut Vec<Blob>| -> Result<Vec<PrimitiveBlock>> {
-            let r = batch.par_iter().map(|b| b.to_primitiveblock()).collect::<std::result::Result<Vec<_>, _>>();
-            batch.clear();
-            // Drop already-read PBF prefix from page cache (staying 8 MiB behind BufReader) so
-            // sequential PBF reads do not evict `nodes.bin` from the cgroup page cache.
-            if let Ok(pos) = advise_file.stream_position() {
-                let evict_to = pos.saturating_sub(8 << 20);
-                if evict_to > 0 {
-                    advise_dontneed_prefix(&advise_file, evict_to as i64);
-                }
-            }
-            Ok(r?)
-        };
         let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
         for blob in reader {
             match blob {
                 Err(e) => {
-                    let _ = tx.send(Err(e.into()));
+                    let _ = raw_tx.send(Err(e.into()));
                     return;
                 }
                 Ok(b) if matches!(b.get_type(), BlobType::OsmData) => {
                     batch.push(b);
-                    if batch.len() == BATCH && tx.send(decode(&mut batch)).is_err() {
-                        return;
+                    if batch.len() == BATCH {
+                        let pos = advise_file.stream_position().unwrap_or(0);
+                        let out = std::mem::replace(&mut batch, Vec::with_capacity(BATCH));
+                        if raw_tx.send(Ok((out, pos))).is_err() {
+                            return;
+                        }
                     }
                 }
                 Ok(_) => {}
             }
         }
         if !batch.is_empty() {
-            let _ = tx.send(decode(&mut batch));
+            let pos = advise_file.stream_position().unwrap_or(0);
+            let _ = raw_tx.send(Ok((batch, pos)));
+        }
+    });
+    let advise_dec = File::open(path)?;
+    let (tx, rx) = sync_channel(1);
+    std::thread::spawn(move || {
+        for item in raw_rx {
+            match item {
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+                Ok((batch, pos)) => {
+                    let decoded = batch
+                        .par_iter()
+                        .map(|b| b.to_primitiveblock())
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map_err(anyhow::Error::from);
+                    let evict_to = pos.saturating_sub(8 << 20);
+                    if evict_to > 0 {
+                        advise_dontneed_prefix(&advise_dec, evict_to as i64);
+                    }
+                    if tx.send(decoded).is_err() {
+                        return;
+                    }
+                }
+            }
         }
     });
     Ok(rx)
@@ -917,17 +936,34 @@ pub fn read_schema_with(
                                 let t2 = Instant::now();
                                 pts.clear();
                                 pts.extend(raw.iter().map(|&[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7]));
-                                let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
-                                // Re-classify with computed polygon area / `at` only when the schema needs it.
-                                let made = if schema.needs_area_for(&made) {
-                                    let (m2, world, bbox) = if polys.is_empty() { (0.0, 0.0, 0.0) } else { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) };
-                                    schema.way_in(&t, Shape { area_world: world, bbox_world: bbox, at: pts.first().copied(), ..shape(m2) }, &rel_members)
-                                } else {
-                                    made
-                                };
-                                for (class, draw) in made {
-                                    let geom = drawn(draw, &pts, &polys);
+                                // Fast path for single-output ways that do not need area re-classification
+                                // (e.g. ~600M buildings and roads): avoids building and cloning an
+                                // intermediate `Vec<Polygon>`.
+                                if made.len() == 1 && !schema.needs_area_for(&made) {
+                                    let (class, draw) = made.into_iter().next().unwrap();
+                                    let geom = match draw {
+                                        Draw::Polygon => Geom::Area(vec![(ccw(pts.clone(), true), vec![])]),
+                                        Draw::Line => Geom::Line(pts.clone()),
+                                        Draw::Point => Geom::Point(pts[0]),
+                                        _ => {
+                                            let polys = vec![(ccw(pts.clone(), true), vec![])];
+                                            drawn(draw, &pts, &polys)
+                                        }
+                                    };
                                     fs.push(Feature { class, geom });
+                                } else {
+                                    let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
+                                    // Re-classify with computed polygon area / `at` only when the schema needs it.
+                                    let made = if schema.needs_area_for(&made) {
+                                        let (m2, world, bbox) = if polys.is_empty() { (0.0, 0.0, 0.0) } else { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) };
+                                        schema.way_in(&t, Shape { area_world: world, bbox_world: bbox, at: pts.first().copied(), ..shape(m2) }, &rel_members)
+                                    } else {
+                                        made
+                                    };
+                                    for (class, draw) in made {
+                                        let geom = drawn(draw, &pts, &polys);
+                                        fs.push(Feature { class, geom });
+                                    }
                                 }
                                 d_classify += t2.elapsed().as_nanos() as u64;
                             }

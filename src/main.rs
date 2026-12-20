@@ -335,7 +335,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     // adds them to the archives as they come (the archives sort tiles when they are finished).
     let t_par = Instant::now();
     let (writers, tiles, features, d_writers_add) = std::thread::scope(|sc| -> Result<_> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<(tiler::TileKey, TileBytes)>, usize)>(2 * rayon::current_num_threads());
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<(u64, tiler::TileKey, TileBytes)>, usize)>(2 * rayon::current_num_threads());
         let writer = sc.spawn(move || -> Result<_> {
             let mut writers = writers;
             let (mut tiles, mut features, mut d_add) = (0usize, 0usize, Duration::ZERO);
@@ -343,10 +343,10 @@ fn run_vector(args: &[String]) -> Result<()> {
                 let t_wa = Instant::now();
                 features += n;
                 tiles += enc.len();
-                for ((k, face, ix, iy), data) in enc {
+                for (tid, (k, face, ix, iy), data) in enc {
                     match &data {
-                        TileBytes::Shared(arc) => writers.add_shared(face, k, ix, iy, arc.as_ptr() as usize, arc.as_ref())?,
-                        TileBytes::Owned(v) => writers.add(face, k, ix, iy, v.as_slice())?,
+                        TileBytes::Shared(arc) => writers.add_shared(face, tid, k, ix, iy, arc.as_ptr() as usize, arc.as_ref())?,
+                        TileBytes::Owned(v) => writers.add_with_id(face, tid, k, ix, iy, v.as_slice())?,
                     }
                 }
                 d_add += t_wa.elapsed();
@@ -382,6 +382,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                     } else {
                         key
                     };
+                    let tid = bundle::FaceWriters::tile_id(key.0, key.2, key.3)?;
                     ns_tile_post.fetch_add(tp0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     // Ultra-fast path for single full-tile squares (ocean, land, forest, water).
                     if fs.len() == 1 {
@@ -402,7 +403,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                                 found
                             }) {
                                 tile_cache_hits.fetch_add(1, Ordering::Relaxed);
-                                return Ok(((key, TileBytes::Shared(hit)), count));
+                                return Ok(((tid, key, TileBytes::Shared(hit)), count));
                             }
                             let t2 = Instant::now();
                             let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
@@ -418,13 +419,13 @@ fn run_vector(args: &[String]) -> Result<()> {
                                     state.1.insert((layer, wk, p.clone()), Arc::clone(&arc));
                                 }
                             });
-                            return Ok(((key, TileBytes::Shared(arc)), count));
+                            return Ok(((tid, key, TileBytes::Shared(arc)), count));
                         }
                     }
                     if let Some(skey) = simple_tile_key(&fs, &tile_props) {
                         if let Some(hit) = TLS_SIMPLE_TILES.with(|c| c.borrow().get(&skey).cloned()) {
                             tile_cache_hits.fetch_add(1, Ordering::Relaxed);
-                            return Ok(((key, TileBytes::Shared(hit)), count));
+                            return Ok(((tid, key, TileBytes::Shared(hit)), count));
                         }
                         let t2 = Instant::now();
                         let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
@@ -439,7 +440,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                                 map.insert(skey, Arc::clone(&arc));
                             }
                         });
-                        return Ok(((key, TileBytes::Shared(arc)), count));
+                        return Ok(((tid, key, TileBytes::Shared(arc)), count));
                     }
                     let t2 = Instant::now();
                     let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
@@ -447,7 +448,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
                     ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    Ok(((key, TileBytes::Owned(gz)), count))
+                    Ok(((tid, key, TileBytes::Owned(gz)), count))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let n: usize = enc.iter().map(|(_, c)| *c).sum();
