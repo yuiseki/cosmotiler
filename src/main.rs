@@ -411,15 +411,21 @@ fn run_vector(args: &[String]) -> Result<()> {
                             let t3 = Instant::now();
                             let gz = bundle::gzip(&mlt)?;
                             ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                            let arc: Arc<[u8]> = Arc::from(gz);
-                            TLS_FULL_SQUARES.with(|c| {
+                            let cached = TLS_FULL_SQUARES.with(|c| {
                                 let mut state = c.borrow_mut();
-                                state.0 = Some((layer, wk, p.clone(), Arc::clone(&arc)));
                                 if state.1.len() < SIMPLE_TILE_CACHE_MAX {
+                                    let arc: Arc<[u8]> = Arc::from(gz.as_slice());
+                                    state.0 = Some((layer, wk, p.clone(), Arc::clone(&arc)));
                                     state.1.insert((layer, wk, p.clone()), Arc::clone(&arc));
+                                    Some(arc)
+                                } else {
+                                    None
                                 }
                             });
-                            return Ok(((tid, key, TileBytes::Shared(arc)), count));
+                            return match cached {
+                                Some(arc) => Ok(((tid, key, TileBytes::Shared(arc)), count)),
+                                None => Ok(((tid, key, TileBytes::Owned(gz)), count)),
+                            };
                         }
                     }
                     if let Some(skey) = simple_tile_key(&fs, &tile_props) {
@@ -433,14 +439,20 @@ fn run_vector(args: &[String]) -> Result<()> {
                         let t3 = Instant::now();
                         let gz = bundle::gzip(&mlt)?;
                         ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                        let arc: Arc<[u8]> = Arc::from(gz);
-                        TLS_SIMPLE_TILES.with(|c| {
+                        let cached = TLS_SIMPLE_TILES.with(|c| {
                             let mut map = c.borrow_mut();
                             if map.len() < SIMPLE_TILE_CACHE_MAX {
+                                let arc: Arc<[u8]> = Arc::from(gz.as_slice());
                                 map.insert(skey, Arc::clone(&arc));
+                                Some(arc)
+                            } else {
+                                None
                             }
                         });
-                        return Ok(((tid, key, TileBytes::Shared(arc)), count));
+                        return match cached {
+                            Some(arc) => Ok(((tid, key, TileBytes::Shared(arc)), count)),
+                            None => Ok(((tid, key, TileBytes::Owned(gz)), count)),
+                        };
                     }
                     let t2 = Instant::now();
                     let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
