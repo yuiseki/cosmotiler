@@ -44,7 +44,7 @@ struct SimpleTileKey {
     feats: Vec<(u8, TileGeom, Props)>,
 }
 
-const SIMPLE_TILE_CACHE_MAX: usize = 4096;
+const SIMPLE_TILE_CACHE_MAX: usize = 16384;
 
 const FULL_SQUARE_CCW: [[i32; 2]; 5] = [[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]];
 const FULL_SQUARE_XYZ_CW: [[i32; 2]; 5] = [[0, 4096], [0, 0], [4096, 0], [4096, 4096], [0, 4096]];

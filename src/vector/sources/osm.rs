@@ -81,43 +81,67 @@ struct Relation {
     inner: Vec<i64>,
 }
 
-/// Spills Pass-1 multipolygon [`Relation`]s to a temporary file in `cache` before Pass 2 starts,
-/// freeing their RAM for `nodes.bin` page cache, then streams them back in bounded chunks after
-/// Pass 2 finishes. The file is removed when dropped.
+/// Spills Pass-1 multipolygon [`Relation`]s to a temporary file in `cache` as Pass 1 streams
+/// through relation blocks (never holding all 7M+ relations in RAM at once), freeing RAM for
+/// `nodes.bin` page cache, then streams them back in bounded chunks after Pass 2 finishes.
 struct RelStore {
     path: PathBuf,
     count: usize,
 }
 
-impl RelStore {
-    fn write(cache: &Path, rels: &[Relation]) -> Result<Self> {
+struct RelWriter {
+    path: PathBuf,
+    w: BufWriter<File>,
+    count: usize,
+}
+
+impl RelWriter {
+    fn create(cache: &Path) -> Result<Self> {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         std::fs::create_dir_all(cache)?;
         let path = cache.join(format!("rels-{}-{n}.bin", std::process::id()));
-        let mut w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
+        let w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
+        Ok(RelWriter { path, w, count: 0 })
+    }
+
+    fn append(&mut self, rels: &[Relation]) -> Result<()> {
         for r in rels {
-            w.write_all(&(r.tags.len() as u32).to_le_bytes())?;
+            self.w.write_all(&(r.tags.len() as u32).to_le_bytes())?;
             for (k, v) in &r.tags {
-                w.write_all(&(k.len() as u32).to_le_bytes())?;
-                w.write_all(k.as_bytes())?;
-                w.write_all(&(v.len() as u32).to_le_bytes())?;
-                w.write_all(v.as_bytes())?;
+                self.w.write_all(&(k.len() as u32).to_le_bytes())?;
+                self.w.write_all(k.as_bytes())?;
+                self.w.write_all(&(v.len() as u32).to_le_bytes())?;
+                self.w.write_all(v.as_bytes())?;
             }
-            w.write_all(&(r.outer.len() as u32).to_le_bytes())?;
+            self.w.write_all(&(r.outer.len() as u32).to_le_bytes())?;
             for &id in &r.outer {
-                w.write_all(&id.to_le_bytes())?;
+                self.w.write_all(&id.to_le_bytes())?;
             }
-            w.write_all(&(r.inner.len() as u32).to_le_bytes())?;
+            self.w.write_all(&(r.inner.len() as u32).to_le_bytes())?;
             for &id in &r.inner {
-                w.write_all(&id.to_le_bytes())?;
+                self.w.write_all(&id.to_le_bytes())?;
             }
+            self.count += 1;
         }
-        w.flush()?;
-        if let Ok(file) = w.into_inner() {
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<RelStore> {
+        self.w.flush()?;
+        if let Ok(file) = self.w.into_inner() {
             advise_dontneed_prefix(&file, 0);
         }
-        Ok(RelStore { path, count: rels.len() })
+        Ok(RelStore { path: self.path, count: self.count })
+    }
+}
+
+impl RelStore {
+    #[cfg(test)]
+    fn write(cache: &Path, rels: &[Relation]) -> Result<Self> {
+        let mut w = RelWriter::create(cache)?;
+        w.append(rels)?;
+        w.finish()
     }
 
     fn len(&self) -> usize {
@@ -469,23 +493,9 @@ pub fn find_first_relation_offset(path: &Path) -> Result<Option<ByteOffset>> {
     find_first_relation_offset_fast(path, 64 * 1024 * 1024)
 }
 
-/// Decode `OsmData` blocks from `start` onwards in parallel and map each with `f`, in file order.
-fn blocks_from<T: Send>(path: &Path, start: ByteOffset, f: impl Fn(&PrimitiveBlock) -> T + Sync) -> Result<Vec<T>> {
-    let mut out = vec![];
-    let batches = read_ahead(path, Some(start))?;
-    let dropper = Dropper::new();
-    for decoded in batches {
-        let decoded = decoded?;
-        out.extend(decoded.par_iter().map(&f).collect::<Vec<T>>());
-        dropper.later(decoded);
-    }
-    Ok(out)
-}
-
 /// The file's data blocks, from `start` (or the beginning), in batches of [`BATCH`] decoded in
-/// parallel, a batch ahead of the caller. Reading raw blobs from HDD runs on its own dedicated
-/// I/O thread decoupled from parallel zlib decompression so the HDD streams continuously without
-/// pausing for CPU decode or downstream processing.
+/// parallel, a batch ahead of the caller on a thread of its own. The thread stops when the
+/// receiver is dropped.
 fn read_ahead(path: &Path, start: Option<ByteOffset>) -> Result<Receiver<Result<Vec<PrimitiveBlock>>>> {
     let mut file = File::open(path)?;
     if let Some(s) = start {
@@ -493,58 +503,40 @@ fn read_ahead(path: &Path, start: Option<ByteOffset>) -> Result<Receiver<Result<
     }
     let advise_file = file.try_clone()?;
     let reader = BlobReader::new(BufReader::with_capacity(4 << 20, file));
-    let (raw_tx, raw_rx) = sync_channel::<Result<(Vec<Blob>, u64)>>(2);
+    let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
         let mut advise_file = advise_file;
+        let mut decode = |batch: &mut Vec<Blob>| -> Result<Vec<PrimitiveBlock>> {
+            let r = batch.par_iter().map(|b| b.to_primitiveblock()).collect::<std::result::Result<Vec<_>, _>>();
+            batch.clear();
+            // Drop already-read PBF prefix from page cache (staying 8 MiB behind BufReader) so
+            // sequential PBF reads do not evict `nodes.bin` from the cgroup page cache.
+            if let Ok(pos) = advise_file.stream_position() {
+                let evict_to = pos.saturating_sub(8 << 20);
+                if evict_to > 0 {
+                    advise_dontneed_prefix(&advise_file, evict_to as i64);
+                }
+            }
+            Ok(r?)
+        };
         let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
         for blob in reader {
             match blob {
                 Err(e) => {
-                    let _ = raw_tx.send(Err(e.into()));
+                    let _ = tx.send(Err(e.into()));
                     return;
                 }
                 Ok(b) if matches!(b.get_type(), BlobType::OsmData) => {
                     batch.push(b);
-                    if batch.len() == BATCH {
-                        let pos = advise_file.stream_position().unwrap_or(0);
-                        let out = std::mem::replace(&mut batch, Vec::with_capacity(BATCH));
-                        if raw_tx.send(Ok((out, pos))).is_err() {
-                            return;
-                        }
+                    if batch.len() == BATCH && tx.send(decode(&mut batch)).is_err() {
+                        return;
                     }
                 }
                 Ok(_) => {}
             }
         }
         if !batch.is_empty() {
-            let pos = advise_file.stream_position().unwrap_or(0);
-            let _ = raw_tx.send(Ok((batch, pos)));
-        }
-    });
-    let advise_dec = File::open(path)?;
-    let (tx, rx) = sync_channel(1);
-    std::thread::spawn(move || {
-        for item in raw_rx {
-            match item {
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return;
-                }
-                Ok((batch, pos)) => {
-                    let decoded = batch
-                        .par_iter()
-                        .map(|b| b.to_primitiveblock())
-                        .collect::<std::result::Result<Vec<_>, _>>()
-                        .map_err(anyhow::Error::from);
-                    let evict_to = pos.saturating_sub(8 << 20);
-                    if evict_to > 0 {
-                        advise_dontneed_prefix(&advise_dec, evict_to as i64);
-                    }
-                    if tx.send(decoded).is_err() {
-                        return;
-                    }
-                }
-            }
+            let _ = tx.send(decode(&mut batch));
         }
     });
     Ok(rx)
@@ -669,61 +661,72 @@ pub fn read_schema_with(
     out: &mut Spill,
 ) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
-    // Pass 1: multipolygon relations that are areas (seek straight to relation blocks).
+    // Pass 1: multipolygon relations that are areas (seek straight to relation blocks), streaming
+    // directly into `RelWriter` per batch so 7M+ relations never accumulate in RAM at once.
     let t_p1 = Instant::now();
     let rel_start = find_first_relation_offset(path)?;
     stats.timings.pass1_seek = t_p1.elapsed();
     let t_p1_dec = Instant::now();
-    let per_block = match rel_start {
-        Some(start) => blocks_from(path, start, |block| {
-            let mut rels = vec![];
-            let mut read = vec![];
-            let mut n = 0u64;
-            for g in block.groups() {
-                for r in g.relations() {
-                    n += 1;
-                    let t = tags_of(r.tags());
-                    if schema.reads_members(&t) {
-                        let ways: Vec<(i64, Box<str>)> =
-                            r.members().filter(|m| m.member_type == RelMemberType::Way).map(|m| (m.member_id, Box::from(m.role().unwrap_or("")))).collect();
-                        let tags: Vec<(Box<str>, Box<str>)> = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
-                        read.push((r.id(), tags, ways));
-                    }
-                    if schema.relation(&t, Shape::polygon(0.0)).is_empty() {
-                        continue;
-                    }
-                    let (mut outer, mut inner) = (vec![], vec![]);
-                    for m in r.members() {
-                        if m.member_type == RelMemberType::Way {
-                            if m.role().unwrap_or("") == "inner" { inner.push(m.member_id) } else { outer.push(m.member_id) }
-                        }
-                    }
-                    let tags = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
-                    rels.push(Relation { tags, outer, inner });
-                }
-            }
-            (rels, read, n)
-        })?,
-        None => vec![],
-    };
-    let mut rels: Vec<Relation> = vec![];
+    let mut rel_writer = RelWriter::create(cache)?;
+    let mut member_ways: HashSet<i64> = HashSet::new();
     // Relations whose member ways the schema reads with them, and each way's relations and roles.
     let mut read_rels: Vec<(i64, Vec<(Box<str>, Box<str>)>)> = vec![];
     let mut way_rels: HashMap<i64, Vec<(u32, Box<str>)>> = HashMap::new();
-    for (r, read, n) in per_block {
-        rels.extend(r);
-        for (id, tags, ways) in read {
-            let i = read_rels.len() as u32;
-            read_rels.push((id, tags));
-            for (w, role) in ways {
-                way_rels.entry(w).or_default().push((i, role));
+    if let Some(start) = rel_start {
+        let batches = read_ahead(path, Some(start))?;
+        let dropper = Dropper::new();
+        for decoded in batches {
+            let decoded = decoded?;
+            let per_block: Vec<_> = decoded
+                .par_iter()
+                .map(|block| {
+                    let mut rels = vec![];
+                    let mut read = vec![];
+                    let mut n = 0u64;
+                    for g in block.groups() {
+                        for r in g.relations() {
+                            n += 1;
+                            let t = tags_of(r.tags());
+                            if schema.reads_members(&t) {
+                                let ways: Vec<(i64, Box<str>)> =
+                                    r.members().filter(|m| m.member_type == RelMemberType::Way).map(|m| (m.member_id, Box::from(m.role().unwrap_or("")))).collect();
+                                let tags: Vec<(Box<str>, Box<str>)> = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
+                                read.push((r.id(), tags, ways));
+                            }
+                            if schema.relation(&t, Shape::polygon(0.0)).is_empty() {
+                                continue;
+                            }
+                            let (mut outer, mut inner) = (vec![], vec![]);
+                            for m in r.members() {
+                                if m.member_type == RelMemberType::Way {
+                                    if m.role().unwrap_or("") == "inner" { inner.push(m.member_id) } else { outer.push(m.member_id) }
+                                }
+                            }
+                            let tags = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
+                            rels.push(Relation { tags, outer, inner });
+                        }
+                    }
+                    (rels, read, n)
+                })
+                .collect();
+            for (r, read, n) in per_block {
+                for rel in &r {
+                    member_ways.extend(rel.outer.iter().chain(&rel.inner).copied());
+                }
+                rel_writer.append(&r)?;
+                for (id, tags, ways) in read {
+                    let i = read_rels.len() as u32;
+                    read_rels.push((id, tags));
+                    for (w, role) in ways {
+                        way_rels.entry(w).or_default().push((i, role));
+                    }
+                }
+                stats.relations += n;
             }
+            dropper.later(decoded);
         }
-        stats.relations += n;
     }
-    let member_ways: HashSet<i64> = rels.iter().flat_map(|r| r.outer.iter().chain(&r.inner).copied()).collect();
-    let rel_store = RelStore::write(cache, &rels)?;
-    drop(rels);
+    let rel_store = rel_writer.finish()?;
     stats.timings.pass1_decode = t_p1_dec.elapsed();
     stats.timings.pass1_relations = t_p1.elapsed();
     eprintln!(
