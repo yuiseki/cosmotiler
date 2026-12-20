@@ -46,11 +46,11 @@ Same input PBF (Geofabrik 2026-04-23), 8 threads, 8 GB memory cap, `--tile-forma
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Cosmotiler CPU | Planetiler CPU | Output |
 |---|---|---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **24.6 s** | 1 min 41 s | **4.1x faster** | **2 min 07 s** | 13 min 08 s | 207 MB / 247 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 41 s** | 7 min 17 s | **4.3x faster** | **8 min 33 s** | 56 min 50 s | 1.24 GB / 1.39 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **21.4 s** | 1 min 41 s | **4.7x faster** | **1 min 59 s** | 13 min 08 s | 196 MB / 247 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 53 s** | 7 min 17 s | **3.9x faster** | **9 min 57 s** | 56 min 50 s | 1.17 GB / 1.39 GB |
 
 > [!NOTE]
-> Cosmotiler's OpenMapTiles output is **not yet fully compatible** with Planetiler's. Counting feature parts per layer (Cosmotiler / Planetiler) on Japan: most layers are within 0.98-1.06x (`poi`, `place`, `park`, `building`, `housenumber`, `mountain_peak`, `aerodrome_label`, `aeroway`, `landcover`, `transportation_name`), but `water` is 1.11x, `transportation` 1.16x, `boundary` 1.22x, `landuse` 1.40x, `water_name` 1.40x, and `waterway` 0.60x. The timings above compare tools that do not yet produce the same tiles.
+> Cosmotiler's OpenMapTiles output is **not yet fully compatible** with Planetiler's. It merges lines and polygons as Planetiler's profile does, and on Japan most layers come within 0.97-1.07x of Planetiler's feature parts (line layers within 0.97-1.00x of its line length), but: `water_name` has 0.74x the parts, as Cosmotiler does not read the lake centerlines Planetiler labels large lakes and bays along; `transportation_name` 0.92x, mostly long road names at zooms 6-9; and land cover does not merge wood by its number of points as Planetiler does at zooms 7-13 (1.06x).
 
 ### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
 
@@ -131,7 +131,7 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 <details>
 <summary>Schema details (OpenMapTiles & Protomaps sources and post-processing)</summary>
 
-- **OpenMapTiles**: Draws zooms 0-5 from Natural Earth (`--natural-earth DIR` with the 22 `ne_*.zip` files, read directly in pure Rust; `--natural-earth none` skips it) and ranks countries, states, and cities. Only records overlapping the PBF header bounds are read. Not yet fully compatible with Planetiler's OpenMapTiles output: on Kanto and Japan, `boundary`, `landuse`, `water_name`, `transportation`, and `waterway` differ by 10-60% in feature parts (see the benchmark note above).
+- **OpenMapTiles**: Draws zooms 0-5 from Natural Earth (`--natural-earth DIR` with the 22 `ne_*.zip` files, read directly in pure Rust; `--natural-earth none` skips it) and ranks countries, states, and cities. Only records overlapping the PBF header bounds are read. Lines and polygons are merged as in Planetiler's profile (`postProcess` of each layer). Not yet fully compatible with Planetiler's OpenMapTiles output: no lake centerlines for `water_name`, and a few merging details differ (see the benchmark note above).
 - **Protomaps**: Port of `protomaps/basemaps` 4.15.2 (BSD-3-Clause). Reads `--natural-earth natural_earth_vector.gpkg[.zip]`, `--landcover daylight-landcover.gpkg`, and `--qrank qrank.csv.gz` via Cosmotiler's pure-Rust GeoPackage reader (`src/vector/sources/gpkg.rs`); pass `none` to omit any source. Post-processing includes `LoopLineMerger` (`linemerge.rs`), `LinkSimplify` (drops off-ramps below z12), and `mergeNearbyPolygons` via `i_overlay` (`polymerge.rs`). Against Planetiler's Protomaps output on Monaco and Lake Superior, every layer is within 0.99-1.03x of the reference counts (remaining differences are mostly due to missing tile buffers; Overture Maps, Devanagari `pgf:` encodings, and `ref:*` place attributes are not implemented yet).
 - **Inspection tool**: `cargo run --release --example layer_stats -- <a.pmtiles> <b.pmtiles> [--length]` compares MLT and MVT archives by layer, zoom, and class.
 
