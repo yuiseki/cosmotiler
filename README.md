@@ -96,12 +96,16 @@ cargo build --release
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--min-zoom 4] [--max-zoom 14]
 
 # Imagery (single or multi-file GeoTIFF mosaic: Earth, Moon, Mars, etc.)
-./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--min-zoom 0] [--max-zoom 6] [--format webp]
+./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--min-zoom 0] [--max-zoom 6] [--format webp]
 ./target/release/cosmotiler imagery WAC_HAPKE_3BAND_*.TIF out/moon.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 ./target/release/cosmotiler imagery hrsc_globalmosaic.rgb.tif out/mars.pmtiles --min-zoom 0 --max-zoom 6 --format webp
+# EqualTiles A (experimental): HEALPix cut by authalic latitude on GRS80 (a directory of faces and index.json)
+./target/release/cosmotiler imagery earth_*.tif out/earth-a --projection healpix --latitude authalic --ellipsoid grs80 --min-zoom 0 --max-zoom 6 --format webp
 
 # DEM (Mapterhorn-compatible Terrarium lossless WebP, 512x512 default)
-./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512]
+./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--latitude geodetic|authalic] [--ellipsoid grs80|wgs84] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512]
+# EqualTiles A (experimental)
+./target/release/cosmotiler dem srtm.tif out/dem-a --projection healpix --latitude authalic --ellipsoid grs80 --min-zoom 0 --max-zoom 6
 ```
 
 <details>
