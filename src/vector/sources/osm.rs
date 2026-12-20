@@ -23,7 +23,7 @@ use crate::nodes::NodeStore;
 use crate::spill::Spill;
 use crate::schema::{Draw, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
 use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
-use crate::tiler::{Piece, pieces_of_sized, project_one_with};
+use crate::tiler::{Piece, pieces_of_buffered, project_one_with};
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -347,7 +347,8 @@ struct BlockOut {
 }
 
 /// Features to tile pieces, with properties deduplicated locally to the batch of features.
-fn cut_features(proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
+/// Each layer is cut with the schema's buffer around its tiles.
+fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     let mut seen: HashMap<&Props, u32> = HashMap::new();
     for f in features {
         let id = match seen.get(&f.class.props) {
@@ -362,7 +363,7 @@ fn cut_features(proj: &dyn crate::core::projection::TileProjection, features: &[
         let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
         for ff in &ffs {
-            o.pieces.extend(pieces_of_sized(ff, min, max, f.class.min_px));
+            o.pieces.extend(pieces_of_buffered(ff, min, max, f.class.min_px, schema.buffer_px(ff.layer)));
         }
     }
 }
@@ -567,7 +568,7 @@ pub fn read_schema_with(
                         }
                     }
                     let mut o = BlockOut::default();
-                    cut_features(proj, &places, min, max, &mut o);
+                    cut_features(schema, proj, &places, min, max, &mut o);
                     (v, o)
                 })
                 .collect();
@@ -698,7 +699,7 @@ pub fn read_schema_with(
                         }
                     }
                     let t3 = Instant::now();
-                    cut_features(proj, &fs, min, max, &mut o);
+                    cut_features(schema, proj, &fs, min, max, &mut o);
                     d_cut += t3.elapsed().as_nanos() as u64;
                     ns_lookup.fetch_add(d_lookup, std::sync::atomic::Ordering::Relaxed);
                     ns_classify.fetch_add(d_classify, std::sync::atomic::Ordering::Relaxed);
@@ -788,7 +789,7 @@ pub fn read_schema_with(
             .par_chunks(64)
             .map(|fs| {
                 let mut o = BlockOut::default();
-                cut_features(proj, fs, min, max, &mut o);
+                cut_features(schema, proj, fs, min, max, &mut o);
                 o
             })
             .collect();
@@ -843,7 +844,7 @@ pub fn read_schema_with(
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();
         let mut o = BlockOut::default();
-        cut_features(proj, &coast_feats, min, max, &mut o);
+        cut_features(schema, proj, &coast_feats, min, max, &mut o);
         stats.timings.late_cut += t_lc.elapsed();
         let t_ls = Instant::now();
         stats.across_faces += o.across_faces;

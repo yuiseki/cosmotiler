@@ -102,6 +102,11 @@ pub const LAYERS: [&str; 16] = [
     "aerodrome_label",
 ];
 
+/// Each layer's buffer around a tile in pixels of a 256-pixel tile, as `buffer_size` in the
+/// layers' YAML (planetiler-openmaptiles' generated `OpenMapTilesSchema`, BSD-3-Clause): labels
+/// that may stand out of their tile have wide ones.
+const BUFFER_PX: [f64; 16] = [4.0, 4.0, 4.0, 4.0, 64.0, 4.0, 4.0, 4.0, 4.0, 4.0, 256.0, 8.0, 256.0, 8.0, 64.0, 64.0];
+
 /// The number of a layer in [`LAYERS`].
 pub fn layer(name: &str) -> u8 {
     LAYERS.iter().position(|l| *l == name).unwrap_or_else(|| panic!("no OpenMapTiles layer {name:?}")) as u8
@@ -167,6 +172,9 @@ impl Schema for OpenMapTiles {
     }
     fn layers(&self) -> &'static [&'static str] {
         &LAYERS
+    }
+    fn buffer_px(&self, layer: u8) -> f64 {
+        BUFFER_PX[layer as usize]
     }
     fn node(&self, t: &[(&str, &str)]) -> Made {
         let mut out = vec![];

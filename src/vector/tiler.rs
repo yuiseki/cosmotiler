@@ -206,6 +206,13 @@ pub fn min_area_at(k: u8, min_px: Option<&[(u8, f64)]>) -> f64 {
 
 /// [`pieces_of`] with the feature's own minimum size below the highest zoom.
 pub fn pieces_of_sized<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>) -> impl Iterator<Item = Piece> + 'a {
+    pieces_of_buffered(f, min_order, max_order, min_px, 0.0)
+}
+
+/// [`pieces_of_sized`], with what lies within `buffer_px` pixels (of a 256-pixel tile, as
+/// Planetiler's `buffer_size`) outside a tile written into it too.
+pub fn pieces_of_buffered<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>, buffer_px: f64) -> impl Iterator<Item = Piece> + 'a {
+    let buffer = buffer_px * EXTENT / 256.0;
     (f.min.max(min_order)..=f.max.min(max_order)).flat_map(move |k| {
         let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
         // Lines by their length, and only when the class gives a size (Planetiler's
@@ -214,7 +221,7 @@ pub fn pieces_of_sized<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min
             Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
             None => None,
         };
-        cut_sized(f, k, min_area, min_length).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom }))
+        cut_buffered(f, k, min_area, min_length, buffer).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom }))
     })
 }
 
@@ -351,6 +358,13 @@ pub fn cut_with_min_area(f: &FaceFeature, k: u8, min_area: f64) -> Vec<(TileKey,
 /// grid), those shorter go and the rest are kept however small, as long as they round to two
 /// points; without, lines within a grid unit go.
 pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>) -> Vec<(TileKey, TileGeom)> {
+    cut_buffered(f, k, min_area, min_length, 0.0)
+}
+
+/// [`cut_sized`], with what lies within `m` units of the 4096 grid outside a tile (its buffer)
+/// written into that tile too, in the tile's coordinates (below 0 or above 4096). Tiles end at
+/// the face's edge: nothing is written across it.
+pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>, m: f64) -> Vec<(TileKey, TileGeom)> {
     let n = (1u64 << k) as f64;
     let s = n * EXTENT; // face units to pixels of Norder k
     let px = |p: &Pt| [p[0] * s, p[1] * s];
@@ -360,9 +374,12 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
     match &f.geom {
         FaceGeom::Point(p) => {
             let q = px(p);
-            let (ix, iy) = (tile_of(q[0]), tile_of(q[1]));
-            let g = [round(q[0] - ix as f64 * EXTENT), round(q[1] - iy as f64 * EXTENT)];
-            out.push(((k, f.face, ix, iy), TileGeom::Point(g)));
+            for iy in tile_of(q[1] - m)..=tile_of(q[1] + m) {
+                for ix in tile_of(q[0] - m)..=tile_of(q[0] + m) {
+                    let g = [round(q[0] - ix as f64 * EXTENT), round(q[1] - iy as f64 * EXTENT)];
+                    out.push(((k, f.face, ix, iy), TileGeom::Point(g)));
+                }
+            }
         }
         FaceGeom::Lines(lines) => {
             if lines.len() == 1 {
@@ -378,8 +395,8 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                     Some(m) if m > 0.0 && l.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum::<f64>() < m => return out,
                     _ => {}
                 }
-                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
-                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
+                let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
                 if ix0 == ix1 && iy0 == iy1 {
                     let r = tile_rect(ix0, iy0);
                     if b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1 {
@@ -392,7 +409,7 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                 }
                 for iy in iy0..=iy1 {
                     for ix in ix0..=ix1 {
-                        let r = tile_rect(ix, iy);
+                        let r = tile_rect_m(ix, iy, m);
                         let mut ls = vec![];
                         for piece in clip_line(&l, &r) {
                             let q = quantize(&piece, ix, iy);
@@ -420,8 +437,8 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                     Some(m) if m > 0.0 && l.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum::<f64>() < m => continue,
                     _ => {}
                 }
-                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
-                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
+                let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
                 if ix0 == ix1 && iy0 == iy1 {
                     let r = tile_rect(ix0, iy0);
                     if b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1 {
@@ -434,7 +451,7 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                 }
                 for iy in iy0..=iy1 {
                     for ix in ix0..=ix1 {
-                        let r = tile_rect(ix, iy);
+                        let r = tile_rect_m(ix, iy, m);
                         for piece in clip_line(&l, &r) {
                             let q = quantize(&piece, ix, iy);
                             if q.len() >= 2 {
@@ -485,8 +502,8 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                     }
                 }
                 let Some(b) = bbox(&o) else { return out };
-                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
-                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
+                let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
                 if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
                     let r = tile_rect(ix0, iy0);
                     if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
@@ -508,7 +525,7 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                     }
                 }
                 let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
-                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, &mut per);
+                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
                 for ((ix, iy), ps) in per {
                     out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
                 }
@@ -550,8 +567,8 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                     }
                 }
                 let Some(b) = bbox(&o) else { continue };
-                let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
-                let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+                let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
+                let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
                 if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
                     let r = tile_rect(ix0, iy0);
                     if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
@@ -561,7 +578,7 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
                         continue;
                     }
                 }
-                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, &mut per);
+                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
             }
             for ((ix, iy), ps) in per {
                 out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
@@ -578,28 +595,34 @@ pub const SUBDIVIDE_FROM: u64 = 5;
 /// cut into tiles and rounded, added to `per` by tile. Areas over `subdivide_from` tiles or more
 /// are split in halves along tile edges first, which must not change the result (tests compare).
 pub fn cut_area(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
-    let own = signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
-    let Some(b) = bbox(o) else { return };
-    cut_area_with_own(k, o, hs, own, b, subdivide_from, per);
+    cut_area_buffered(k, o, hs, subdivide_from, 0.0, per);
 }
 
-fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
+/// [`cut_area`], each tile with its buffer of `m` units of the grid (see [`cut_buffered`]).
+pub fn cut_area_buffered(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
+    let own = signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
+    let Some(b) = bbox(o) else { return };
+    cut_area_with_own(k, o, hs, own, b, subdivide_from, m, per);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
     let last = (1u32 << k) - 1;
     let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
-    let (ix0, ix1) = (tile_of(b.x0), tile_of(b.x1));
-    let (iy0, iy1) = (tile_of(b.y0), tile_of(b.y1));
+    let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
+    let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
     let tiles = (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
     if tiles < subdivide_from {
         for iy in iy0..=iy1 {
             for ix in ix0..=ix1 {
-                let r = tile_rect(ix, iy);
+                let r = tile_rect_m(ix, iy, m);
                 for (po, phs) in clip_polygon_of_area(o, hs, own, &r) {
                     push_tile_poly(per, ix, iy, &po, &phs);
                 }
             }
         }
     } else {
-        cut_polygon_subdivide(o, hs, own, ix0, ix1, iy0, iy1, per);
+        cut_polygon_subdivide(o, hs, own, ix0, ix1, iy0, iy1, m, per);
     }
 }
 
@@ -608,7 +631,12 @@ fn round(v: f64) -> i32 {
 }
 
 fn tile_rect(ix: u32, iy: u32) -> Rect {
-    Rect { x0: ix as f64 * EXTENT, y0: iy as f64 * EXTENT, x1: (ix + 1) as f64 * EXTENT, y1: (iy + 1) as f64 * EXTENT }
+    tile_rect_m(ix, iy, 0.0)
+}
+
+/// A tile with its buffer of `m` units around it.
+fn tile_rect_m(ix: u32, iy: u32, m: f64) -> Rect {
+    Rect { x0: ix as f64 * EXTENT - m, y0: iy as f64 * EXTENT - m, x1: (ix + 1) as f64 * EXTENT + m, y1: (iy + 1) as f64 * EXTENT + m }
 }
 
 fn span_rect(ix0: u32, ix1: u32, iy0: u32, iy1: u32) -> Rect {
@@ -645,6 +673,7 @@ fn is_full_rect_area(area: f64, r: &Rect) -> bool {
 /// Sutherland-Hodgman clipping, and run the bridge-free tile clipper only at single-tile leaves.
 /// Completely empty or hole-covered sub-rectangles are pruned in O(1), and completely covered
 /// hole-free rectangles emit full-tile squares without further clipping.
+#[allow(clippy::too_many_arguments)]
 fn cut_polygon_subdivide(
     outer: &[Pt],
     holes: &[Vec<Pt>],
@@ -653,12 +682,13 @@ fn cut_polygon_subdivide(
     ix1: u32,
     iy0: u32,
     iy1: u32,
+    m: f64,
     per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>,
 ) {
     let nx = ix1 - ix0 + 1;
     let ny = iy1 - iy0 + 1;
     if nx == 1 && ny == 1 {
-        let r = tile_rect(ix0, iy0);
+        let r = tile_rect_m(ix0, iy0, m);
         let res = clip_polygon_of_area(outer, holes, own, &r);
         for (po, phs) in res {
             push_tile_poly(per, ix0, iy0, &po, &phs);
@@ -677,7 +707,9 @@ fn cut_polygon_subdivide(
     };
 
     let clip_half = |above: bool, (hx0, hx1, hy0, hy1): (u32, u32, u32, u32), out: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>| {
-        let po = clip_ring_halfplane(outer, axis, split, above);
+        // Each half keeps the buffer of the tiles along the split: the halves overlap by 2m.
+        let at = if above { split - m } else { split + m };
+        let po = clip_ring_halfplane(outer, axis, at, above);
         if po.is_empty() {
             return;
         }
@@ -686,9 +718,10 @@ fn cut_polygon_subdivide(
             return;
         }
         let hr = span_rect(hx0, hx1, hy0, hy1);
+        let hr = Rect { x0: hr.x0 - m, y0: hr.y0 - m, x1: hr.x1 + m, y1: hr.y1 + m };
         let mut phs = Vec::new();
         for h in holes {
-            let ch = clip_ring_halfplane(h, axis, split, above);
+            let ch = clip_ring_halfplane(h, axis, at, above);
             if ch.is_empty() {
                 continue;
             }
@@ -703,7 +736,8 @@ fn cut_polygon_subdivide(
             phs.push(ch);
         }
         if phs.is_empty() && o_area > 0.0 && is_rect(&po, o_area, &hr) {
-            let full = vec![[0, 0], [EXTENT as i32, 0], [EXTENT as i32, EXTENT as i32], [0, EXTENT as i32], [0, 0]];
+            let (lo, hi) = (-(m.round() as i32), EXTENT as i32 + m.round() as i32);
+            let full = vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi], [lo, lo]];
             for iy in hy0..=hy1 {
                 for ix in hx0..=hx1 {
                     out.entry((ix, iy)).or_default().push(vec![full.clone()]);
@@ -712,14 +746,14 @@ fn cut_polygon_subdivide(
             return;
         }
         let Some(pb) = bbox(&po) else { return };
-        let px0 = ((pb.x0 / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
-        let px1 = ((pb.x1 / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
-        let py0 = ((pb.y0 / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
-        let py1 = ((pb.y1 / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
+        let px0 = (((pb.x0 - m) / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
+        let px1 = (((pb.x1 + m) / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
+        let py0 = (((pb.y0 - m) / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
+        let py1 = (((pb.y1 + m) / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
         // The whole polygon's area, not this half's: the tile clipper's check (a piece no larger than
         // the polygon) must not depend on how the polygon was split. A ring that crosses itself can
         // leave a half with a net area of nothing or less, and area the tile clipper keeps.
-        cut_polygon_subdivide(&po, &phs, own, px0, px1, py0, py1, out);
+        cut_polygon_subdivide(&po, &phs, own, px0, px1, py0, py1, m, out);
     };
 
     if (nx as u64) * (ny as u64) >= 64 {

@@ -1,0 +1,181 @@
+//! A tile's buffer: what lies within a margin outside the tile is written into it too, as
+//! Planetiler does with each layer's `buffer_size` (in pixels of a 256-pixel tile). Renderers need
+//! it so that an icon or a label near the edge is not cut, and lines and areas meet across tiles.
+
+use cosmotiler::openmaptiles::layer;
+use cosmotiler::schema::{self, Schema};
+use cosmotiler::tiler::{self, EXTENT, FaceFeature, FaceGeom, TileGeom, cut_area, cut_area_buffered, cut_buffered};
+use std::collections::BTreeMap;
+
+const K: u8 = 4;
+/// One tile of Norder 4 in face units.
+const T: f64 = 1.0 / 16.0;
+/// A unit of a tile's 4096 grid at Norder 4, in face units.
+const U: f64 = T / EXTENT;
+/// 4 pixels of a 256-pixel tile, in units of the 4096 grid.
+const B4: f64 = 64.0;
+
+fn feature(geom: FaceGeom) -> FaceFeature {
+    FaceFeature { face: 0, layer: 0, props: 0, min: K, max: K, geom }
+}
+
+fn tiles(pieces: &[((u8, u8, u32, u32), TileGeom)]) -> Vec<(u32, u32)> {
+    let mut t: Vec<(u32, u32)> = pieces.iter().map(|((_, _, x, y), _)| (*x, *y)).collect();
+    t.sort();
+    t
+}
+
+#[test]
+fn a_point_near_an_edge_goes_into_the_neighbour_too() {
+    // 10 units left of the edge between tiles 5 and 6, in the middle of row 3.
+    let f = feature(FaceGeom::Point([6.0 * T - 10.0 * U, 3.5 * T]));
+    assert_eq!(tiles(&cut_buffered(&f, K, 0.0, None, 0.0)), vec![(5, 3)]);
+    let got = cut_buffered(&f, K, 0.0, None, B4);
+    assert_eq!(tiles(&got), vec![(5, 3), (6, 3)]);
+    for ((_, _, x, _), g) in &got {
+        let TileGeom::Point(p) = g else { panic!("{g:?}") };
+        assert_eq!(p[0], if *x == 5 { 4086 } else { -10 });
+        assert_eq!(p[1], 2048);
+    }
+}
+
+#[test]
+fn a_point_near_a_corner_goes_into_three_neighbours() {
+    let f = feature(FaceGeom::Point([6.0 * T + 5.0 * U, 4.0 * T - 7.0 * U]));
+    assert_eq!(tiles(&cut_buffered(&f, K, 0.0, None, B4)), vec![(5, 3), (5, 4), (6, 3), (6, 4)]);
+}
+
+#[test]
+fn a_point_away_from_edges_and_the_face_edge_stay_alone() {
+    let f = feature(FaceGeom::Point([5.5 * T, 3.5 * T]));
+    assert_eq!(tiles(&cut_buffered(&f, K, 0.0, None, B4)), vec![(5, 3)]);
+    // No tile beyond the face's edge.
+    let f = feature(FaceGeom::Point([3.0 * U, 3.0 * U]));
+    assert_eq!(tiles(&cut_buffered(&f, K, 0.0, None, B4)), vec![(0, 0)]);
+}
+
+#[test]
+fn a_line_is_cut_at_the_buffer_not_at_the_edge() {
+    let y = 3.5 * T;
+    let f = feature(FaceGeom::Lines(vec![vec![[5.5 * T, y], [6.5 * T, y]]]));
+    let got = cut_buffered(&f, K, 0.0, None, B4);
+    assert_eq!(tiles(&got), vec![(5, 3), (6, 3)]);
+    for ((_, _, x, _), g) in &got {
+        let TileGeom::Lines(ls) = g else { panic!("{g:?}") };
+        assert_eq!(ls.len(), 1);
+        let xs: Vec<i32> = ls[0].iter().map(|p| p[0]).collect();
+        assert_eq!(xs, if *x == 5 { vec![2048, 4160] } else { vec![-64, 2048] });
+    }
+    // A line that stops within the buffer reaches the neighbour; one that stops short does not.
+    let near = feature(FaceGeom::Lines(vec![vec![[5.5 * T, y], [6.0 * T - 20.0 * U, y]]]));
+    assert_eq!(tiles(&cut_buffered(&near, K, 0.0, None, B4)), vec![(5, 3), (6, 3)]);
+    let far = feature(FaceGeom::Lines(vec![vec![[5.5 * T, y], [6.0 * T - 100.0 * U, y]]]));
+    assert_eq!(tiles(&cut_buffered(&far, K, 0.0, None, B4)), vec![(5, 3)]);
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+    // Counter-clockwise in a y-down grid as the tiler takes outer rings.
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+}
+
+fn bounds(rings: &[Vec<[i32; 2]>]) -> [i32; 4] {
+    let r = &rings[0];
+    [r.iter().map(|p| p[0]).min().unwrap(), r.iter().map(|p| p[1]).min().unwrap(), r.iter().map(|p| p[0]).max().unwrap(), r.iter().map(|p| p[1]).max().unwrap()]
+}
+
+#[test]
+fn a_polygon_over_many_tiles_fills_each_with_its_buffer() {
+    // 2..9 x 2..9 tiles: split in halves first; the tiles inside are whole, buffer included.
+    let o = rect(2.0 * T, 2.0 * T, 10.0 * T, 10.0 * T);
+    let f = feature(FaceGeom::Polygons(vec![(o.clone(), vec![])]));
+    let got = cut_buffered(&f, K, 0.0, None, B4);
+    let by: BTreeMap<(u32, u32), Vec<[i32; 4]>> = got.iter().fold(BTreeMap::new(), |mut m, ((_, _, x, y), g)| {
+        let TileGeom::Polygons(ps) = g else { panic!("{g:?}") };
+        m.entry((*x, *y)).or_default().extend(ps.iter().map(|p| bounds(p)));
+        m
+    });
+    // The tiles around it hold the 64-unit strip of it that lies in their buffer.
+    assert_eq!(by.keys().next(), Some(&(1, 1)));
+    assert_eq!(by.keys().last(), Some(&(10, 10)));
+    assert_eq!(by[&(5, 5)], vec![[-64, -64, 4160, 4160]]);
+    assert_eq!(by[&(2, 5)], vec![[0, -64, 4160, 4160]]);
+    assert_eq!(by[&(1, 5)], vec![[4096, -64, 4160, 4160]]);
+    assert_eq!(by[&(1, 1)], vec![[4096, 4096, 4160, 4160]]);
+    assert_eq!(by.len(), 10 * 10);
+}
+
+#[test]
+fn splitting_in_halves_first_does_not_change_the_buffered_tiles() {
+    // An L-shaped area with a hole, cut tile by tile and split in halves first.
+    let o = vec![[0.13, 0.14], [0.52, 0.14], [0.52, 0.31], [0.30, 0.31], [0.30, 0.55], [0.13, 0.55], [0.13, 0.14]];
+    let h = vec![[0.17, 0.2], [0.17, 0.4], [0.24, 0.4], [0.24, 0.2], [0.17, 0.2]];
+    let px = |r: &[[f64; 2]]| r.iter().map(|p| [p[0] * 16.0 * EXTENT, p[1] * 16.0 * EXTENT]).collect::<Vec<_>>();
+    let (o, h) = (px(&o), px(&h));
+    let area = |per: &BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>| -> BTreeMap<(u32, u32), i64> {
+        per.iter()
+            .map(|(k, ps)| {
+                let a: i64 = ps.iter().flat_map(|p| p.iter()).map(|r| r.windows(2).map(|w| w[0][0] as i64 * w[1][1] as i64 - w[1][0] as i64 * w[0][1] as i64).sum::<i64>()).sum();
+                (*k, a)
+            })
+            .collect()
+    };
+    let (mut direct, mut split) = (BTreeMap::new(), BTreeMap::new());
+    cut_area_buffered(K, &o, std::slice::from_ref(&h), u64::MAX, B4, &mut direct);
+    cut_area_buffered(K, &o, std::slice::from_ref(&h), 5, B4, &mut split);
+    assert_eq!(area(&direct), area(&split));
+    // Without a buffer, as before.
+    let (mut plain, mut zero) = (BTreeMap::new(), BTreeMap::new());
+    cut_area(K, &o, std::slice::from_ref(&h), 5, &mut plain);
+    cut_area_buffered(K, &o, std::slice::from_ref(&h), 5, 0.0, &mut zero);
+    assert_eq!(plain, zero);
+    // The buffers overlap, so the tiles together cover more than the area once.
+    assert!(area(&direct).values().sum::<i64>() > area(&plain).values().sum::<i64>());
+}
+
+#[test]
+fn a_small_polygon_near_an_edge_shows_in_the_neighbour() {
+    let o = rect(6.0 * T - 40.0 * U, 3.5 * T, 6.0 * T - 8.0 * U, 3.5 * T + 32.0 * U);
+    let f = feature(FaceGeom::Polygons(vec![(o, vec![])]));
+    assert_eq!(tiles(&cut_buffered(&f, K, 0.0, None, 0.0)), vec![(5, 3)]);
+    let got = cut_buffered(&f, K, 0.0, None, B4);
+    assert_eq!(tiles(&got), vec![(5, 3), (6, 3)]);
+}
+
+#[test]
+fn pieces_take_the_buffer_in_pixels_of_a_256_pixel_tile() {
+    let mut f = feature(FaceGeom::Point([6.0 * T - 100.0 * U, 3.5 * T]));
+    f.min = 0;
+    let at = |px: f64| tiler::pieces_of_buffered(&f, K, K, None, px).count();
+    assert_eq!(at(4.0), 1);
+    assert_eq!(at(8.0), 2);
+}
+
+#[test]
+fn openmaptiles_buffers_are_planetilers() {
+    let s: &dyn Schema = schema::by_name("openmaptiles").unwrap();
+    for (l, px) in [
+        ("water", 4.0),
+        ("waterway", 4.0),
+        ("landcover", 4.0),
+        ("landuse", 4.0),
+        ("mountain_peak", 64.0),
+        ("park", 4.0),
+        ("boundary", 4.0),
+        ("aeroway", 4.0),
+        ("transportation", 4.0),
+        ("building", 4.0),
+        ("water_name", 256.0),
+        ("transportation_name", 8.0),
+        ("place", 256.0),
+        ("housenumber", 8.0),
+        ("poi", 64.0),
+        ("aerodrome_label", 64.0),
+    ] {
+        assert_eq!(s.buffer_px(layer(l)), px, "{l}");
+    }
+    // Other schemas keep tiles without a buffer, as they have been.
+    for name in ["shortbread", "protomaps"] {
+        let s = schema::by_name(name).unwrap();
+        assert!((0..s.layers().len() as u8).all(|l| s.buffer_px(l) == 0.0), "{name}");
+    }
+}

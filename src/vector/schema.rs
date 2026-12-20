@@ -136,6 +136,12 @@ pub trait Schema: Sync {
     fn name(&self) -> &'static str;
     /// The layers, in the order they are written into a tile; a class's layer is its index here.
     fn layers(&self) -> &'static [&'static str];
+    /// How far outside a tile the features of a layer are written into it too, in pixels of a
+    /// 256-pixel tile (Planetiler's `buffer_size`); none by default.
+    fn buffer_px(&self, layer: u8) -> f64 {
+        let _ = layer;
+        0.0
+    }
     /// What a node gives.
     fn node(&self, tags: &[(&str, &str)]) -> Made;
     /// What a node gives, knowing where it is (longitude, latitude); [`Schema::node`] by default.
