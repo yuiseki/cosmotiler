@@ -2,6 +2,33 @@
 //! Norder simplify, cut at the tile edges and round to the tile's integer grid (y up).
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 use anyhow::Result;
 use rayon::prelude::*;
@@ -231,18 +258,27 @@ pub fn group<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> Tile
     // distinct set. Above the zoom where the last attribute starts, the set no longer changes.
     let mut table: Vec<Props> = vec![];
     let mut ids: HashMap<Props, u32> = HashMap::new();
-    let mut full: HashMap<u32, Props> = HashMap::new();
-    let mut at: HashMap<(u32, u8), u32> = HashMap::new();
+    let mut full: FastMap<u32, Props> = FastMap::default();
+    let mut at: FastMap<(u32, u8), u32> = FastMap::default();
     for (key, f) in pieces.iter_mut() {
-        let p = full.entry(f.props).or_insert_with(|| props.get_props(f.props));
+        let orig = f.props;
+        if let Some(&id) = at.get(&(orig, key.0)) {
+            f.props = id;
+            continue;
+        }
+        let p = full.entry(orig).or_insert_with(|| props.get_props(orig));
         let z = key.0.min(p.last_change());
-        f.props = *at.entry((f.props, z)).or_insert_with(|| {
+        let id = *at.entry((orig, z)).or_insert_with(|| {
             let q = p.at(z);
             *ids.entry(q.clone()).or_insert_with(|| {
                 table.push(q);
                 (table.len() - 1) as u32
             })
         });
+        if z != key.0 {
+            at.insert((orig, key.0), id);
+        }
+        f.props = id;
     }
     pieces.par_sort_by_key(|(key, _)| *key);
     let mut groups: Vec<(TileKey, Vec<TileFeature>)> = vec![];
@@ -258,6 +294,9 @@ pub fn group<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> Tile
 
 /// Features of one tile with the same layer and properties become one.
 pub fn merge(fs: Vec<TileFeature>) -> Vec<TileFeature> {
+    if fs.len() <= 1 {
+        return fs;
+    }
     let mut lines: BTreeMap<(u8, u32), Vec<Vec<[i32; 2]>>> = BTreeMap::new();
     let mut polys: BTreeMap<(u8, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
     let mut out = vec![];

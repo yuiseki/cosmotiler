@@ -731,7 +731,7 @@ pub fn read_schema_with(
     stats.timings.pass2_setup = t_setup.elapsed();
     let mut last_log = Instant::now();
     const LOG_EVERY: Duration = Duration::from_secs(30);
-    let (mut interner, coast_writer, members, mut b) = std::thread::scope(|sc| -> Result<_> {
+    let (interner, coast_writer, members, mut b) = std::thread::scope(|sc| -> Result<_> {
         let (ntx, nrx) = sync_channel::<Vec<(i64, i32, i32)>>(4);
         let nodes_h = sc.spawn(move || -> Result<(NodeStore, Rect)> {
             let mut w = node_writer;
@@ -992,54 +992,84 @@ pub fn read_schema_with(
     );
 
     // Relations, streamed back from disk in bounded chunks so assembled geometries do not
-    // accumulate in RAM on planet builds.
+    // accumulate in RAM on planet builds. Spilling overlaps on a dedicated thread so
+    // `late_assemble` + `late_cut` never block on `intern_and_spill`.
     const REL_CHUNK: usize = 4096;
-    rel_store.read_chunks(REL_CHUNK, |chunk| {
-        let t_la = Instant::now();
-        let assembled: Vec<Option<Vec<Feature>>> = chunk
-            .par_iter()
-            .map(|r| {
-                // As Planetiler: the rings that close, of the member ways in the file whatever
-                // their roles, nested by what holds what.
-                let ways = r.outer.iter().chain(&r.inner).filter_map(|&id| members.get(id)).collect();
-                let polys: Vec<Polygon> = group_rings(assemble_closed(ways));
-                // No outer ring that closes (none of its ways in the file, say): nothing to draw.
-                if polys.is_empty() {
-                    return None;
+    let mut interner = std::thread::scope(|sc| -> Result<PropsInterner> {
+        let (ltx, lrx) = sync_channel::<Vec<BlockOut>>(2);
+        let spill_to = &mut *out;
+        let mut interner = interner;
+        let late_spill_h = sc.spawn(move || -> Result<PropsInterner> {
+            for outs in lrx {
+                for o in outs {
+                    intern_and_spill(&mut interner, o.pieces, o.props, spill_to)?;
                 }
-                let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
-                let (area, world, bbox) = if schema.measures_area() { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) } else { (0.0, 0.0, 0.0) };
-                let made = schema.relation(&t, Shape { area_world: world, bbox_world: bbox, at: polys[0].0.first().copied(), ..Shape::polygon(area) });
-                Some(made.into_iter().map(|(class, draw)| Feature { geom: drawn(draw, &polys[0].0, &polys), class }).collect())
-            })
-            .collect();
-        let mut batch_feats = Vec::with_capacity(assembled.len());
-        for f in assembled {
-            match f {
-                Some(feats) => batch_feats.extend(feats),
-                None => stats.broken_relations += 1,
             }
-        }
-        stats.timings.late_assemble += t_la.elapsed();
+            Ok(interner)
+        });
+        let mut ltx = Some(ltx);
+        let mut late_spill_h = Some(late_spill_h);
+        let res = rel_store.read_chunks(REL_CHUNK, |chunk| {
+            let t_la = Instant::now();
+            let assembled: Vec<Option<Vec<Feature>>> = chunk
+                .par_iter()
+                .map(|r| {
+                    // As Planetiler: the rings that close, of the member ways in the file whatever
+                    // their roles, nested by what holds what.
+                    let ways = r.outer.iter().chain(&r.inner).filter_map(|&id| members.get(id)).collect();
+                    let polys: Vec<Polygon> = group_rings(assemble_closed(ways));
+                    // No outer ring that closes (none of its ways in the file, say): nothing to draw.
+                    if polys.is_empty() {
+                        return None;
+                    }
+                    let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
+                    let (area, world, bbox) = if schema.measures_area() { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) } else { (0.0, 0.0, 0.0) };
+                    let made = schema.relation(&t, Shape { area_world: world, bbox_world: bbox, at: polys[0].0.first().copied(), ..Shape::polygon(area) });
+                    Some(made.into_iter().map(|(class, draw)| Feature { geom: drawn(draw, &polys[0].0, &polys), class }).collect())
+                })
+                .collect();
+            let mut batch_feats = Vec::with_capacity(assembled.len());
+            for f in assembled {
+                match f {
+                    Some(feats) => batch_feats.extend(feats),
+                    None => stats.broken_relations += 1,
+                }
+            }
+            stats.timings.late_assemble += t_la.elapsed();
 
-        let t_lc = Instant::now();
-        let outs: Vec<BlockOut> = batch_feats
-            .par_chunks(64)
-            .map(|fs| {
-                let mut o = BlockOut::default();
-                cut_features(schema, proj, fs, min, max, &mut o);
-                o
-            })
-            .collect();
-        stats.timings.late_cut += t_lc.elapsed();
+            let t_lc = Instant::now();
+            let outs: Vec<BlockOut> = batch_feats
+                .par_chunks(64)
+                .map(|fs| {
+                    let mut o = BlockOut::default();
+                    cut_features(schema, proj, fs, min, max, &mut o);
+                    o
+                })
+                .collect();
+            stats.timings.late_cut += t_lc.elapsed();
 
+            let t_ls = Instant::now();
+            for o in &outs {
+                stats.across_faces += o.across_faces;
+            }
+            if ltx.as_ref().unwrap().send(outs).is_err() {
+                return Err(match joined(late_spill_h.take().unwrap()) {
+                    Err(e) => e,
+                    Ok(_) => anyhow::anyhow!("the late spill thread stopped"),
+                });
+            }
+            stats.timings.late_spill += t_ls.elapsed();
+            Ok(())
+        });
         let t_ls = Instant::now();
-        for o in outs {
-            stats.across_faces += o.across_faces;
-            intern_and_spill(&mut interner, o.pieces, o.props, out)?;
-        }
+        drop(ltx.take());
+        let interner = match late_spill_h.take() {
+            Some(h) => joined(h),
+            None => Err(anyhow::anyhow!("the late spill thread stopped")),
+        };
         stats.timings.late_spill += t_ls.elapsed();
-        Ok(())
+        res?;
+        interner
     })?;
     let t_lf = Instant::now();
     drop(rel_store);
@@ -1053,7 +1083,9 @@ pub fn read_schema_with(
         stats.header_bounds = Some(h);
         b = h;
     }
-    // Land and sea from the coastlines, as the schema draws them.
+    // Land and sea from the coastlines, as the schema draws them. Split large polygon collections
+    // into individual features so `cut_features` parallelizes across all threads (identical output
+    // because `tiler::merge` merges polygons with identical `(layer, props)` per tile).
     let coast_feats = if b.x0 <= b.x1 {
         let coastline = coast_writer.read_all()?;
         stats.coastlines = coastline.len() as u64;
@@ -1063,14 +1095,20 @@ pub fn read_schema_with(
         let (land, inside) = crate::coast::land_counted(coastline, &b, crate::coast::GAP);
         stats.coast_ends_inside = inside as u64;
         let mut fs = vec![];
-        if let (Some(class), true) = (schema.ocean(), any_coast) {
-            let water = crate::coast::water_from(chains, &land, &b, crate::coast::GAP);
-            if !water.is_empty() {
-                fs.push(Feature { class, geom: Geom::Area(water) });
+        let water = if schema.ocean().is_some() && any_coast {
+            crate::coast::water_from(chains, &land, &b, crate::coast::GAP)
+        } else {
+            vec![]
+        };
+        if let Some(class) = schema.land() {
+            for poly in land {
+                fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
             }
         }
-        if let Some(class) = schema.land() {
-            fs.insert(0, Feature { class, geom: Geom::Area(land) });
+        if let (Some(class), true) = (schema.ocean(), any_coast) {
+            for poly in water {
+                fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
+            }
         }
         fs
     } else {
@@ -1081,12 +1119,20 @@ pub fn read_schema_with(
     stats.timings.late_assemble += t_la.elapsed();
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();
-        let mut o = BlockOut::default();
-        cut_features(schema, proj, &coast_feats, min, max, &mut o);
+        let outs: Vec<BlockOut> = coast_feats
+            .par_chunks(32)
+            .map(|fs| {
+                let mut o = BlockOut::default();
+                cut_features(schema, proj, fs, min, max, &mut o);
+                o
+            })
+            .collect();
         stats.timings.late_cut += t_lc.elapsed();
         let t_ls = Instant::now();
-        stats.across_faces += o.across_faces;
-        intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+        for o in outs {
+            stats.across_faces += o.across_faces;
+            intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+        }
         stats.timings.late_spill += t_ls.elapsed();
     }
     let t_pt = Instant::now();

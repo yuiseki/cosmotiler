@@ -18,9 +18,11 @@ use memmap2::{Advice, Mmap};
 
 use crate::geom::Pt;
 
-// Up to 8 x 64-ID chunks per page so header + delta-compressed coordinates stay within a single
-// 4 KB OS page under random mmap lookups.
-const MAX_CHUNKS_PER_PAGE: usize = 8;
+// Pack as many 64-ID chunks as fit into a single 4 KB OS page (4096-byte aligned) so no chunk
+// header or payload ever straddles two 4 KB OS pages under random mmap lookups.
+const OS_PAGE_BYTES: usize = 4096;
+const CHUNK_HEADER_BYTES: usize = 4 + 8 + 2; // delta (u32) + mask (u64) + byte_offset (u16)
+const MAX_CHUNKS_PER_PAGE: usize = 32;
 
 #[inline]
 fn encode_zigzag_varint(v: i32, out: &mut Vec<u8>) {
@@ -56,8 +58,8 @@ pub struct NodeWriter {
     path: PathBuf,
     out: Option<BufWriter<File>>,
     done: bool,
-    index: Vec<(i64, u64)>,
-    byte_offset: u64,
+    /// First chunk ID of each 4 KB OS-aligned page; page `i` starts at byte offset `i << 12`.
+    index: Vec<i64>,
     count: u64,
     last: Option<i64>,
     // Current page accumulator.
@@ -70,12 +72,14 @@ pub struct NodeWriter {
     cur_chunk: Option<i64>,
     cur_mask: u64,
     cur_coords: Vec<[i32; 2]>,
+    cur_encoded: Vec<u8>,
 }
 
 pub struct NodeStore {
     path: PathBuf,
     map: Option<Mmap>,
-    index: Vec<(i64, u64)>,
+    /// First chunk ID of each 4 KB OS-aligned page; page `i` starts at byte offset `i << 12`.
+    index: Vec<i64>,
     count: u64,
 }
 
@@ -90,17 +94,17 @@ impl NodeStore {
             out: Some(out),
             done: false,
             index: vec![],
-            byte_offset: 0,
             count: 0,
             last: None,
             page_base_chunk: 0,
             page_deltas: Vec::with_capacity(MAX_CHUNKS_PER_PAGE),
             page_masks: Vec::with_capacity(MAX_CHUNKS_PER_PAGE),
             page_byte_offsets: Vec::with_capacity(MAX_CHUNKS_PER_PAGE),
-            page_bytes: Vec::with_capacity(MAX_CHUNKS_PER_PAGE * 320),
+            page_bytes: Vec::with_capacity(OS_PAGE_BYTES),
             cur_chunk: None,
             cur_mask: 0,
             cur_coords: Vec::with_capacity(64),
+            cur_encoded: Vec::with_capacity(640),
         })
     }
 
@@ -113,7 +117,7 @@ impl NodeStore {
     }
 
     pub fn index_bytes(&self) -> usize {
-        self.index.len() * std::mem::size_of::<(i64, u64)>()
+        self.index.len() * std::mem::size_of::<i64>()
     }
 
     /// Look up all node IDs in `refs`, writing `[lon, lat]` (1e-7 deg) into `out`.
@@ -139,14 +143,15 @@ impl NodeStore {
             let chunk = id.div_euclid(64);
             let bit = id.rem_euclid(64) as u32;
             if chunk != cur_chunk {
-                let Some(page) = self.index.partition_point(|&(c, _)| c <= chunk).checked_sub(1) else {
+                let Some(page) = self.index.partition_point(|&c| c <= chunk).checked_sub(1) else {
                     return false;
                 };
-                let (base_chunk, off) = self.index[page];
+                let base_chunk = self.index[page];
+                let off = page << 12;
                 let Ok(delta) = chunk.checked_sub(base_chunk).ok_or(()).and_then(|d| u32::try_from(d).map_err(|_| ())) else {
                     return false;
                 };
-                let p = &map[off as usize..];
+                let p = &map[off..];
                 let count = u16::from_le_bytes([p[0], p[1]]) as usize;
                 let deltas_start = 2;
                 let masks_start = deltas_start + count * 4;
@@ -175,7 +180,7 @@ impl NodeStore {
                 let base_byte = u16::from_le_bytes([p[offsets_start + ci * 2], p[offsets_start + ci * 2 + 1]]) as usize;
                 cur_chunk = chunk;
                 cur_mask = mask;
-                cur_chunk_start = off as usize + coords_start + base_byte;
+                cur_chunk_start = off + coords_start + base_byte;
                 let mut pos = cur_chunk_start;
                 let mut lon = i32::from_le_bytes(map[pos..pos + 4].try_into().unwrap());
                 let mut lat = i32::from_le_bytes(map[pos + 4..pos + 8].try_into().unwrap());
@@ -233,11 +238,12 @@ impl NodeStore {
         let map = self.map.as_ref()?;
         let chunk = id.div_euclid(64);
         let bit = id.rem_euclid(64) as u32;
-        let page = self.index.partition_point(|&(c, _)| c <= chunk).checked_sub(1)?;
-        let (base_chunk, off) = self.index[page];
+        let page = self.index.partition_point(|&c| c <= chunk).checked_sub(1)?;
+        let base_chunk = self.index[page];
+        let off = page << 12;
         let delta = u32::try_from(chunk.checked_sub(base_chunk)?).ok()?;
 
-        let p = &map[off as usize..];
+        let p = &map[off..];
         let count = u16::from_le_bytes([p[0], p[1]]) as usize;
         let deltas_start = 2;
         let masks_start = deltas_start + count * 4;
@@ -286,10 +292,22 @@ impl NodeStore {
 impl NodeWriter {
     fn flush_chunk(&mut self) -> Result<()> {
         let Some(chunk) = self.cur_chunk.take() else { return Ok(()) };
+        self.cur_encoded.clear();
+        let first = self.cur_coords[0];
+        self.cur_encoded.extend_from_slice(&first[0].to_le_bytes());
+        self.cur_encoded.extend_from_slice(&first[1].to_le_bytes());
+        let (mut prev_lon, mut prev_lat) = (first[0], first[1]);
+        for &[lon, lat] in &self.cur_coords[1..] {
+            encode_zigzag_varint(lon.wrapping_sub(prev_lon), &mut self.cur_encoded);
+            encode_zigzag_varint(lat.wrapping_sub(prev_lat), &mut self.cur_encoded);
+            prev_lon = lon;
+            prev_lat = lat;
+        }
         if !self.page_deltas.is_empty() {
             let delta_fits = chunk.checked_sub(self.page_base_chunk).and_then(|d| u32::try_from(d).ok()).is_some();
-            if self.page_deltas.len() >= MAX_CHUNKS_PER_PAGE || !delta_fits {
-                self.flush_page()?;
+            let next_len = 2 + (self.page_deltas.len() + 1) * CHUNK_HEADER_BYTES + self.page_bytes.len() + self.cur_encoded.len();
+            if self.page_deltas.len() >= MAX_CHUNKS_PER_PAGE || !delta_fits || next_len > OS_PAGE_BYTES {
+                self.flush_page(true)?;
             }
         }
         if self.page_deltas.is_empty() {
@@ -299,27 +317,18 @@ impl NodeWriter {
         self.page_deltas.push(delta);
         self.page_masks.push(self.cur_mask);
         self.page_byte_offsets.push(self.page_bytes.len() as u16);
-        let first = self.cur_coords[0];
-        self.page_bytes.extend_from_slice(&first[0].to_le_bytes());
-        self.page_bytes.extend_from_slice(&first[1].to_le_bytes());
-        let (mut prev_lon, mut prev_lat) = (first[0], first[1]);
-        for &[lon, lat] in &self.cur_coords[1..] {
-            encode_zigzag_varint(lon.wrapping_sub(prev_lon), &mut self.page_bytes);
-            encode_zigzag_varint(lat.wrapping_sub(prev_lat), &mut self.page_bytes);
-            prev_lon = lon;
-            prev_lat = lat;
-        }
+        self.page_bytes.extend_from_slice(&self.cur_encoded);
         self.cur_mask = 0;
         self.cur_coords.clear();
         Ok(())
     }
 
-    fn flush_page(&mut self) -> Result<()> {
+    fn flush_page(&mut self, align_next: bool) -> Result<()> {
         if self.page_deltas.is_empty() {
             return Ok(());
         }
         let count = self.page_deltas.len();
-        self.index.push((self.page_base_chunk, self.byte_offset));
+        self.index.push(self.page_base_chunk);
         let out = self.out.as_mut().unwrap();
         out.write_all(&(count as u16).to_le_bytes())?;
         for &d in &self.page_deltas {
@@ -332,8 +341,17 @@ impl NodeWriter {
             out.write_all(&o.to_le_bytes())?;
         }
         out.write_all(&self.page_bytes)?;
-        let written = 2 + count * 4 + count * 8 + count * 2 + self.page_bytes.len();
-        self.byte_offset += written as u64;
+        let written = 2 + count * CHUNK_HEADER_BYTES + self.page_bytes.len();
+        let pad = if align_next {
+            let rem = written % OS_PAGE_BYTES;
+            if rem == 0 { 0 } else { OS_PAGE_BYTES - rem }
+        } else {
+            0
+        };
+        if pad > 0 {
+            const ZEROS: [u8; OS_PAGE_BYTES] = [0u8; OS_PAGE_BYTES];
+            out.write_all(&ZEROS[..pad])?;
+        }
         self.page_deltas.clear();
         self.page_masks.clear();
         self.page_byte_offsets.clear();
@@ -363,7 +381,7 @@ impl NodeWriter {
 
     pub fn finish(mut self) -> Result<NodeStore> {
         self.flush_chunk()?;
-        self.flush_page()?;
+        self.flush_page(false)?;
         let file = self.out.take().unwrap().into_inner().map_err(|e| e.into_error())?;
         file.sync_data().ok();
         drop(file);

@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::BufWriter;
 use std::path::Path;
 
@@ -271,6 +272,32 @@ pub struct FaceWriters {
     xyz: Option<String>,
 }
 
+/// Fast non-cryptographic hasher for compressed tile byte slices (exact `Eq` prevents collisions).
+#[derive(Default)]
+struct TileBytesHasher(u64);
+
+impl Hasher for TileBytesHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = 0xcbf29ce484222325u64 ^ self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in chunks.by_ref() {
+            let v = u64::from_ne_bytes(c.try_into().unwrap());
+            h = (h ^ v).wrapping_mul(0x517cc1b727220a95);
+        }
+        for &b in chunks.remainder() {
+            h = (h ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+        self.0 = h ^ (h >> 32);
+    }
+}
+
+type TileDedupMap = HashMap<Box<[u8]>, (u64, u32), BuildHasherDefault<TileBytesHasher>>;
+
 /// Maximum compressed tile size (bytes) eligible for scratch-file deduplication.
 const SCRATCH_DEDUP_MAX_BYTES: usize = 1024;
 /// Maximum distinct small tiles kept in the scratch deduplication table (~40 MB worst case).
@@ -283,7 +310,7 @@ struct Scratch {
     tiles: Vec<(u64, u8, u32, u32, u64, u32)>,
     /// Exact compressed bytes -> (offset, length) in the scratch file, avoiding redundant writes
     /// and mmap page faults for millions of identical ocean/land/water/forest tiles.
-    dedup: HashMap<Box<[u8]>, (u64, u32)>,
+    dedup: TileDedupMap,
     dedup_hits: u64,
 }
 
@@ -385,7 +412,7 @@ impl FaceWriters {
         use std::io::Write;
         if !self.open.contains_key(&face) {
             let out = BufWriter::with_capacity(4 << 20, File::create(self.scratch_path(face))?);
-            self.open.insert(face, Scratch { out, len: 0, tiles: vec![], dedup: HashMap::new(), dedup_hits: 0 });
+            self.open.insert(face, Scratch { out, len: 0, tiles: vec![], dedup: TileDedupMap::default(), dedup_hits: 0 });
         }
         let s = self.open.get_mut(&face).unwrap();
         let id = TileId::from(TileCoord::new(z, x, y)?).value();
@@ -455,7 +482,7 @@ impl FaceWriters {
                 let path = self.scratch_path(face);
                 // Safety: our own scratch file, complete and not changed while mapped.
                 let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
-                s.tiles.sort_unstable_by_key(|t| t.0);
+                s.tiles.par_sort_unstable_by_key(|t| t.0);
                 let mut w = self.create(face)?;
                 for &(_, z, x, y, off, len) in &s.tiles {
                     w.add_tile(TileCoord::new(z, x, y)?, &map[off as usize..off as usize + len as usize])?;
