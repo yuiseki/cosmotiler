@@ -114,6 +114,9 @@ impl RelStore {
             }
         }
         w.flush()?;
+        if let Ok(file) = w.into_inner() {
+            advise_dontneed_prefix(&file, 0);
+        }
         Ok(RelStore { path, count: rels.len() })
     }
 
@@ -198,8 +201,23 @@ fn tags_of<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, &'
 }
 
 /// Blocks decoded at once: each is up to tens of MB once decoded, so this bounds part of the
-/// memory of the read.
-const BATCH: usize = 64;
+/// memory of the read. 32 blocks still saturates 16+ Rayon workers while halving in-flight RAM.
+const BATCH: usize = 32;
+
+#[cfg(target_os = "linux")]
+fn advise_dontneed_prefix(f: &File, len: i64) {
+    use std::os::unix::io::AsRawFd;
+    const POSIX_FADV_DONTNEED: i32 = 4;
+    unsafe extern "C" {
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    unsafe {
+        let _ = posix_fadvise(f.as_raw_fd(), 0, len, POSIX_FADV_DONTNEED);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_dontneed_prefix(_f: &File, _len: i64) {}
 
 /// Parse a PBF `BlobHeader` protobuf slice, returning `(is_osm_data, datasize)` if valid.
 fn parse_blob_header(buf: &[u8]) -> Option<(bool, u64)> {
@@ -468,15 +486,26 @@ fn blocks_from<T: Send>(path: &Path, start: ByteOffset, f: impl Fn(&PrimitiveBlo
 /// parallel, a batch ahead of the caller on a thread of its own. The thread stops when the
 /// receiver is dropped.
 fn read_ahead(path: &Path, start: Option<ByteOffset>) -> Result<Receiver<Result<Vec<PrimitiveBlock>>>> {
-    let mut reader = BlobReader::seekable_from_path(path)?;
-    if let Some(start) = start {
-        reader.seek(start)?;
+    let mut file = File::open(path)?;
+    if let Some(s) = start {
+        file.seek(SeekFrom::Start(s.0))?;
     }
+    let advise_file = file.try_clone()?;
+    let reader = BlobReader::new(BufReader::with_capacity(4 << 20, file));
     let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
-        let decode = |batch: &mut Vec<Blob>| -> Result<Vec<PrimitiveBlock>> {
+        let mut advise_file = advise_file;
+        let mut decode = |batch: &mut Vec<Blob>| -> Result<Vec<PrimitiveBlock>> {
             let r = batch.par_iter().map(|b| b.to_primitiveblock()).collect::<std::result::Result<Vec<_>, _>>();
             batch.clear();
+            // Drop already-read PBF prefix from page cache (staying 8 MiB behind BufReader) so
+            // sequential PBF reads do not evict `nodes.bin` from the cgroup page cache.
+            if let Ok(pos) = advise_file.stream_position() {
+                let evict_to = pos.saturating_sub(8 << 20);
+                if evict_to > 0 {
+                    advise_dontneed_prefix(&advise_file, evict_to as i64);
+                }
+            }
             Ok(r?)
         };
         let mut batch: Vec<Blob> = Vec::with_capacity(BATCH);
@@ -719,7 +748,7 @@ pub fn read_schema_with(
             }
             Ok((w.finish()?, b))
         });
-        let (stx, srx) = sync_channel::<Vec<BlockOut>>(1);
+        let (stx, srx) = sync_channel::<Vec<BlockOut>>(2);
         let spill_to = &mut *out;
         let spill_h = sc.spawn(move || -> Result<(PropsInterner, CoastWriter, MemberWriter)> {
             let (mut interner, mut coast_writer, mut member_writer) = (PropsInterner::default(), coast_writer, member_writer);

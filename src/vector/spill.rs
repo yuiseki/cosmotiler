@@ -53,7 +53,28 @@ pub const DEFAULT_BLOCK_BITS: u8 = 5;
 /// Maximum supported `block_bits` (tile offsets inside a bucket are stored as `u8`).
 pub const MAX_BLOCK_BITS: u8 = 8;
 /// Buffered bytes, over all buckets, before they are written out.
-const BUFFER_LIMIT: usize = 256 << 20;
+const BUFFER_LIMIT: usize = 512 << 20;
+
+#[cfg(target_os = "linux")]
+fn advise_evict_written(f: &std::fs::File) {
+    use std::os::unix::io::AsRawFd;
+    const SYNC_FILE_RANGE_WRITE: u32 = 2;
+    const POSIX_FADV_DONTNEED: i32 = 4;
+    unsafe extern "C" {
+        fn sync_file_range(fd: i32, offset: i64, nbytes: i64, flags: u32) -> i32;
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    let fd = f.as_raw_fd();
+    unsafe {
+        // Start async writeback of newly appended pages without blocking, and drop already-clean
+        // pages from the page cache so spilled bucket files do not evict `nodes.bin`.
+        let _ = sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE);
+        let _ = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_evict_written(_f: &std::fs::File) {}
 
 pub struct Spill {
     dir: PathBuf,
@@ -170,6 +191,7 @@ impl Spill {
             let path = dir.join(format!("{}-{}-{}.bin", b.0, b.1, b.2));
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
             f.write_all(&buf)?;
+            advise_evict_written(&f);
             Ok(())
         })?;
         self.buffered = 0;
