@@ -514,3 +514,28 @@ impl Merger {
         }
     }
 }
+
+/// The lines of each feature of layer `layer` merged by [`merge`] with the options `opts` gives
+/// for it (none: left alone); a feature left with no line goes.
+pub fn merge_layer(
+    features: Vec<crate::vector::tiler::TileFeature>,
+    layer: u8,
+    opts: impl Fn(&crate::vector::tiler::TileFeature) -> Option<LineMerge>,
+) -> Vec<crate::vector::tiler::TileFeature> {
+    use crate::vector::tiler::TileGeom;
+    let mut out = Vec::with_capacity(features.len());
+    for mut f in features {
+        if f.layer == layer
+            && let Some(o) = opts(&f)
+            && let TileGeom::Lines(ls) = f.geom
+        {
+            let ls = merge(ls, &o);
+            if ls.is_empty() {
+                continue;
+            }
+            f.geom = TileGeom::Lines(ls);
+        }
+        out.push(f);
+    }
+    out
+}

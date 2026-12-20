@@ -34,6 +34,54 @@ use crate::vector::props::TileProps;
 use crate::vector::schema::{Made, Member, Schema, Shape};
 use crate::vector::tiler::TileFeature;
 
+/// The merging of lines and polygons in Planetiler's OpenMapTiles profile (planetiler-openmaptiles,
+/// BSD-3-Clause: each layer's `postProcess`), for the layers other than `transportation_name` and
+/// `housenumber`. Not here: land cover's merging of wood by its number of points (zooms 7 to 13),
+/// waterways' river relations by length (zooms 6 to 8), and keeping one-way roads apart.
+fn post_process(zoom: u8, fs: Vec<TileFeature>, props: &TileProps<'_>, tolerance: f64, min_size: f64) -> Vec<TileFeature> {
+    use crate::vector::linemerge::{LineMerge, merge_layer as lines};
+    use crate::vector::polymerge::merge_layer as polygons;
+    let px_per_m = 256.0 * (1u64 << zoom) as f64 / 40_075_016.685_578_49;
+    // Boundary: only segments under a pixel at the maximum zoom go.
+    let mut fs = lines(fs, layer("boundary"), |_| Some(LineMerge::line_strings(0.0625, tolerance)));
+    let road_min = match zoom {
+        4 => 1_000.0,
+        5 => 500.0,
+        6 => 100.0,
+        7 => 50.0,
+        _ => 0.0,
+    } * px_per_m;
+    fs = lines(fs, layer("transportation"), |_| Some(LineMerge::line_strings(road_min, tolerance)));
+    let waterway = match zoom {
+        6..=8 => Some(min_size),
+        9 => Some(8_000.0 * px_per_m),
+        10 => Some(4_000.0 * px_per_m),
+        11 => Some(1_000.0 * px_per_m),
+        _ => None,
+    };
+    fs = lines(fs, layer("waterway"), |_| waterway.map(|m| LineMerge::line_strings(m, tolerance)));
+    // Water: overlapping polygons merged, smaller ones than the minimum size dropped.
+    fs = polygons(fs, layer("water"), |_| true, min_size, 0.0, 0.0, 0.0);
+    if zoom <= 12 {
+        let d = match zoom {
+            ..=5 => 0.1,
+            6 => 0.5,
+            7 => 0.25,
+            8 => 0.125,
+            _ => 0.1,
+        };
+        let residential = |f: &TileFeature| props.get(f.props).str("class") == Some("residential");
+        fs = polygons(fs, layer("landuse"), residential, 1.0, 1.0, d, d);
+    }
+    if zoom == 13 {
+        fs = polygons(fs, layer("building"), |_| true, 4.0, 4.0, 0.5, 0.5);
+    }
+    if zoom <= 4 {
+        fs = polygons(fs, layer("park"), |_| true, 0.0, 0.0, 0.0, 0.0);
+    }
+    fs
+}
+
 /// OpenMapTiles' layers, in the order of `openmaptiles.yaml`.
 pub const LAYERS: [&str; 16] = [
     "water",
@@ -171,12 +219,15 @@ impl Schema for OpenMapTiles {
         "landuse"
     }
     fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
+        // Planetiler's `config.tolerance(zoom)` and `config.minFeatureSize(zoom)`, by default.
+        let tolerance = if zoom >= max_zoom { 0.0625 } else { 0.1 };
+        let min_size = if zoom >= max_zoom { 0.0625 } else { 1.0 };
         let mut fs = housenumber::tile(features, props);
-        fs = transportation_name::tile(zoom, fs, props);
+        fs = transportation_name::tile(zoom, fs, props, tolerance);
+        fs = post_process(zoom, fs, props, tolerance, min_size);
         if zoom <= 13 {
             fs = util::label_grid(fs, props, layer("mountain_peak"), 100.0, Some(5), true);
         }
-        let _ = max_zoom;
         fs = util::label_grid(fs, props, layer("park"), 100.0, None, true);
         fs = util::label_grid(fs, props, layer("poi"), 64.0, None, true);
         // Places: a 128-pixel grid up to zoom 12; above, the whole tile is one group, ranked too.

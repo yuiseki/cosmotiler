@@ -53,3 +53,13 @@ fn a_lone_polygon_is_kept_as_it_is() {
     let p = sq(10.0, 10.0, 4.0);
     assert_eq!(merge_nearby(vec![p.clone()], 3.125, 3.125, 0.5, 0.5), vec![p]);
 }
+
+#[test]
+fn with_no_buffer_overlapping_polygons_are_unioned_and_near_ones_are_not() {
+    // Planetiler's mergeOverlappingPolygons: minDist and buffer 0.
+    let out = merge_nearby(vec![sq(10.0, 10.0, 4.0), sq(12.0, 10.0, 4.0), sq(30.0, 10.0, 4.0), sq(34.5, 10.0, 4.0)], 1.0, 0.0, 0.0, 0.0);
+    assert_eq!(out.len(), 3);
+    let mut areas: Vec<f64> = out.iter().map(|p| area_px(&p[0])).collect();
+    areas.sort_by(f64::total_cmp);
+    assert_eq!(areas, [16.0, 16.0, 24.0]);
+}

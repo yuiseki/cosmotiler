@@ -124,6 +124,11 @@ fn buffer_union_unbuffer(group: &[Vec<Vec<P>>], buffer: f64) -> Vec<Vec<Vec<P>>>
     // JTS's default mitre limit, 5: joins sharper than this are bevelled.
     let style = |d: f64| OutlineStyle::new(d).line_join(LineJoin::Miter(2.0 * (1.0f64 / 5.0).asin()));
     let mut grown: Vec<Vec<Vec<P>>> = vec![];
+    if buffer <= 0.0 {
+        // mergeOverlappingPolygons: a plain union.
+        let all: Vec<Vec<Vec<P>>> = group.iter().map(|p| shape(p)).collect();
+        return all.simplify_shape(FillRule::NonZero);
+    }
     for poly in group {
         grown.extend(shape(poly).outline(&style(buffer)));
     }
@@ -228,4 +233,34 @@ fn extract(poly: &Poly, rings: &[Vec<P>], min_area: f64, min_hole_area: f64) -> 
         }
     }
     Some(p)
+}
+
+/// The polygons of the features of layer `layer` that `which` picks merged by [`merge_nearby`], each
+/// feature on its own (the tiler has already brought the polygons of one set of properties
+/// together); a feature left with none goes.
+pub fn merge_layer(
+    features: Vec<crate::vector::tiler::TileFeature>,
+    layer: u8,
+    which: impl Fn(&crate::vector::tiler::TileFeature) -> bool,
+    min_area: f64,
+    min_hole_area: f64,
+    min_dist: f64,
+    buffer: f64,
+) -> Vec<crate::vector::tiler::TileFeature> {
+    use crate::vector::tiler::TileGeom;
+    let mut out = Vec::with_capacity(features.len());
+    for mut f in features {
+        if f.layer == layer
+            && which(&f)
+            && let TileGeom::Polygons(ps) = f.geom
+        {
+            let ps = merge_nearby(ps, min_area, min_hole_area, min_dist, buffer);
+            if ps.is_empty() {
+                continue;
+            }
+            f.geom = TileGeom::Polygons(ps);
+        }
+        out.push(f);
+    }
+    out
 }

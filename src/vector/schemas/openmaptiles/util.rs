@@ -258,9 +258,10 @@ pub fn label_grid_of(features: Vec<TileFeature>, props: &mut TileProps<'_>, laye
     out
 }
 
-/// Whether a tag is true as imposm3 reads booleans: `yes`, `true` or `1`.
+/// Whether a tag is true as imposm3 (and Planetiler's `Parse.bool`) reads booleans: anything but
+/// missing, empty, `0`, `false` or `no` (so `tunnel=culvert` is a tunnel).
 pub fn truthy(t: &[(&str, &str)], k: &str) -> bool {
-    matches!(v(t, k), Some("yes" | "true" | "1"))
+    !matches!(v(t, k), None | Some("" | "0" | "false" | "no"))
 }
 
 /// `bridge`, `tunnel`, `ford` or none.

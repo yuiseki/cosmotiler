@@ -101,21 +101,7 @@ fn each(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], cx: &Ctx<'_>, out: &m
 /// The lines of a layer merged as Planetiler's `FeatureMerge.mergeLineStrings` merges them, one
 /// feature for each set of properties (the tiler has already brought them together).
 pub(crate) fn merge_lines(features: Vec<TileFeature>, layer_name: &str, opts: LineMerge) -> Vec<TileFeature> {
-    let l = layer(layer_name);
-    let mut out = Vec::with_capacity(features.len());
-    for mut f in features {
-        if f.layer == l
-            && let TileGeom::Lines(ls) = f.geom
-        {
-            let ls = crate::vector::linemerge::merge(ls, &opts);
-            if ls.is_empty() {
-                continue;
-            }
-            f.geom = TileGeom::Lines(ls);
-        }
-        out.push(f);
-    }
-    out
+    crate::vector::linemerge::merge_layer(features, layer(layer_name), |_| Some(opts))
 }
 
 /// A ring's area in square pixels of a 256-pixel tile.
@@ -151,21 +137,7 @@ pub fn filter_polygons(features: Vec<TileFeature>, layer_name: &str, min_area: f
 /// The polygons of a layer merged as Planetiler's `FeatureMerge.mergeNearbyPolygons(items,
 /// min_area, min_hole_area, min_dist, buffer)` merges them, one feature for each set of properties.
 pub fn merge_polygons(features: Vec<TileFeature>, layer_name: &str, min_area: f64, min_hole_area: f64, min_dist: f64, buffer: f64) -> Vec<TileFeature> {
-    let l = layer(layer_name);
-    let mut out = Vec::with_capacity(features.len());
-    for mut f in features {
-        if f.layer == l
-            && let TileGeom::Polygons(ps) = f.geom
-        {
-            let ps = crate::vector::polymerge::merge_nearby(ps, min_area, min_hole_area, min_dist, buffer);
-            if ps.is_empty() {
-                continue;
-            }
-            f.geom = TileGeom::Polygons(ps);
-        }
-        out.push(f);
-    }
-    out
+    crate::vector::polymerge::merge_layer(features, layer(layer_name), |_| true, min_area, min_hole_area, min_dist, buffer)
 }
 
 /// The polygons of a layer whose box is at least `min_area` square pixels, as Protomaps'

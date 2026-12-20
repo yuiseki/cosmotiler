@@ -7,7 +7,8 @@ use super::transportation::{Route, highway_class, highway_subclass, min_zoom, ro
 use super::util::{names, truthy, v};
 use super::{Geom, layer};
 use crate::vector::props::{Props, TileProps, Val};
-use crate::vector::tiler::{EXTENT, TileFeature, TileGeom};
+use crate::vector::linemerge::LineMerge;
+use crate::vector::tiler::TileFeature;
 use super::natural_earth::Index;
 use crate::vector::schema::{Class, Draw, Made, Member, Shape};
 
@@ -119,14 +120,11 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>
     }
 }
 
-/// Below zoom 14, Planetiler drops name lines shorter than the label would be (6 pixels a
-/// character of the name, or of the ref) from zoom 12, and shorter than a few kilometres below.
-/// Here a line is measured within its tile, as cosmotiler joins lines tile by tile.
-pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>) -> Vec<TileFeature> {
-    if zoom >= 14 {
-        return features;
-    }
-    let me = layer("transportation_name");
+/// Name lines merged as Planetiler's OpenMapTiles profile merges them (`mergeLineStrings` with a
+/// length limit): below zoom 14, lines shorter than a few kilometres go up to zoom 11, and at zooms
+/// 12 and 13 those shorter than their label would be (6 pixels a character of the name, or of the
+/// ref); unnamed ones go. Lines are merged and measured within their tile.
+pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>, tolerance: f64) -> Vec<TileFeature> {
     let metres = match zoom {
         6 | 7 => Some(20_000.0),
         8 => Some(14_000.0),
@@ -136,33 +134,21 @@ pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>) 
         _ => None,
     };
     let px_per_m = 256.0 * (1u64 << zoom) as f64 / 40_075_016.685_578_49;
-    let mut out = Vec::with_capacity(features.len());
-    for mut f in features {
-        if f.layer != me {
-            out.push(f);
-            continue;
+    let min_px = |f: &TileFeature| -> f64 {
+        if zoom >= 14 {
+            return 0.0;
         }
-        let TileGeom::Lines(ls) = &mut f.geom else {
-            out.push(f);
-            continue;
-        };
+        if let Some(m) = metres {
+            return m * px_per_m;
+        }
         let p = props.get(f.props);
         let text = |k| match p.get(k) {
             Some(Val::Str(s)) => Some(s.encode_utf16().count() as f64),
             _ => None,
         };
-        let min_px = match metres {
-            Some(m) => m * px_per_m,
-            None => match text("name").or(text("ref")) {
-                Some(n) => n * 6.0,
-                None => f64::MAX,
-            },
-        };
-        let len_px = |l: &Vec<[i32; 2]>| l.windows(2).map(|w| (((w[1][0] - w[0][0]) as f64).powi(2) + ((w[1][1] - w[0][1]) as f64).powi(2)).sqrt()).sum::<f64>() * 256.0 / EXTENT;
-        ls.retain(|l| len_px(l) >= min_px);
-        if !ls.is_empty() {
-            out.push(f);
-        }
-    }
-    out
+        text("name").or(text("ref")).map_or(f64::MAX, |n| n * 6.0)
+    };
+    let me = layer("transportation_name");
+    let features: Vec<TileFeature> = features.into_iter().filter(|f| f.layer != me || min_px(f) < f64::MAX).collect();
+    crate::vector::linemerge::merge_layer(features, me, |f| Some(LineMerge::line_strings(min_px(f), tolerance)))
 }
