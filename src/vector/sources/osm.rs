@@ -19,7 +19,7 @@ use rayon::prelude::*;
 pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_closed, assemble_open, contains, group_rings};
 use crate::vector::geom::{Pt, Rect, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
-use crate::nodes::NodeStore;
+use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
 use crate::schema::{Draw, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
 use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
@@ -732,19 +732,18 @@ pub fn read_schema_with(
     let mut last_log = Instant::now();
     const LOG_EVERY: Duration = Duration::from_secs(30);
     let (interner, coast_writer, members, mut b) = std::thread::scope(|sc| -> Result<_> {
-        let (ntx, nrx) = sync_channel::<Vec<(i64, i32, i32)>>(4);
+        let (ntx, nrx) = sync_channel::<EncodedNodeBlock>(4);
         let nodes_h = sc.spawn(move || -> Result<(NodeStore, Rect)> {
             let mut w = node_writer;
             let mut b = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
-            for v in nrx {
-                for &(_, lon, lat) in &v {
-                    let (x, y) = (lon as f64 * 1e-7, lat as f64 * 1e-7);
-                    b.x0 = b.x0.min(x);
-                    b.y0 = b.y0.min(y);
-                    b.x1 = b.x1.max(x);
-                    b.y1 = b.y1.max(y);
+            for blk in nrx {
+                if blk.count > 0 {
+                    b.x0 = b.x0.min(blk.bounds.x0);
+                    b.y0 = b.y0.min(blk.bounds.y0);
+                    b.x1 = b.x1.max(blk.bounds.x1);
+                    b.y1 = b.y1.max(blk.bounds.y1);
+                    w.append_encoded(blk)?;
                 }
-                w.append(&v)?;
             }
             Ok((w.finish()?, b))
         });
@@ -782,11 +781,11 @@ pub fn read_schema_with(
             let Ok(decoded) = batches.recv() else { break };
             let decoded = decoded?;
             stats.timings.pass2_read_decode += t_rd.elapsed();
-            // Nodes: (id, lon, lat) and places, per block in parallel, then sent on in order.
+            // Nodes: extract, pre-encode bit-packed chunks in parallel, and cut places per block.
             let t_ne = Instant::now();
-            let nodes: Vec<(Vec<(i64, i32, i32)>, BlockOut)> = decoded
+            let nodes: Vec<(EncodedNodeBlock, BlockOut)> = decoded
                 .par_iter()
-                .map(|block| {
+                .map(|block| -> Result<_> {
                     let mut v = vec![];
                     let mut places = vec![];
                     for g in block.groups() {
@@ -805,21 +804,22 @@ pub fn read_schema_with(
                             }
                         }
                     }
+                    let enc = NodeStore::encode_block(&v)?;
                     let mut o = BlockOut::default();
                     cut_features(schema, proj, &places, min, max, &mut o);
-                    (v, o)
+                    Ok((enc, o))
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>()?;
             stats.timings.pass2_nodes_extract += t_ne.elapsed();
             let t_nw = Instant::now();
             let mut places = vec![];
-            for (v, o) in nodes {
-                if v.is_empty() && o.pieces.is_empty() {
+            for (blk, o) in nodes {
+                if blk.count == 0 && o.pieces.is_empty() {
                     continue;
                 }
                 let Some(tx) = ntx.as_ref() else { bail!("nodes after ways: the file is not in the usual order") };
-                stats.nodes += v.len() as u64;
-                if tx.send(v).is_err() {
+                stats.nodes += blk.count;
+                if tx.send(blk).is_err() {
                     // The writer stopped on an error: it no longer receives, so it can be joined.
                     return Err(match joined(nodes_h.take().unwrap()) {
                         Err(e) => e,
@@ -847,8 +847,9 @@ pub fn read_schema_with(
                 bounds = Some(bb);
                 stats.timings.pass2_nodes_write += t_fin.elapsed();
                 eprintln!(
-                    "pass 2 nodes done: {} nodes (index {} MB, {} rels, {} member_ways; read {:.2?}, extract {:.2?}, write {:.2?}) {}",
+                    "pass 2 nodes done: {} nodes (file {} MB, index {} MB, {} rels, {} member_ways; read {:.2?}, extract {:.2?}, write {:.2?}) {}",
                     stats.nodes,
+                    store.as_ref().map_or(0, |st| st.file_bytes() >> 20),
                     store.as_ref().map_or(0, |st| st.index_bytes() >> 20),
                     rel_store.len(),
                     member_ways.len(),

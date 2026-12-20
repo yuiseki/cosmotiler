@@ -82,11 +82,11 @@ fn geom_vertex_count(g: &TileGeom) -> usize {
 }
 
 fn simple_tile_key(fs: &[TileFeature], props: &TileProps<'_>) -> Option<SimpleTileKey> {
-    if fs.len() > 2 {
+    if fs.len() > 4 {
         return None;
     }
     let verts: usize = fs.iter().map(|f| geom_vertex_count(&f.geom)).sum();
-    if verts > 16 {
+    if verts > 32 {
         return None;
     }
     let feats = fs.iter().map(|f| (f.layer, f.geom.clone(), props.get(f.props).clone())).collect();

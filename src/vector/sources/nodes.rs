@@ -22,36 +22,115 @@ use crate::geom::Pt;
 // header or payload ever straddles two 4 KB OS pages under random mmap lookups.
 const OS_PAGE_BYTES: usize = 4096;
 const CHUNK_HEADER_BYTES: usize = 4 + 8 + 2; // delta (u32) + mask (u64) + byte_offset (u16)
-const MAX_CHUNKS_PER_PAGE: usize = 32;
+const MAX_CHUNKS_PER_PAGE: usize = 48;
+/// Trailing zero bytes per page so 64-bit unaligned bit-reads never overrun the page buffer.
+const BIT_PAD_BYTES: usize = 8;
 
-#[inline]
-fn encode_zigzag_varint(v: i32, out: &mut Vec<u8>) {
-    let mut z = ((v << 1) ^ (v >> 31)) as u32;
-    while z >= 0x80 {
-        out.push((z as u8) | 0x80);
-        z >>= 7;
+/// LSB-first bit writer for compact, branch-light adaptive delta encoding of node coordinates.
+struct BitWriter<'a> {
+    out: &'a mut Vec<u8>,
+    acc: u64,
+    bits: u32,
+}
+
+impl<'a> BitWriter<'a> {
+    fn new(out: &'a mut Vec<u8>) -> Self {
+        Self { out, acc: 0, bits: 0 }
     }
-    out.push(z as u8);
+
+    #[inline]
+    fn write(&mut self, val: u32, n: u32) {
+        self.acc |= (val as u64) << self.bits;
+        self.bits += n;
+        while self.bits >= 8 {
+            self.out.push(self.acc as u8);
+            self.acc >>= 8;
+            self.bits -= 8;
+        }
+    }
+
+    fn finish(self) {
+        if self.bits > 0 {
+            self.out.push(self.acc as u8);
+        }
+    }
 }
 
 #[inline]
-fn decode_zigzag_varint(buf: &[u8], pos: &mut usize) -> i32 {
-    let mut b = buf[*pos];
-    *pos += 1;
-    let mut z = (b & 0x7f) as u32;
-    if b >= 0x80 {
-        let mut shift = 7u32;
-        loop {
-            b = buf[*pos];
-            *pos += 1;
-            z |= ((b & 0x7f) as u32) << shift;
-            if b < 0x80 {
-                break;
-            }
-            shift += 7;
+fn zigzag_enc(v: i32) -> u32 {
+    ((v << 1) ^ (v >> 31)) as u32
+}
+
+#[inline]
+fn zigzag_dec(z: u32) -> i32 {
+    ((z >> 1) as i32) ^ -((z & 1) as i32)
+}
+
+/// Choose base bit-width `k in 0..=15` minimizing total bits for a chunk's ZigZag deltas under
+/// 2-bit width selector coding (`00`: `k`, `01`: `k+4`, `10`: `k+8`, `11`: `32`), using a 1-pass
+/// bit-length histogram.
+fn best_k(vals: &[u32]) -> u8 {
+    let mut hist = [0u16; 33];
+    for &z in vals {
+        hist[(32 - z.leading_zeros()) as usize] += 1;
+    }
+    // Prefix sums: cum[b] = count of values with bit_len <= b.
+    let mut cum = [0u16; 33];
+    let mut acc = 0u16;
+    for b in 0..=32 {
+        acc += hist[b];
+        cum[b] = acc;
+    }
+    let total_n = acc as u32;
+    let mut best_k = 8u8;
+    let mut best_bits = u32::MAX;
+    for k in 0u8..=15u8 {
+        let ku = k as usize;
+        let c0 = cum[ku] as u32;
+        let c1 = (cum[ku + 4] as u32) - c0;
+        let c2 = (cum[ku + 8] as u32) - (cum[ku + 4] as u32);
+        let c3 = total_n - (cum[ku + 8] as u32);
+        let bits = c0 * (k as u32) + c1 * (k as u32 + 4) + c2 * (k as u32 + 8) + c3 * 32;
+        if bits < best_bits {
+            best_bits = bits;
+            best_k = k;
         }
     }
-    ((z >> 1) as i32) ^ -((z & 1) as i32)
+    best_k
+}
+
+#[inline]
+fn write_adaptive(bw: &mut BitWriter<'_>, z: u32, k: u32) {
+    let m0 = if k == 0 { 0 } else { (1u32 << k) - 1 };
+    if z <= m0 {
+        bw.write(0, 2);
+        if k > 0 {
+            bw.write(z, k);
+        }
+    } else if z <= (1u32 << (k + 4)) - 1 {
+        bw.write(1, 2);
+        bw.write(z, k + 4);
+    } else if z <= (1u32 << (k + 8)) - 1 {
+        bw.write(2, 2);
+        bw.write(z, k + 8);
+    } else {
+        bw.write(3, 2);
+        bw.write(z, 32);
+    }
+}
+
+/// Single-load branchless decode of 2-bit width selector + up to 32-bit ZigZag delta
+/// (max `7 + 2 + 32 = 41 <= 64` bits, always fits in one unaligned `u64` read).
+#[inline]
+fn read_adaptive(buf: &[u8], bit_pos: &mut usize, k: u32) -> i32 {
+    let byte = *bit_pos >> 3;
+    let shift = *bit_pos & 7;
+    let w = u64::from_le_bytes(buf[byte..byte + 8].try_into().unwrap()) >> shift;
+    let sel = (w & 3) as u32;
+    let n = if sel == 3 { 32 } else { k + (sel << 2) };
+    *bit_pos += 2 + n as usize;
+    let mask = if n == 32 { u32::MAX as u64 } else { (1u64 << n) - 1 };
+    zigzag_dec(((w >> 2) & mask) as u32)
 }
 
 pub struct NodeWriter {
@@ -83,7 +162,96 @@ pub struct NodeStore {
     count: u64,
 }
 
+/// Pre-encoded nodes from one PBF block: interior 64-ID chunks are bit-packed in parallel on
+/// Rayon workers, while boundary chunks (`head`, `tail`) stay raw so `NodeWriter` can merge
+/// chunks that straddle block boundaries.
+pub struct EncodedNodeBlock {
+    pub count: u64,
+    pub bounds: crate::vector::geom::Rect,
+    head: Vec<(i64, i32, i32)>,
+    chunks: Vec<(i64, u64, Vec<u8>)>,
+    tail: Vec<(i64, i32, i32)>,
+}
+
+fn encode_chunk_coords(coords: &[[i32; 2]], out: &mut Vec<u8>) {
+    out.clear();
+    let first = coords[0];
+    out.extend_from_slice(&first[0].to_le_bytes());
+    out.extend_from_slice(&first[1].to_le_bytes());
+    let n_rest = coords.len() - 1;
+    if n_rest > 0 {
+        let mut dlons = [0u32; 63];
+        let mut dlats = [0u32; 63];
+        let (mut prev_lon, mut prev_lat) = (first[0], first[1]);
+        for (i, &[lon, lat]) in coords[1..].iter().enumerate() {
+            dlons[i] = zigzag_enc(lon.wrapping_sub(prev_lon));
+            dlats[i] = zigzag_enc(lat.wrapping_sub(prev_lat));
+            prev_lon = lon;
+            prev_lat = lat;
+        }
+        let k_lon = best_k(&dlons[..n_rest]);
+        let k_lat = best_k(&dlats[..n_rest]);
+        out.push(k_lon | (k_lat << 4));
+        let mut bw = BitWriter::new(out);
+        for i in 0..n_rest {
+            write_adaptive(&mut bw, dlons[i], k_lon as u32);
+            write_adaptive(&mut bw, dlats[i], k_lat as u32);
+        }
+        bw.finish();
+    } else {
+        out.push(0);
+    }
+}
+
 impl NodeStore {
+    /// Pre-encode a single PBF block's sorted nodes into an [`EncodedNodeBlock`] on a worker thread.
+    pub fn encode_block(nodes: &[(i64, i32, i32)]) -> Result<EncodedNodeBlock> {
+        let mut b = crate::vector::geom::Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+        if nodes.is_empty() {
+            return Ok(EncodedNodeBlock { count: 0, bounds: b, head: vec![], chunks: vec![], tail: vec![] });
+        }
+        let mut prev_id = i64::MIN;
+        for &(id, lon, lat) in nodes {
+            if prev_id != i64::MIN && id <= prev_id {
+                bail!("node IDs not in increasing order: {id} after {prev_id}");
+            }
+            prev_id = id;
+            let (x, y) = (lon as f64 * 1e-7, lat as f64 * 1e-7);
+            b.x0 = b.x0.min(x);
+            b.y0 = b.y0.min(y);
+            b.x1 = b.x1.max(x);
+            b.y1 = b.y1.max(y);
+        }
+        let first_chunk = nodes[0].0.div_euclid(64);
+        let last_chunk = nodes[nodes.len() - 1].0.div_euclid(64);
+        if first_chunk == last_chunk {
+            return Ok(EncodedNodeBlock { count: nodes.len() as u64, bounds: b, head: nodes.to_vec(), chunks: vec![], tail: vec![] });
+        }
+        let head_end = nodes.partition_point(|&(id, _, _)| id.div_euclid(64) == first_chunk);
+        let tail_start = nodes.partition_point(|&(id, _, _)| id.div_euclid(64) < last_chunk);
+        let head = nodes[..head_end].to_vec();
+        let tail = nodes[tail_start..].to_vec();
+        let mid = &nodes[head_end..tail_start];
+        let mut chunks = Vec::with_capacity(mid.len() / 40 + 4);
+        let mut coords: Vec<[i32; 2]> = Vec::with_capacity(64);
+        let mut i = 0;
+        while i < mid.len() {
+            let chunk = mid[i].0.div_euclid(64);
+            let mut mask = 0u64;
+            coords.clear();
+            while i < mid.len() && mid[i].0.div_euclid(64) == chunk {
+                let (id, lon, lat) = mid[i];
+                mask |= 1u64 << (id.rem_euclid(64) as u32);
+                coords.push([lon, lat]);
+                i += 1;
+            }
+            let mut enc = Vec::with_capacity(coords.len() * 4 + 12);
+            encode_chunk_coords(&coords, &mut enc);
+            chunks.push((chunk, mask, enc));
+        }
+        Ok(EncodedNodeBlock { count: nodes.len() as u64, bounds: b, head, chunks, tail })
+    }
+
     /// A new, empty store in `dir` (a fast disk).
     pub fn create(dir: &Path) -> Result<NodeWriter> {
         std::fs::create_dir_all(dir)?;
@@ -120,9 +288,13 @@ impl NodeStore {
         self.index.len() * std::mem::size_of::<i64>()
     }
 
+    pub fn file_bytes(&self) -> usize {
+        self.map.as_ref().map_or(0, |m| m.len())
+    }
+
     /// Look up all node IDs in `refs`, writing `[lon, lat]` (1e-7 deg) into `out`.
     /// Reuses the decoded chunk state across consecutive IDs in the same 64-ID chunk (very common
-    /// for building rings and roads), avoiding repeated index binary searches and ZigZag re-decodes.
+    /// for building rings and roads), avoiding repeated index binary searches and re-decodes.
     /// Returns `false` if any node ID is missing.
     pub fn get_raw_into(&self, refs: &[i64], out: &mut Vec<[i32; 2]>) -> bool {
         out.clear();
@@ -134,8 +306,10 @@ impl NodeStore {
         let mut cur_chunk: i64 = i64::MIN;
         let mut cur_mask: u64 = 0;
         let mut cur_chunk_start: usize = 0;
+        let mut cur_k_lon: u32 = 0;
+        let mut cur_k_lat: u32 = 0;
         let mut cur_bit: u32 = 64;
-        let mut cur_pos: usize = 0;
+        let mut cur_bit_pos: usize = 0;
         let mut cur_lon: i32 = 0;
         let mut cur_lat: i32 = 0;
 
@@ -181,17 +355,19 @@ impl NodeStore {
                 cur_chunk = chunk;
                 cur_mask = mask;
                 cur_chunk_start = off + coords_start + base_byte;
-                let mut pos = cur_chunk_start;
-                let mut lon = i32::from_le_bytes(map[pos..pos + 4].try_into().unwrap());
-                let mut lat = i32::from_le_bytes(map[pos + 4..pos + 8].try_into().unwrap());
-                pos += 8;
+                let mut lon = i32::from_le_bytes(map[cur_chunk_start..cur_chunk_start + 4].try_into().unwrap());
+                let mut lat = i32::from_le_bytes(map[cur_chunk_start + 4..cur_chunk_start + 8].try_into().unwrap());
+                let kb = map[cur_chunk_start + 8];
+                cur_k_lon = (kb & 0x0f) as u32;
+                cur_k_lat = (kb >> 4) as u32;
+                let mut bit_pos = (cur_chunk_start + 9) * 8;
                 let rank = (mask & ((1u64 << bit) - 1)).count_ones();
                 for _ in 0..rank {
-                    lon = lon.wrapping_add(decode_zigzag_varint(map, &mut pos));
-                    lat = lat.wrapping_add(decode_zigzag_varint(map, &mut pos));
+                    lon = lon.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lon));
+                    lat = lat.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lat));
                 }
                 cur_bit = bit;
-                cur_pos = pos;
+                cur_bit_pos = bit_pos;
                 cur_lon = lon;
                 cur_lat = lat;
                 out.push([lon, lat]);
@@ -206,24 +382,23 @@ impl NodeStore {
                     let between_mask = ((1u64 << bit) - 1) & !((1u64 << cur_bit) | ((1u64 << cur_bit) - 1));
                     let steps = (cur_mask & between_mask).count_ones() + 1;
                     for _ in 0..steps {
-                        cur_lon = cur_lon.wrapping_add(decode_zigzag_varint(map, &mut cur_pos));
-                        cur_lat = cur_lat.wrapping_add(decode_zigzag_varint(map, &mut cur_pos));
+                        cur_lon = cur_lon.wrapping_add(read_adaptive(map, &mut cur_bit_pos, cur_k_lon));
+                        cur_lat = cur_lat.wrapping_add(read_adaptive(map, &mut cur_bit_pos, cur_k_lat));
                     }
                     cur_bit = bit;
                     out.push([cur_lon, cur_lat]);
                 } else {
                     // Earlier bit in the same chunk: restart from cur_chunk_start without index search.
-                    let mut pos = cur_chunk_start;
-                    let mut lon = i32::from_le_bytes(map[pos..pos + 4].try_into().unwrap());
-                    let mut lat = i32::from_le_bytes(map[pos + 4..pos + 8].try_into().unwrap());
-                    pos += 8;
+                    let mut lon = i32::from_le_bytes(map[cur_chunk_start..cur_chunk_start + 4].try_into().unwrap());
+                    let mut lat = i32::from_le_bytes(map[cur_chunk_start + 4..cur_chunk_start + 8].try_into().unwrap());
+                    let mut bit_pos = (cur_chunk_start + 9) * 8;
                     let rank = (cur_mask & ((1u64 << bit) - 1)).count_ones();
                     for _ in 0..rank {
-                        lon = lon.wrapping_add(decode_zigzag_varint(map, &mut pos));
-                        lat = lat.wrapping_add(decode_zigzag_varint(map, &mut pos));
+                        lon = lon.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lon));
+                        lat = lat.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lat));
                     }
                     cur_bit = bit;
-                    cur_pos = pos;
+                    cur_bit_pos = bit_pos;
                     cur_lon = lon;
                     cur_lat = lat;
                     out.push([lon, lat]);
@@ -235,52 +410,8 @@ impl NodeStore {
 
     /// Raw longitude and latitude of a node, in 1e-7 degrees.
     pub fn get_raw(&self, id: i64) -> Option<[i32; 2]> {
-        let map = self.map.as_ref()?;
-        let chunk = id.div_euclid(64);
-        let bit = id.rem_euclid(64) as u32;
-        let page = self.index.partition_point(|&c| c <= chunk).checked_sub(1)?;
-        let base_chunk = self.index[page];
-        let off = page << 12;
-        let delta = u32::try_from(chunk.checked_sub(base_chunk)?).ok()?;
-
-        let p = &map[off..];
-        let count = u16::from_le_bytes([p[0], p[1]]) as usize;
-        let deltas_start = 2;
-        let masks_start = deltas_start + count * 4;
-        let offsets_start = masks_start + count * 8;
-        let coords_start = offsets_start + count * 2;
-
-        let deltas = &p[deltas_start..masks_start];
-        let (mut lo, mut hi) = (0usize, count);
-        let mut found = None;
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let d = u32::from_le_bytes(deltas[mid * 4..mid * 4 + 4].try_into().unwrap());
-            if d < delta {
-                lo = mid + 1;
-            } else if d > delta {
-                hi = mid;
-            } else {
-                found = Some(mid);
-                break;
-            }
-        }
-        let ci = found?;
-        let mask = u64::from_le_bytes(p[masks_start + ci * 8..masks_start + (ci + 1) * 8].try_into().unwrap());
-        if (mask >> bit) & 1 == 0 {
-            return None;
-        }
-        let rank = (mask & ((1u64 << bit) - 1)).count_ones() as usize;
-        let base_byte = u16::from_le_bytes([p[offsets_start + ci * 2], p[offsets_start + ci * 2 + 1]]) as usize;
-        let mut pos = coords_start + base_byte;
-        let mut lon = i32::from_le_bytes(p[pos..pos + 4].try_into().unwrap());
-        let mut lat = i32::from_le_bytes(p[pos + 4..pos + 8].try_into().unwrap());
-        pos += 8;
-        for _ in 0..rank {
-            lon = lon.wrapping_add(decode_zigzag_varint(p, &mut pos));
-            lat = lat.wrapping_add(decode_zigzag_varint(p, &mut pos));
-        }
-        Some([lon, lat])
+        let mut out = Vec::with_capacity(1);
+        if self.get_raw_into(&[id], &mut out) { Some(out[0]) } else { None }
     }
 
     /// Longitude and latitude of a node, in degrees.
@@ -292,20 +423,20 @@ impl NodeStore {
 impl NodeWriter {
     fn flush_chunk(&mut self) -> Result<()> {
         let Some(chunk) = self.cur_chunk.take() else { return Ok(()) };
-        self.cur_encoded.clear();
-        let first = self.cur_coords[0];
-        self.cur_encoded.extend_from_slice(&first[0].to_le_bytes());
-        self.cur_encoded.extend_from_slice(&first[1].to_le_bytes());
-        let (mut prev_lon, mut prev_lat) = (first[0], first[1]);
-        for &[lon, lat] in &self.cur_coords[1..] {
-            encode_zigzag_varint(lon.wrapping_sub(prev_lon), &mut self.cur_encoded);
-            encode_zigzag_varint(lat.wrapping_sub(prev_lat), &mut self.cur_encoded);
-            prev_lon = lon;
-            prev_lat = lat;
-        }
+        encode_chunk_coords(&self.cur_coords, &mut self.cur_encoded);
+        let mask = self.cur_mask;
+        self.cur_mask = 0;
+        self.cur_coords.clear();
+        let enc = std::mem::take(&mut self.cur_encoded);
+        self.push_encoded_chunk(chunk, mask, &enc)?;
+        self.cur_encoded = enc;
+        Ok(())
+    }
+
+    fn push_encoded_chunk(&mut self, chunk: i64, mask: u64, enc: &[u8]) -> Result<()> {
         if !self.page_deltas.is_empty() {
             let delta_fits = chunk.checked_sub(self.page_base_chunk).and_then(|d| u32::try_from(d).ok()).is_some();
-            let next_len = 2 + (self.page_deltas.len() + 1) * CHUNK_HEADER_BYTES + self.page_bytes.len() + self.cur_encoded.len();
+            let next_len = 2 + (self.page_deltas.len() + 1) * CHUNK_HEADER_BYTES + self.page_bytes.len() + enc.len() + BIT_PAD_BYTES;
             if self.page_deltas.len() >= MAX_CHUNKS_PER_PAGE || !delta_fits || next_len > OS_PAGE_BYTES {
                 self.flush_page(true)?;
             }
@@ -315,11 +446,34 @@ impl NodeWriter {
         }
         let delta = (chunk - self.page_base_chunk) as u32;
         self.page_deltas.push(delta);
-        self.page_masks.push(self.cur_mask);
+        self.page_masks.push(mask);
         self.page_byte_offsets.push(self.page_bytes.len() as u16);
-        self.page_bytes.extend_from_slice(&self.cur_encoded);
-        self.cur_mask = 0;
-        self.cur_coords.clear();
+        self.page_bytes.extend_from_slice(enc);
+        Ok(())
+    }
+
+    /// Append a pre-encoded block from [`NodeStore::encode_block`].
+    pub fn append_encoded(&mut self, blk: EncodedNodeBlock) -> Result<()> {
+        if blk.count == 0 {
+            return Ok(());
+        }
+        self.append(&blk.head)?;
+        if !blk.chunks.is_empty() {
+            self.flush_chunk()?;
+            for (chunk, mask, enc) in blk.chunks {
+                let first_bit = mask.trailing_zeros() as i64;
+                let last_bit = (63 - mask.leading_zeros()) as i64;
+                let first_id = chunk * 64 + first_bit;
+                let last_id = chunk * 64 + last_bit;
+                if self.last.is_some_and(|l| first_id <= l) {
+                    bail!("node IDs not in increasing order: {} after {}", first_id, self.last.unwrap());
+                }
+                self.push_encoded_chunk(chunk, mask, &enc)?;
+                self.count += mask.count_ones() as u64;
+                self.last = Some(last_id);
+            }
+        }
+        self.append(&blk.tail)?;
         Ok(())
     }
 
@@ -346,7 +500,7 @@ impl NodeWriter {
             let rem = written % OS_PAGE_BYTES;
             if rem == 0 { 0 } else { OS_PAGE_BYTES - rem }
         } else {
-            0
+            BIT_PAD_BYTES
         };
         if pad > 0 {
             const ZEROS: [u8; OS_PAGE_BYTES] = [0u8; OS_PAGE_BYTES];
