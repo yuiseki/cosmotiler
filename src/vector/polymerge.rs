@@ -63,6 +63,11 @@ fn segs_cross(a: P, b: P, c: P, d: P) -> bool {
 
 /// Whether two polygons (rings in pixels) are within `d` of each other, as JTS's
 /// `isWithinDistance`: overlapping, one inside the other, or edges that close.
+///
+/// Two points within `d` of each other, one on each polygon, both lie where the two boxes grown
+/// by `d` meet: only the edges that reach there are compared, and those of `b` are put in a grid
+/// so that an edge of `a` meets the ones near it only. (Two woods of ten thousand points each,
+/// side by side, are a hundred million pairs of edges otherwise.)
 fn within(a: &[Vec<P>], ba: [f64; 4], b: &[Vec<P>], bb: [f64; 4], d: f64) -> bool {
     if ba[0] - d > bb[2] || bb[0] - d > ba[2] || ba[1] - d > bb[3] || bb[1] - d > ba[3] {
         return false;
@@ -71,16 +76,78 @@ fn within(a: &[Vec<P>], ba: [f64; 4], b: &[Vec<P>], bb: [f64; 4], d: f64) -> boo
     if holds(a, b[0][0]) || holds(b, a[0][0]) {
         return true;
     }
+    // Where the grown boxes meet.
+    let (x0, y0) = (ba[0].max(bb[0]) - d, ba[1].max(bb[1]) - d);
+    let (x1, y1) = (ba[2].min(bb[2]) + d, ba[3].min(bb[3]) + d);
+    let reaches = |p: P, q: P| p[0].min(q[0]) <= x1 && p[0].max(q[0]) >= x0 && p[1].min(q[1]) <= y1 && p[1].max(q[1]) >= y0;
+    let edges = |poly: &[Vec<P>]| -> Vec<(P, P)> {
+        let mut out = vec![];
+        for r in poly {
+            for i in 0..r.len() {
+                let (p, q) = (r[i], r[(i + 1) % r.len()]);
+                if reaches(p, q) {
+                    out.push((p, q));
+                }
+            }
+        }
+        out
+    };
+    let ea = edges(a);
+    if ea.is_empty() {
+        return false;
+    }
+    let eb = edges(b);
+    if eb.is_empty() {
+        return false;
+    }
     let d2 = d * d;
-    for ra in a {
-        for i in 0..ra.len() {
-            let (p, q) = (ra[i], ra[(i + 1) % ra.len()]);
-            for rb in b {
-                for j in 0..rb.len() {
-                    let (r, s) = (rb[j], rb[(j + 1) % rb.len()]);
-                    if segs_cross(p, q, r, s) || seg_dist2(p, r, s) <= d2 || seg_dist2(q, r, s) <= d2 || seg_dist2(r, p, q) <= d2 || seg_dist2(s, p, q) <= d2 {
-                        return true;
-                    }
+    let close = |(p, q): (P, P), (r, s): (P, P)| segs_cross(p, q, r, s) || seg_dist2(p, r, s) <= d2 || seg_dist2(q, r, s) <= d2 || seg_dist2(r, p, q) <= d2 || seg_dist2(s, p, q) <= d2;
+    if ea.len() * eb.len() <= 256 {
+        return ea.iter().any(|&e| eb.iter().any(|&f| close(e, f)));
+    }
+    // The edges of `b` by the cells of a grid they pass (their boxes), about one edge a cell.
+    let g = ((eb.len() as f64).sqrt().ceil() as usize).clamp(1, 512);
+    let (w, h) = (((x1 - x0) / g as f64).max(f64::MIN_POSITIVE), ((y1 - y0) / g as f64).max(f64::MIN_POSITIVE));
+    let cell = |v: f64, v0: f64, size: f64| (((v - v0) / size).floor().max(0.0) as usize).min(g - 1);
+    let span = |(p, q): (P, P), grow: f64| {
+        (
+            cell(p[0].min(q[0]) - grow, x0, w),
+            cell(p[0].max(q[0]) + grow, x0, w),
+            cell(p[1].min(q[1]) - grow, y0, h),
+            cell(p[1].max(q[1]) + grow, y0, h),
+        )
+    };
+    // Counting sort into cells: starts, then the edges of each cell one after another.
+    let mut starts = vec![0u32; g * g + 1];
+    for &e in &eb {
+        let (cx0, cx1, cy0, cy1) = span(e, 0.0);
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                starts[cy * g + cx + 1] += 1;
+            }
+        }
+    }
+    for i in 0..g * g {
+        starts[i + 1] += starts[i];
+    }
+    let mut next = starts.clone();
+    let mut cells = vec![0u32; starts[g * g] as usize];
+    for (i, &e) in eb.iter().enumerate() {
+        let (cx0, cx1, cy0, cy1) = span(e, 0.0);
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                cells[next[cy * g + cx] as usize] = i as u32;
+                next[cy * g + cx] += 1;
+            }
+        }
+    }
+    for &e in &ea {
+        let (cx0, cx1, cy0, cy1) = span(e, d);
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                let c = cy * g + cx;
+                if cells[starts[c] as usize..starts[c + 1] as usize].iter().any(|&i| close(e, eb[i as usize])) {
+                    return true;
                 }
             }
         }
@@ -263,4 +330,76 @@ pub fn merge_layer(
         out.push(f);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`within`] as it is defined: every edge of one against every edge of the other.
+    fn within_all_pairs(a: &[Vec<P>], ba: [f64; 4], b: &[Vec<P>], bb: [f64; 4], d: f64) -> bool {
+        if ba[0] - d > bb[2] || bb[0] - d > ba[2] || ba[1] - d > bb[3] || bb[1] - d > ba[3] {
+            return false;
+        }
+        let holds = |poly: &[Vec<P>], p: P| inside(&poly[0], p) && !poly[1..].iter().any(|h| inside(h, p));
+        if holds(a, b[0][0]) || holds(b, a[0][0]) {
+            return true;
+        }
+        let d2 = d * d;
+        for ra in a {
+            for i in 0..ra.len() {
+                let (p, q) = (ra[i], ra[(i + 1) % ra.len()]);
+                for rb in b {
+                    for j in 0..rb.len() {
+                        let (r, s) = (rb[j], rb[(j + 1) % rb.len()]);
+                        if segs_cross(p, q, r, s) || seg_dist2(p, r, s) <= d2 || seg_dist2(q, r, s) <= d2 || seg_dist2(r, p, q) <= d2 || seg_dist2(s, p, q) <= d2 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// A ring of `n` points around (`cx`, `cy`), its radius between `r` and `2r` from point to
+    /// point, by a small generator of its own.
+    fn ring(seed: &mut u64, n: usize, cx: f64, cy: f64, r: f64) -> Vec<P> {
+        let mut next = || {
+            *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (*seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        (0..n)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / n as f64;
+                let rr = r * (1.0 + next());
+                [cx + rr * t.cos(), cy + rr * t.sin()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_grid_finds_what_every_pair_of_edges_finds() {
+        let mut seed = 7u64;
+        let (mut near, mut far) = (0, 0);
+        for case in 0..600 {
+            let n = [5, 40, 300, 1200][case % 4];
+            let m = [7, 60, 500][case % 3];
+            // Centres from on top of each other to well apart; some with a hole.
+            let gap = (case % 50) as f64 * 0.9;
+            let mut a = vec![ring(&mut seed, n, 50.0, 50.0, 10.0)];
+            if case % 5 == 0 {
+                a.push(ring(&mut seed, 12, 50.0, 50.0, 2.0));
+            }
+            let b = vec![ring(&mut seed, m, 50.0 + gap, 50.0 + (case % 7) as f64, 8.0)];
+            let (ba, bb) = (bbox(&a[0]), bbox(&b[0]));
+            for d in [0.0, 0.3, 3.0] {
+                let want = within_all_pairs(&a, ba, &b, bb, d);
+                assert_eq!(within(&a, ba, &b, bb, d), want, "case {case}, d {d}");
+                assert_eq!(within(&b, bb, &a, ba, d), want, "case {case}, d {d}, the other way");
+                if want { near += 1 } else { far += 1 }
+            }
+        }
+        assert!(near > 300 && far > 300, "{near} near, {far} far");
+    }
 }
