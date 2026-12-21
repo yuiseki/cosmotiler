@@ -112,7 +112,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -143,6 +143,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut natural_earth: Option<String> = None;
     let mut landcover: Option<String> = None;
     let mut qrank: Option<String> = None;
+    let mut water_polygons: Option<String> = None;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -156,6 +157,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--profile" => { profile = true; }
             "--natural-earth" => { natural_earth = Some(args.get(i + 1).context("--natural-earth DIR|FILE.gpkg|none")?.clone()); i += 1; }
             "--landcover" => { landcover = Some(args.get(i + 1).context("--landcover FILE.gpkg|none")?.clone()); i += 1; }
+            "--water-polygons" => { water_polygons = Some(args.get(i + 1).context("--water-polygons FILE.parquet|none")?.clone()); i += 1; }
             "--qrank" => { qrank = Some(args.get(i + 1).context("--qrank qrank.csv.gz|none")?.clone()); i += 1; }
             "--schema" => {
                 let name = args.get(i + 1).context("--schema NAME")?;
@@ -187,7 +189,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -281,7 +283,22 @@ fn run_vector(args: &[String]) -> Result<()> {
                 schema.keep_qrank(q);
             }
         }
-        let (props, st) = osm::read_schema_with(schema, proj, &input, &cache, min, max, ne, &mut spill)?;
+        // The sea from water polygons (Planetiler's water_polygons.parquet), else from the extract's
+        // coastlines: those fill land beyond the extract but within its header's box with sea.
+        let ocean = match water_polygons.as_deref() {
+            None | Some("none") => None,
+            Some(_) if schema.ocean().is_none() => None,
+            Some(path) => {
+                let t_wp = Instant::now();
+                let (polys, st) = cosmotiler::water_polygons::read(std::path::Path::new(path), within)?;
+                eprintln!(
+                    "water polygons: {} of {} row groups read, {} rows -> {} polygons in {:.2?}",
+                    st.row_groups_read, st.row_groups, st.rows_read, polys.len(), t_wp.elapsed()
+                );
+                Some(polys)
+            }
+        };
+        let (props, st) = osm::read_schema_with_ocean(schema, proj, &input, &cache, min, max, ne, ocean, &mut spill)?;
         d_read = t_read.elapsed();
         eprintln!(
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",

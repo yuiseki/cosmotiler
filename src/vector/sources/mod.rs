@@ -6,3 +6,4 @@ pub mod natural_earth;
 pub mod nodes;
 pub mod osm;
 pub mod qrank;
+pub mod water_polygons;

@@ -17,7 +17,7 @@ use osmpbf::{Blob, BlobReader, BlobType, ByteOffset, PrimitiveBlock, RelMemberTy
 use rayon::prelude::*;
 
 pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_closed, assemble_open, contains, group_rings};
-use crate::vector::geom::{Pt, Rect, signed_area};
+use crate::vector::geom::{Pt, Rect, clip_polygon_with_tol, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
@@ -686,6 +686,25 @@ pub fn read_schema_with(
     extra: Vec<Feature>,
     out: &mut Spill,
 ) -> Result<(PropsTable, Stats)> {
+    read_schema_with_ocean(schema, proj, path, cache, min, max, extra, None, out)
+}
+
+/// [`read_schema_with`], with the sea given (water polygons, see
+/// [`crate::vector::sources::water_polygons`]) instead of made from the extract's coastlines. The
+/// given sea is cut to the extract's bounds (or the box of its data); land is still made from the
+/// coastlines.
+#[allow(clippy::too_many_arguments)]
+pub fn read_schema_with_ocean(
+    schema: &dyn Schema,
+    proj: &dyn crate::core::projection::TileProjection,
+    path: &Path,
+    cache: &Path,
+    min: u8,
+    max: u8,
+    extra: Vec<Feature>,
+    ocean: Option<Vec<Polygon>>,
+    out: &mut Spill,
+) -> Result<(PropsTable, Stats)> {
     let mut stats = Stats::default();
     // Pass 1: multipolygon relations that are areas (seek straight to relation blocks), streaming
     // directly into `RelWriter` per batch so 7M+ relations never accumulate in RAM at once.
@@ -1161,15 +1180,28 @@ pub fn read_schema_with(
         stats.coastlines = coastline.len() as u64;
         let any_coast = !coastline.is_empty();
         // The sea is made from the same coastlines.
-        let chains = if schema.ocean().is_some() { coastline.clone() } else { vec![] };
+        let from_coast = schema.ocean().is_some() && ocean.is_none();
+        let chains = if from_coast { coastline.clone() } else { vec![] };
         let (land, inside) = crate::coast::land_counted(coastline, &b, crate::coast::GAP);
         stats.coast_ends_inside = inside as u64;
         let mut fs = vec![];
-        let water = if schema.ocean().is_some() && any_coast {
-            crate::coast::water_from(chains, &land, &b, crate::coast::GAP)
-        } else {
-            vec![]
+        let water = match ocean {
+            Some(given) if schema.ocean().is_some() => given
+                .into_par_iter()
+                .flat_map_iter(|(o, h)| {
+                    let inside = o.iter().all(|p| p[0] >= b.x0 && p[0] <= b.x1 && p[1] >= b.y0 && p[1] <= b.y1);
+                    if inside {
+                        vec![(o, h)]
+                    } else {
+                        let own = signed_area(&o) + h.iter().map(|r| signed_area(r)).sum::<f64>();
+                        clip_polygon_with_tol(&o, &h, own, &b, 0.0)
+                    }
+                })
+                .collect(),
+            _ if from_coast && any_coast => crate::coast::water_from(chains, &land, &b, crate::coast::GAP),
+            _ => vec![],
         };
+        let any_coast = any_coast || !water.is_empty();
         if let Some(class) = schema.land() {
             for poly in land {
                 fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
