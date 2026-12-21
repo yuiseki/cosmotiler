@@ -43,13 +43,13 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 
 ### Vector: Cosmotiler vs Planetiler 0.12.0 (OpenMapTiles, MLT, Web Mercator z0-14)
 
-Same input PBF (Geofabrik 2026-04-23), 8 threads, 8 GB memory cap, `--tile-format=mlt` on Planetiler (with its lake centerlines, water polygons, and Natural Earth):
+Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler (with its lake centerlines, water polygons, and Natural Earth). Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap. Planet: 16 threads, 48 GB cap:
 
-| Dataset | Cosmotiler | Planetiler | Speedup | Cosmotiler CPU | Planetiler CPU | Output |
-|---|---|---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **25.8 s** | 1 min 41 s | **3.9x faster** | **2 min 09 s** | 13 min 08 s | 236 MB / 247 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 50 s** | 7 min 17 s | **4.0x faster** | **10 min 46 s** | 56 min 50 s | 1.37 GB / 1.39 GB |
-| **Planet** (89 GB PBF, 10.8B nodes; 16 threads, 48 GB cap) | **1 h 38 min 46 s** | 3 h 12 min 44 s | **1.95x faster** | **14 h 05 min** | 48 h 41 min | 74.0 GB / 75.2 GB |
+| Dataset | Cosmotiler | Planetiler | Speedup | Output |
+|---|---|---|---|---|
+| **Kanto** (464 MB PBF, 58M nodes) | **25.8 s** | 1 min 41 s | **3.9x faster** | 236 MB / 247 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 50 s** | 7 min 17 s | **4.0x faster** | 1.37 GB / 1.39 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 38 min 46 s** | 3 h 12 min 44 s | **1.95x faster** | 74.0 GB / 75.2 GB |
 
 > [!NOTE]
 > Cosmotiler's OpenMapTiles output is **not yet fully compatible** with Planetiler's. It merges lines and polygons as Planetiler's profile does, and on Japan most layers come within 0.97-1.07x of Planetiler's feature parts (line layers within 0.97-1.00x of its line length), but: `water_name` has 0.74x the parts, as Cosmotiler does not read the lake centerlines Planetiler labels large lakes and bays along; `transportation_name` 0.92x, mostly long road names at zooms 6-9; and land cover does not merge wood by its number of points as Planetiler does at zooms 7-13 (1.06x).
