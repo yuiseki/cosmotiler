@@ -18,43 +18,42 @@
 
 ### Vector: Cosmotiler vs Planetiler 0.12.0 (Shortbread, MLT, Web Mercator z0-14)
 
-Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler (its `shortbread` profile, with its water polygons). Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap. Planet: 16 threads, 48 GB cap:
+Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler (its `shortbread` profile), the same water polygons on both (`--water-polygons` on Cosmotiler). Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap. Planet: 16 threads, 48 GB cap:
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **19.8 s** | 48.5 s | **2.45x faster** | 206 MB / 205 MB |
+| **Kanto** (464 MB PBF, 58M nodes) | **16.6 s** | 48.5 s | **2.92x faster** | 209 MB / 205 MB |
 | **Japan** (2.4 GB PBF, 305M nodes) | **1 min 14 s** | 3 min 34 s | **2.90x faster** | 1.25 GB / 1.19 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | **56 min 19 s** | 1 h 59 min 27 s | **2.12x faster** | 60 GiB / 58 GiB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 08 min 13 s** | 1 h 59 min 27 s | **1.75x faster** | 64.2 GB / 61.3 GB |
 
 <details>
 <summary>Detailed comparison (CPU time, archive stage, tile counts & hardware caps)</summary>
 
 | Dataset | Threads / RAM cap | Cosmotiler CPU | Planetiler CPU | CPU Efficiency | Tile counts (Cosmotiler / Planetiler) |
 |---|---|---|---|---|---|
-| **Kanto** | 8t / 8 GB | **1 min 32 s** | 5 min 42 s | **3.71x less CPU** | 1.26M / 1.23M tiles |
-| **Japan** | 8t / 8 GB | **6 min 55 s** | 26 min 09 s | **3.78x less CPU** | 2.75M / 2.47M tiles |
-| **Planet** | 16t / 48 GB | **8 h 11 min** | 30 h 08 min | **3.68x less CPU** | 40.2M / 41.5M unique tiles |
+| **Kanto** | 8t / 8 GB | **1 min 23 s** | 5 min 42 s | **4.14x less CPU** | 1.23M / 1.23M tiles |
+| **Japan** | 8t / 8 GB | **6 min 54 s** | 26 min 09 s | **3.79x less CPU** | 2.47M / 2.47M tiles |
+| **Planet** | 16t / 48 GB | **8 h 41 min** | 30 h 08 min | **3.47x less CPU** | 269.7M / 270.2M tiles |
 
-- On Planet, Cosmotiler's tile encoding and PMTiles archive writing finished in **17 min 20 s** vs Planetiler's **48 min 24 s** (**2.79x faster**).
-- Planet run at `33a4f4d` (`planet-260831.osm.pbf` read from an HDD, 46.2 GiB peak RSS, 138,207,480 addressed tiles, 40,245,201 unique tiles, 64,097,146,516 bytes): reading and cutting took 38 min 58 s (pass 1 relation seek + decode in 10.5 s via byte-offset binary search + streaming `RelWriter`, pass 2 ways in 24 min 06 s with 4 KB page-aligned adaptive bit-packed `NodeStore` and page-cache eviction of spilled buckets); tiles and PMTiles archive writing took 17 min 20 s (65.0% pre-MLT cache hits, 70.5% scratch dedup hits).
-- Kanto and Japan at `8556df8`. Cosmotiler writes more tiles on these extracts (29,734 on Kanto and 282,511 on Japan that Planetiler does not write) because it makes the ocean from the extract's coastlines: land inside the PBF header's bounds but outside the extract, which has no coastline in it, is filled with ocean. Planetiler takes its ocean from its global water polygons. The OpenMapTiles runs below have the same extra tiles.
-- The Planet run at `33a4f4d` predates `e5c1289`: OpenStreetMap closes Antarctica and the coasts crossing the antimeridian along the planet's edge, and that run took those rings for open coastlines, so its ocean was inverted (no water on the open sea, water over Antarctica). Its numbers are kept until it is rerun.
+- On Planet, Cosmotiler's tile encoding and PMTiles archive writing finished in **21 min 11 s** vs Planetiler's **48 min 24 s** (**2.28x faster**).
+- Kanto, Japan and Planet at `89c1b9b`. Planet: `planet-260831.osm.pbf` read from an HDD, 45.4 GiB peak RSS, 269,748,715 addressed tiles, 64,205,893,245 bytes; reading and cutting took 47 min 01 s, tiles and the archive 21 min 11 s (84.5% pre-MLT cache hits, 84.7% scratch dedup hits).
+- 269,746,233 tiles are in both. Planetiler writes 426,450 tiles that Cosmotiler does not, from zoom 4 on: small `water_polygons` far out in the Southern Ocean and in Antarctica that Cosmotiler leaves out. Cosmotiler's earlier runs left them out too; they are yet to be looked into.
 
 </details>
 
 ### Vector: Cosmotiler vs Planetiler 0.12.0 (OpenMapTiles, MLT, Web Mercator z0-14)
 
-Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler (with its lake centerlines, water polygons, and Natural Earth). Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap. Planet: 16 threads, 48 GB cap:
+Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler (with its lake centerlines, water polygons, and Natural Earth; Cosmotiler reads the same water polygons and Natural Earth). Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap. Planet: 16 threads, 48 GB cap:
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **25.8 s** | 1 min 41 s | **3.9x faster** | 236 MB / 247 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 50 s** | 7 min 17 s | **4.0x faster** | 1.37 GB / 1.39 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 38 min 46 s** | 3 h 12 min 44 s | **1.95x faster** | 74.0 GB / 75.2 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **24.5 s** | 1 min 41 s | **4.1x faster** | 239 MB / 247 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 45 s** | 7 min 17 s | **4.2x faster** | 1.38 GB / 1.39 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 40 min 49 s** | 3 h 12 min 44 s | **1.91x faster** | 74.0 GB / 75.2 GB |
 
 > [!NOTE]
 > Cosmotiler's OpenMapTiles output is **not yet fully compatible** with Planetiler's. It merges lines and polygons as Planetiler's profile does, and on Japan most layers come within 0.97-1.07x of Planetiler's feature parts (line layers within 0.97-1.00x of its line length), but: `water_name` has 0.74x the parts, as Cosmotiler does not read the lake centerlines Planetiler labels large lakes and bays along; `transportation_name` 0.92x, mostly long road names at zooms 6-9; and land cover does not merge wood by its number of points as Planetiler does at zooms 7-13 (1.06x).
-> On Planet (`planet-260831.osm.pbf`, at `e632c55`, 45.9 GiB peak RSS), Cosmotiler addresses 275,865,579 tiles and Planetiler 275,947,507; 275,827,826 are in both.
+> At `89c1b9b`. On Planet (`planet-260831.osm.pbf`, 46.7 GiB peak RSS), Cosmotiler addresses 275,834,684 tiles and Planetiler 275,947,507; 275,828,009 are in both.
 > Each layer is written with Planetiler's buffer around the tile (`buffer_size`: 64 px for `poi`, 256 px for `place` and `water_name`). With it, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list` finds the z14 vertices of `poi`, `place`, `housenumber` and `aerodrome_label` on Kanto within 0.98-1.01x of Planetiler's; without it, `poi` had 0.44x.
 
 ### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
@@ -94,7 +93,7 @@ cargo build --release
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles [--schema shortbread|openmaptiles|protomaps|equaltiles] [--min-zoom 0] [--max-zoom 14] [--profile]
 
 # Vector with OpenMapTiles or Protomaps external sources
-./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --natural-earth DIR --min-zoom 0
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --natural-earth DIR --water-polygons water_polygons.parquet --min-zoom 0
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema protomaps --natural-earth natural_earth_vector.gpkg.zip --landcover daylight-landcover.gpkg --qrank qrank.csv.gz --min-zoom 0 --max-zoom 15
 
 # Vector (HEALPix multi-face bundle)
@@ -120,6 +119,7 @@ cargo build --release
 - **GeoJSON / GeoJSONSeq**: Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization), `name`/`NAME`, `ref`, `min_order`, and `max_order` map into schema layers (override with `--layer` / `--kind`).
 - **`--cache DIR`**: Scratch directory for disk-backed stores (use a fast SSD; default `$XDG_CACHE_HOME/cosmotiler` or `~/.cache/cosmotiler`).
 - **`--spill-memory SIZE`**: Keeps up to `SIZE` (e.g. `40G`) of compact tile pieces in RAM before spilling to bucket files under `--cache`.
+- **`--water-polygons FILE.parquet|none`**: Takes the sea from water polygons (Planetiler's `water_polygons.parquet`, made from the whole planet's coastlines) instead of from the extract's coastlines, which cannot say where the sea ends: land beyond an extract but within its header's bounds has no coastline in the file and would be filled with sea. Only row groups that meet the bounds are read (0.07 s for Japan, 1.5 s for the planet).
 - **`--mlt-profile fast|web`**: Defaults to `fast` (FastEncoding); gzipped output is virtually identical in size and faster to encode.
 
 </details>
