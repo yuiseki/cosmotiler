@@ -51,7 +51,13 @@ pub fn water_from(chains: Vec<Vec<Pt>>, land: &[Polygon], b: &Rect, gap: f64) ->
             c
         })
         .collect();
-    land_counted(turned, b, gap).0
+    let (water, _, open) = land_parts(turned, b, gap);
+    if open == 0 {
+        // Every coast is a ring, some of them along the edge (as OpenStreetMap closes Antarctica
+        // and the coasts across the antimeridian on the planet's box): what the land leaves.
+        return water_of(land, b);
+    }
+    water
 }
 
 /// What `land` (made by [`land_counted`] in the box `b`) leaves of the box.
@@ -101,14 +107,21 @@ pub fn water_of(land: &[Polygon], b: &Rect) -> Vec<Polygon> {
 /// Land from coastlines in the box, joining ends inside the box closer than `gap`; with the number
 /// of ends left inside the box (taken out to its edge, which can be wrong).
 pub fn land_counted(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, usize) {
+    let (polys, inside, _) = land_parts(chains, b, gap);
+    (polys, inside)
+}
+
+/// [`land_counted`], with the number of coasts left open after cutting to the box and joining gaps.
+fn land_parts(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, usize, usize) {
     let box_ring = vec![[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0]];
     if chains.is_empty() {
-        return (vec![(box_ring, vec![])], 0);
+        return (vec![(box_ring, vec![])], 0, 0);
     }
     let (closed, open) = assemble_open(chains);
     let (mut closed, open) = cut_to_box(closed, open, b);
     let (joined, open) = join_gaps(open, b, gap);
     closed.extend(joined);
+    let n_open = open.len();
     let inside_ends = open.iter().map(|c| !on_edge(c[0], b) as usize + !on_edge(c[c.len() - 1], b) as usize).sum();
     let mut outers: Vec<Vec<Pt>> = vec![];
     let mut holes: Vec<Vec<Pt>> = vec![];
@@ -140,7 +153,7 @@ pub fn land_counted(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, 
             }
         }
     }
-    (polys, inside_ends)
+    (polys, inside_ends, n_open)
 }
 
 fn on_edge(p: Pt, b: &Rect) -> bool {
@@ -186,7 +199,17 @@ fn cut_to_box(closed: Vec<Vec<Pt>>, open: Vec<Vec<Pt>>, b: &Rect) -> (Vec<Vec<Pt
         let k = r.iter().position(|p| !inside(p)).unwrap();
         let mut line: Vec<Pt> = r[k..r.len() - 1].to_vec();
         line.extend_from_slice(&r[..=k]);
-        cut(&line, &mut chains);
+        let mut pieces = vec![];
+        cut(&line, &mut pieces);
+        if let [piece] = pieces.as_slice()
+            && piece.len() >= 4
+            && piece[0] == piece[piece.len() - 1]
+        {
+            // On the edge but not beyond it: still a ring.
+            rings.extend(pieces);
+            continue;
+        }
+        chains.extend(pieces);
     }
     for c in open {
         if c.iter().all(inside) {

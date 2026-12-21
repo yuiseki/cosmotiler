@@ -215,3 +215,35 @@ fn water_from_large_coastline_with_many_islands_is_exact_and_fast() {
     let both: Vec<i32> = covered(&l, &B, 40).iter().zip(covered(&w, &B, 40)).map(|(a, b)| a + b).collect();
     assert!(both.iter().all(|&c| c == 1), "uncovered or double-covered cells: {}", both.iter().filter(|&&c| c != 1).count());
 }
+
+#[test]
+fn planet_water_lies_north_of_antarctica_and_around_a_continent() {
+    // The planet: Antarctica's coast runs westward from the antimeridian to the antimeridian
+    // (land on the left, the south), and a continent is a counter-clockwise ring.
+    let w = Rect { x0: -180.0, y0: -90.0, x1: 180.0, y1: 90.0 };
+    let antarctica = vec![[180.0, -70.0], [0.0, -68.0], [-180.0, -70.0]];
+    let continent = vec![[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0], [0.0, 0.0]];
+    let l = land(vec![antarctica.clone(), continent.clone()], &w);
+    let la: f64 = l.iter().map(|p| signed_area(&p.0) + p.1.iter().map(|h| signed_area(h)).sum::<f64>()).sum();
+    let wa_list = water(vec![antarctica, continent], &w, GAP);
+    let wa: f64 = wa_list.iter().map(|p| signed_area(&p.0) + p.1.iter().map(|h| signed_area(h)).sum::<f64>()).sum();
+    // Antarctica: 360 x ~20.67 (two triangles between -70 and -68 above the -90 edge); continent 1600.
+    let ant = 360.0 * 20.0 + 360.0 * 2.0 / 2.0;
+    assert!((la - (ant + 1600.0)).abs() < 1e-6, "land {la} {l:?}");
+    assert!((wa - (360.0 * 180.0 - ant - 1600.0)).abs() < 1e-6, "water {wa} {wa_list:?}");
+}
+
+#[test]
+fn planet_water_with_coasts_closed_along_the_antimeridian() {
+    // As OpenStreetMap closes them: Antarctica down the -180 meridian, along -85 and up the 180
+    // meridian; a continent running along the 180 meridian. Both are closed rings, land inside.
+    let w = Rect { x0: -180.0, y0: -90.0, x1: 180.0, y1: 90.0 };
+    let antarctica = vec![[180.0, -70.0], [0.0, -70.0], [-180.0, -70.0], [-180.0, -78.0], [-180.0, -85.0], [0.0, -85.0], [180.0, -85.0], [180.0, -78.0], [180.0, -70.0]];
+    let continent = vec![[140.0, 60.0], [180.0, 60.0], [180.0, 65.0], [180.0, 70.0], [140.0, 70.0], [140.0, 60.0]];
+    let area = |ps: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]| -> f64 { ps.iter().map(|p| signed_area(&p.0) + p.1.iter().map(|h| signed_area(h)).sum::<f64>()).sum() };
+    let chains = vec![antarctica, continent];
+    let l = land(chains.clone(), &w);
+    assert!((area(&l) - (360.0 * 15.0 + 400.0)).abs() < 1e-6, "land {} {l:?}", area(&l));
+    let wa = water(chains, &w, GAP);
+    assert!((area(&wa) - (360.0 * 180.0 - 360.0 * 15.0 - 400.0)).abs() < 1e-6, "water {} {wa:?}", area(&wa));
+}
