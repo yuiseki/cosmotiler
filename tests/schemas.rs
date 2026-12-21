@@ -167,6 +167,11 @@ fn openmaptiles_reads_ways_with_their_route_and_boundary_relations() {
     assert_eq!(names[0].0.str("ref"), Some("95"));
     assert_eq!(names[0].0.str("route_1_network"), Some("US:I"));
     assert_eq!(names[0].1, 6);
+    // A name line of any size is kept to be merged with those it meets (Planetiler's
+    // setMinPixelSize(0)): a way shorter than a unit of the tile's grid still joins its
+    // neighbours, which otherwise end a unit apart and are dropped as too short one by one.
+    let (class, _) = made.iter().find(|(c, _)| c.layer == cosmotiler::openmaptiles::layer("transportation_name")).unwrap();
+    assert_eq!(class.min_px.map(|t| t.iter().all(|(_, px)| *px == 0.0)), Some(true));
 
     // A path: zoom 14 alone, 13 with a name, 12 in a regional hiking route.
     let path = |t: &[(&str, &str)], rels: &[Member<'_>]| of(&s.way_in(t, Shape::line(), rels), "transportation")[0].1;

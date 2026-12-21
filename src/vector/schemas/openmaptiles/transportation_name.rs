@@ -20,8 +20,13 @@ pub const ROUTE_KEYS: [[&str; 4]; ROUTES] = [
     ["route_6_network", "route_6_ref", "route_6_name", "route_6_colour"],
 ];
 
+/// A name line of any size is kept, to be merged with those it meets before the short ones go
+/// (Planetiler's `setMinPixelSize(0)`): without the shortest ways the ones around them end a
+/// unit of the grid apart.
+static ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
+
 fn line(p: Props, min: u8) -> (Class, Draw) {
-    (Class { layer: layer("transportation_name"), props: p, min, max: u8::MAX, min_px: None }, Draw::Line)
+    (Class { layer: layer("transportation_name"), props: p, min, max: u8::MAX, min_px: Some(&ANY_SIZE) }, Draw::Line)
 }
 
 fn road(t: &[(&str, &str)], rels: &[Member<'_>], at: Option<[f64; 2]>, ne: &Index, out: &mut Made) {

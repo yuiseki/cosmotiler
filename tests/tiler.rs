@@ -364,3 +364,17 @@ fn thin_point_labels_keeps_highest_population_per_grid_cell() {
     assert!(label_props.contains(&3), "label in separate cell must survive");
     assert_eq!(kept.iter().filter(|f| f.layer == other_layer).count(), 1);
 }
+
+#[test]
+fn a_line_shorter_than_a_grid_unit_stays_only_with_a_minimum_size_of_zero() {
+    // 0.6 of a unit of the 4096 grid at Norder 9, across a grid line so that its ends differ.
+    let u = 1.0 / (512.0 * 4096.0);
+    let geom = FaceGeom::Lines(vec![vec![[100.2 * u, 50.0 * u], [100.8 * u, 50.0 * u]]]);
+    let ff = FaceFeature { face: 0, layer: 0, props: 0, min: 9, max: 9, geom };
+    static ZERO: [(u8, f64); 1] = [(u8::MAX, 0.0)];
+    assert_eq!(tiler::pieces_of_sized(&ff, 9, 14, None).count(), 0);
+    let kept: Vec<_> = tiler::pieces_of_sized(&ff, 9, 14, Some(&ZERO)).collect();
+    assert_eq!(kept.len(), 1);
+    let TileGeom::Lines(ls) = &kept[0].1.geom else { panic!() };
+    assert_eq!(ls, &vec![vec![[100, 50], [101, 50]]]);
+}
