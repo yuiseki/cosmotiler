@@ -239,8 +239,14 @@ pub fn pieces_of_sized<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min
 /// [`pieces_of_sized`], with what lies within `buffer_px` pixels (of a 256-pixel tile, as
 /// Planetiler's `buffer_size`) outside a tile written into it too.
 pub fn pieces_of_buffered<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>, buffer_px: f64) -> impl Iterator<Item = Piece> + 'a {
-    let buffer = buffer_px * EXTENT / 256.0;
+    pieces_of_buffered_by(f, min_order, max_order, min_px, move |_| buffer_px)
+}
+
+/// [`pieces_of_buffered`], with the buffer each zoom has (Planetiler's
+/// `setBufferPixelOverrides`).
+pub fn pieces_of_buffered_by<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>, buffer_px: impl Fn(u8) -> f64 + 'a) -> impl Iterator<Item = Piece> + 'a {
     (f.min.max(min_order)..=f.max.min(max_order)).flat_map(move |k| {
+        let buffer = buffer_px(k) * EXTENT / 256.0;
         let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
         // Lines by their length, and only when the class gives a size (Planetiler's
         // setMinPixelSize on a line).

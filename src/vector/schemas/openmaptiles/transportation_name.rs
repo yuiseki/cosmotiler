@@ -1,13 +1,11 @@
 //! `transportation_name`: the names and refs of roads, aerial ways and ferries.
-//!
-//! Not yet here: the joining of lines across tiles before short ones are dropped.
 
 use super::transportation::{Route, highway_class, highway_subclass, min_zoom, routes, NETWORKS};
 use super::util::{names, truthy, v};
 use super::{Geom, layer};
 use crate::vector::props::{Props, TileProps, Val};
 use crate::vector::linemerge::LineMerge;
-use crate::vector::tiler::TileFeature;
+use crate::vector::tiler::{TileFeature, TileGeom};
 use super::natural_earth::Index;
 use crate::vector::schema::{Class, Draw, Made, Member, Shape};
 
@@ -151,20 +149,73 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>
     }
 }
 
-/// Name lines merged as Planetiler's OpenMapTiles profile merges them (`mergeLineStrings` with a
-/// length limit): below zoom 14, lines shorter than a few kilometres go up to zoom 11, and at zooms
-/// 12 and 13 those shorter than their label would be (6 pixels a character of the name, or of the
-/// ref); unnamed ones go. Lines are merged and measured within their tile.
-pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>, tolerance: f64) -> Vec<TileFeature> {
-    let metres = match zoom {
+/// The length a name line must have at `zoom`, in metres, where OpenMapTiles gives one.
+fn min_metres(zoom: u8) -> Option<f64> {
+    match zoom {
         6 | 7 => Some(20_000.0),
         8 => Some(14_000.0),
         9 => Some(8_000.0),
         10 => Some(4_000.0),
         11 => Some(2_000.0),
         _ => None,
-    };
-    let px_per_m = 256.0 * (1u64 << zoom) as f64 / 40_075_016.685_578_49;
+    }
+}
+
+/// Pixels of a 256-pixel tile to a metre at the equator, as Planetiler's meter thresholds.
+fn px_per_m(zoom: u8) -> f64 {
+    256.0 * (1u64 << zoom) as f64 / 40_075_016.685_578_49
+}
+
+pub(super) fn layer_id() -> u8 {
+    static ID: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| layer("transportation_name"))
+}
+
+/// The buffer the layer's features are cut with at `zoom`: where a name line has a length to
+/// reach in metres (zooms 6 to 11), as wide as that length, so that a line is measured with what
+/// follows it past the edge (Planetiler's `setBufferPixelOverrides(MIN_LENGTH)`); elsewhere
+/// `usual`. [`tile`] trims what it kept back to `usual`.
+pub(super) fn buffer_px(zoom: u8, usual: f64) -> f64 {
+    min_metres(zoom).map_or(usual, |m| m * px_per_m(zoom))
+}
+
+/// `line` without the segments wholly outside the tile and `buffer` units (of the 4096 grid)
+/// around it, in the pieces left; the first point past a segment inside stays, as in
+/// Planetiler's `FeatureMerge.removeDetailOutsideTile`.
+fn remove_detail_outside(line: &[[i32; 2]], buffer: i32, out: &mut Vec<Vec<[i32; 2]>>) {
+    let (lo, hi) = (-buffer, 4096 + buffer);
+    let inside = |a: [i32; 2], b: [i32; 2]| a[0].min(b[0]) <= hi && a[0].max(b[0]) >= lo && a[1].min(b[1]) <= hi && a[1].max(b[1]) >= lo;
+    let Some(&last) = line.last() else { return };
+    let mut current: Vec<[i32; 2]> = vec![];
+    let mut was_in = false;
+    for w in line.windows(2) {
+        let now_in = inside(w[0], w[1]);
+        if now_in || was_in {
+            current.push(w[0]);
+        } else if !current.is_empty() {
+            if current.len() >= 2 {
+                out.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+        was_in = now_in;
+    }
+    if inside(last, last) || was_in {
+        current.push(last);
+    }
+    if current.len() >= 2 {
+        out.push(current);
+    }
+}
+
+/// Name lines merged as Planetiler's OpenMapTiles profile merges them (`mergeLineStrings` with a
+/// length limit): below zoom 14, lines shorter than a few kilometres go up to zoom 11, and at zooms
+/// 12 and 13 those shorter than their label would be (6 pixels a character of the name, or of the
+/// ref); unnamed ones go. Lines are merged and measured within their tile.
+pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>, tolerance: f64) -> Vec<TileFeature> {
+    let metres = min_metres(zoom);
+    let px_per_m = px_per_m(zoom);
     let min_px = |f: &TileFeature| -> f64 {
         if zoom >= 14 {
             return 0.0;
@@ -181,6 +232,29 @@ pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>, 
     };
     let me = layer("transportation_name");
     // Points (motorway junctions) are not lines: they stay.
-    let features: Vec<TileFeature> = features.into_iter().filter(|f| f.layer != me || !matches!(f.geom, crate::vector::tiler::TileGeom::Lines(_)) || min_px(f) < f64::MAX).collect();
-    crate::vector::linemerge::merge_layer(features, me, |f| Some(LineMerge::line_strings(min_px(f), tolerance)))
+    let features: Vec<TileFeature> = features.into_iter().filter(|f| f.layer != me || !matches!(f.geom, TileGeom::Lines(_)) || min_px(f) < f64::MAX).collect();
+    let mut merged = crate::vector::linemerge::merge_layer(features, me, |f| Some(LineMerge::line_strings(min_px(f), tolerance)));
+    if metres.is_some() {
+        // Cut with the wider buffer of these zooms: back to the usual one, lines and points.
+        let buffer = (super::BUFFER_PX[me as usize] * 16.0) as i32;
+        let (lo, hi) = (-buffer, 4096 + buffer);
+        merged.retain_mut(|f| {
+            if f.layer != me {
+                return true;
+            }
+            match &mut f.geom {
+                TileGeom::Lines(ls) => {
+                    let mut kept = Vec::with_capacity(ls.len());
+                    for l in ls.iter() {
+                        remove_detail_outside(l, buffer, &mut kept);
+                    }
+                    *ls = kept;
+                    !ls.is_empty()
+                }
+                TileGeom::Point(p) => p[0] >= lo && p[0] <= hi && p[1] >= lo && p[1] <= hi,
+                _ => true,
+            }
+        });
+    }
+    merged
 }

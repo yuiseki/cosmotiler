@@ -148,6 +148,12 @@ pub trait Schema: Sync {
         let _ = layer;
         0.0
     }
+    /// The buffer of a layer at `zoom`, where it is not the same at all of them (Planetiler's
+    /// `setBufferPixelOverrides`); [`Schema::buffer_px`] by default.
+    fn buffer_px_at(&self, layer: u8, zoom: u8) -> f64 {
+        let _ = zoom;
+        self.buffer_px(layer)
+    }
     /// What a node gives.
     fn node(&self, tags: &[(&str, &str)]) -> Made;
     /// What a node gives, knowing where it is (longitude, latitude); [`Schema::node`] by default.

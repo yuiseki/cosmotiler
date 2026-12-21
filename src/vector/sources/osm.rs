@@ -23,7 +23,7 @@ use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
 use crate::schema::{Draw, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
 use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
-use crate::tiler::{Piece, pieces_of_buffered, project_one_with};
+use crate::tiler::{Piece, pieces_of_buffered_by, project_one_with};
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -657,7 +657,8 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
         let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
         for ff in &ffs {
-            o.pieces.extend(pieces_of_buffered(ff, min, max, f.class.min_px, if proj.buffers_tiles() { schema.buffer_px(ff.layer) } else { 0.0 }));
+            let buffers = proj.buffers_tiles();
+            o.pieces.extend(pieces_of_buffered_by(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_at(ff.layer, k) } else { 0.0 }));
         }
     }
 }

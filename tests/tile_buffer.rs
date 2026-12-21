@@ -190,3 +190,13 @@ fn equaltiles_tiles_have_no_buffer() {
     assert!(!Healpix.buffers_tiles());
     assert!(!HealpixAuthalic::new(&Grs80).buffers_tiles());
 }
+
+#[test]
+fn pieces_take_the_buffer_of_their_own_zoom() {
+    // A point 40 units left of an edge at Norder 4, 20 units at Norder 3: with a buffer of 4
+    // pixels (64 units) at Norder 4 only, it goes into the neighbour there alone.
+    let f = FaceFeature { face: 0, layer: 0, props: 0, min: 3, max: 4, geom: FaceGeom::Point([6.0 * T - 40.0 * U, 3.5 * T]) };
+    let at = |k: u8| tiler::pieces_of_buffered_by(&f, 3, 4, None, |z| if z == 4 { 4.0 } else { 0.0 }).filter(|(key, _)| key.0 == k).count();
+    assert_eq!(at(3), 1);
+    assert_eq!(at(4), 2);
+}

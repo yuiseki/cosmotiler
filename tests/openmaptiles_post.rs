@@ -131,3 +131,67 @@ fn an_unnamed_junction_point_stays_where_unnamed_name_lines_go() {
     assert_eq!(out.len(), 1);
     assert!(matches!(out[0].geom, TileGeom::Point(_)));
 }
+
+#[test]
+fn name_lines_take_a_wider_buffer_from_zoom_6_to_11() {
+    // Planetiler's setBufferPixelOverrides(MIN_LENGTH): at these zooms a name line is cut with a
+    // buffer as wide as the length it must have (20 km at zooms 6 and 7, 14 km at 8, 8 km at 9,
+    // 4 km at 10 and 2 km at 11, in pixels at the equator), so that a line reaching the edge is
+    // measured with what follows it in the next tile.
+    let me = layer("transportation_name");
+    assert_eq!(omt().buffer_px(me), 8.0);
+    let at = |z: u8| omt().buffer_px_at(me, z);
+    assert!((at(6) - 8.18).abs() < 0.01, "{}", at(6));
+    assert!((at(7) - 16.35).abs() < 0.01, "{}", at(7));
+    assert!((at(8) - 22.89).abs() < 0.01, "{}", at(8));
+    assert!((at(9) - 26.16).abs() < 0.01, "{}", at(9));
+    assert!((at(11) - 26.16).abs() < 0.01, "{}", at(11));
+    assert_eq!(at(5), 8.0);
+    assert_eq!(at(12), 8.0);
+    // Other layers keep their one buffer.
+    let water = layer("water");
+    assert_eq!(omt().buffer_px_at(water, 8), omt().buffer_px(water));
+}
+
+#[test]
+fn a_name_line_long_enough_with_its_wider_buffer_stays_and_is_trimmed_to_8_pixels() {
+    // Zoom 8: a name line must be 22.9 pixels long. This one has 6 pixels in the tile and 20
+    // beyond its right edge. It stays, and of what lies beyond the 8-pixel buffer only the first
+    // point after it is kept (Planetiler's removeDetailOutsideTile).
+    let props = vec![Props::new().with("class", "trunk").with("name", "Route")];
+    let me = layer("transportation_name");
+    let u = |x: f64, y: f64| [(x * 16.0) as i32, (y * 16.0) as i32];
+    let line = vec![u(250.0, 100.0), u(262.0, 104.0), u(270.0, 100.0), u(276.0, 104.0)];
+    let out = run(8, &props, vec![TileFeature { layer: me, props: 0, geom: TileGeom::Lines(vec![line]) }]);
+    assert_eq!(out.len(), 1);
+    let TileGeom::Lines(ls) = &out[0].geom else { panic!("{:?}", out[0].geom) };
+    assert_eq!(ls.len(), 1);
+    let mut xs: Vec<i32> = ls[0].iter().map(|p| p[0]).collect();
+    xs.sort();
+    assert_eq!(xs, vec![250 * 16, 262 * 16, 270 * 16]);
+
+    // A line wholly beyond the 8-pixel buffer goes, however long.
+    let far = vec![u(266.0, 100.0), u(272.0, 130.0), u(266.0, 160.0)];
+    let out = run(8, &props, vec![TileFeature { layer: me, props: 0, geom: TileGeom::Lines(vec![far]) }]);
+    assert!(out.is_empty(), "{out:?}");
+
+    // One too short even with what lies in the wider buffer goes.
+    let short = vec![u(250.0, 100.0), u(262.0, 104.0)];
+    let out = run(8, &props, vec![TileFeature { layer: me, props: 0, geom: TileGeom::Lines(vec![short]) }]);
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_junction_point_beyond_the_8_pixel_buffer_goes() {
+    // Points keep Planetiler's 8-pixel buffer at zooms 10 and 11 too.
+    let props = vec![Props::new().with("class", "motorway").with("subclass", "junction")];
+    let me = layer("transportation_name");
+    let fs = vec![
+        TileFeature { layer: me, props: 0, geom: TileGeom::Point([4096 + 100, 100]) },
+        TileFeature { layer: me, props: 0, geom: TileGeom::Point([4096 + 300, 100]) },
+        TileFeature { layer: me, props: 0, geom: TileGeom::Point([100, -200]) },
+    ];
+    let out = run(10, &props, fs);
+    assert_eq!(out.len(), 1);
+    assert!(matches!(out[0].geom, TileGeom::Point([4196, 100])));
+}

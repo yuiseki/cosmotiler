@@ -180,6 +180,9 @@ impl Schema for OpenMapTiles {
     fn buffer_px(&self, layer: u8) -> f64 {
         BUFFER_PX[layer as usize]
     }
+    fn buffer_px_at(&self, layer: u8, zoom: u8) -> f64 {
+        if layer == transportation_name::layer_id() { transportation_name::buffer_px(zoom, BUFFER_PX[layer as usize]) } else { BUFFER_PX[layer as usize] }
+    }
     fn node(&self, t: &[(&str, &str)]) -> Made {
         let mut out = vec![];
         each(t, Geom::Point, Shape::point(), &[], self.natural_earth_index(), self.centerlines.get(), &mut out);
