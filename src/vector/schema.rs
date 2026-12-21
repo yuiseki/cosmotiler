@@ -67,6 +67,8 @@ pub struct Shape {
     pub bbox_world: f64,
     /// Where it is (longitude, latitude): a node's location, a way's first node; when known.
     pub at: Option<[f64; 2]>,
+    /// Its OpenStreetMap id (a way's or a relation's, each in its own numbering); 0 when unknown.
+    pub id: i64,
 }
 
 impl Shape {
@@ -89,6 +91,7 @@ impl Shape {
             area_world: 0.0,
             bbox_world: 0.0,
             at: None,
+            id: 0,
         }
     }
 }
@@ -105,13 +108,16 @@ pub enum Draw {
     CentroidIfConvex,
     /// A point inside the polygon.
     PointOnSurface,
+    /// The lines the schema keeps for the object's id ([`Schema::kept_lines`]), each a feature:
+    /// lake centerlines.
+    KeptLines,
 }
 
 impl Draw {
     /// The geometry the feature has in a tile.
     pub fn output(self) -> &'static str {
         match self {
-            Draw::Line => "line",
+            Draw::Line | Draw::KeptLines => "line",
             Draw::Polygon => "polygon",
             _ => "point",
         }
@@ -192,6 +198,17 @@ pub trait Schema: Sync {
     /// Keeps QRank for the objects read after.
     fn keep_qrank(&self, qrank: crate::vector::sources::qrank::QRank) {
         let _ = qrank;
+    }
+    /// Whether the schema labels waters along lake centerlines: they are then read before the
+    /// OpenStreetMap data (`--lake-centerlines`) and given to [`Schema::keep_lake_centerlines`].
+    fn reads_lake_centerlines(&self) -> bool {
+        false
+    }
+    /// Keeps the lake centerlines for the objects read after.
+    fn keep_lake_centerlines(&self, _lines: crate::vector::sources::lake_centerlines::Centerlines) {}
+    /// The lines kept for the object of this id, drawn by [`Draw::KeptLines`].
+    fn kept_lines(&self, _id: i64) -> Option<&[Vec<crate::vector::geom::Pt>]> {
+        None
     }
     /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
     /// read as areas (which are then not assembled).

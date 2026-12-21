@@ -7,7 +7,8 @@
 //! node, way or relation makes in it.
 //!
 //! Not yet here: Natural Earth below zoom 6, `name:latin` transliterated from other scripts, and
-//! the ocean from the water polygons file (the sea is made from coastlines, as in Shortbread).
+//! the ocean from the water polygons file unless `--water-polygons` gives it (the sea is otherwise
+//! made from coastlines, as in Shortbread).
 
 mod aerodrome_label;
 mod aeroway;
@@ -32,6 +33,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::vector::props::TileProps;
 use crate::vector::schema::{Made, Member, Schema, Shape};
+use crate::vector::sources::lake_centerlines::Centerlines;
 use crate::vector::tiler::TileFeature;
 
 /// The merging of lines and polygons in Planetiler's OpenMapTiles profile (planetiler-openmaptiles,
@@ -121,7 +123,7 @@ pub(crate) enum Geom {
 }
 
 /// Every layer, given an object's tags and what it is drawn as, adds what it makes of it.
-fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &natural_earth::Index, out: &mut Made) {
+fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &natural_earth::Index, centerlines: Option<&Centerlines>, out: &mut Made) {
     aeroway::make(t, g, out);
     building::make(t, g, out);
     aerodrome_label::make(t, g, out);
@@ -132,7 +134,7 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &nat
     park::make(t, g, shape, out);
     water::make(t, g, out);
     waterway::make(t, g, out);
-    water_name::make(t, g, shape, ne, out);
+    water_name::make(t, g, shape, ne, centerlines, out);
     poi::make(t, g, shape, out);
     place::make(t, g, shape, ne, out);
     boundary::make(t, g, out);
@@ -148,11 +150,13 @@ fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &nat
 pub struct OpenMapTiles {
     reading: Mutex<Option<natural_earth::Index>>,
     ne: OnceLock<natural_earth::Index>,
+    /// Lake centerlines by their water's id, kept before the OpenStreetMap data is read.
+    centerlines: OnceLock<Centerlines>,
 }
 
 impl OpenMapTiles {
     pub const fn new() -> OpenMapTiles {
-        OpenMapTiles { reading: Mutex::new(None), ne: OnceLock::new() }
+        OpenMapTiles { reading: Mutex::new(None), ne: OnceLock::new(), centerlines: OnceLock::new() }
     }
     /// What was read from Natural Earth, fixed from the first call on.
     pub fn natural_earth_index(&self) -> &natural_earth::Index {
@@ -178,12 +182,12 @@ impl Schema for OpenMapTiles {
     }
     fn node(&self, t: &[(&str, &str)]) -> Made {
         let mut out = vec![];
-        each(t, Geom::Point, Shape::point(), &[], self.natural_earth_index(), &mut out);
+        each(t, Geom::Point, Shape::point(), &[], self.natural_earth_index(), self.centerlines.get(), &mut out);
         out
     }
     fn node_at(&self, t: &[(&str, &str)], at: [f64; 2]) -> Made {
         let mut out = vec![];
-        each(t, Geom::Point, Shape { at: Some(at), ..Shape::point() }, &[], self.natural_earth_index(), &mut out);
+        each(t, Geom::Point, Shape { at: Some(at), ..Shape::point() }, &[], self.natural_earth_index(), self.centerlines.get(), &mut out);
         out
     }
     fn natural_earth_tables(&self) -> &'static [&'static str] {
@@ -203,19 +207,28 @@ impl Schema for OpenMapTiles {
         let mut out = vec![];
         let ne = self.natural_earth_index();
         if shape.polygon {
-            each(t, Geom::Polygon, shape, rels, ne, &mut out);
+            each(t, Geom::Polygon, shape, rels, ne, self.centerlines.get(), &mut out);
         }
         if shape.line {
-            each(t, Geom::Line, shape, rels, ne, &mut out);
+            each(t, Geom::Line, shape, rels, ne, self.centerlines.get(), &mut out);
         }
         out
     }
     fn relation(&self, t: &[(&str, &str)], shape: Shape) -> Made {
         let mut out = vec![];
         if matches!(util::v(t, "type"), Some("multipolygon" | "boundary")) {
-            each(t, Geom::Polygon, shape, &[], self.natural_earth_index(), &mut out);
+            each(t, Geom::Polygon, shape, &[], self.natural_earth_index(), self.centerlines.get(), &mut out);
         }
         out
+    }
+    fn reads_lake_centerlines(&self) -> bool {
+        true
+    }
+    fn keep_lake_centerlines(&self, lines: Centerlines) {
+        let _ = self.centerlines.set(lines);
+    }
+    fn kept_lines(&self, id: i64) -> Option<&[Vec<crate::vector::geom::Pt>]> {
+        self.centerlines.get()?.get(&id.abs()).map(|l| l.as_slice())
     }
     fn ocean(&self) -> Option<crate::vector::schema::Class> {
         Some(water::ocean())

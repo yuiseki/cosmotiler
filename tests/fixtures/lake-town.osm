@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="cosmotiler tests">
+ <bounds minlat="49.99" minlon="9.99" maxlat="50.04" maxlon="10.04"/>
+ <node id="1" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="10.0"/>
+ <node id="2" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="10.03"/>
+ <node id="3" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.005" lon="10.03"/>
+ <node id="4" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.005" lon="10.0"/>
+ <node id="5" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.01" lon="10.0"/>
+ <node id="6" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.01" lon="10.03"/>
+ <node id="7" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.015" lon="10.03"/>
+ <node id="8" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.015" lon="10.0"/>
+ <node id="9" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.0"/>
+ <node id="10" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.03"/>
+ <node id="11" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.025" lon="10.03"/>
+ <node id="12" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.025" lon="10.0"/>
+ <way id="301" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="1"/>
+  <nd ref="2"/>
+  <nd ref="3"/>
+  <nd ref="4"/>
+  <nd ref="1"/>
+  <tag k="natural" v="water"/>
+  <tag k="name" v="Long Lake"/>
+ </way>
+ <way id="302" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="5"/>
+  <nd ref="6"/>
+  <nd ref="7"/>
+  <nd ref="8"/>
+  <nd ref="5"/>
+ </way>
+ <way id="303" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="9"/>
+  <nd ref="10"/>
+  <nd ref="11"/>
+  <nd ref="12"/>
+  <nd ref="9"/>
+  <tag k="natural" v="water"/>
+  <tag k="name" v="Bare Lake"/>
+ </way>
+ <relation id="401" version="1" timestamp="2026-01-01T00:00:00Z">
+  <member type="way" ref="302" role="outer"/>
+  <tag k="type" v="multipolygon"/>
+  <tag k="natural" v="bay"/>
+  <tag k="name" v="Wide Bay"/>
+ </relation>
+</osm>

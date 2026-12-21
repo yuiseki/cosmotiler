@@ -1,6 +1,8 @@
 pub mod coast;
 pub mod geojson;
+pub mod geoparquet;
 pub mod gpkg;
+pub mod lake_centerlines;
 pub mod members;
 pub mod natural_earth;
 pub mod nodes;

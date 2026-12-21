@@ -21,7 +21,7 @@ use crate::vector::geom::{Pt, Rect, clip_polygon_with_tol, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
-use crate::schema::{Draw, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
+use crate::schema::{Draw, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
 use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
 use crate::tiler::{Piece, pieces_of_buffered, project_one_with};
 
@@ -75,6 +75,7 @@ pub struct Stats {
 }
 
 struct Relation {
+    id: i64,
     /// Its tags, to classify it again once its area is known.
     tags: Vec<(Box<str>, Box<str>)>,
     outer: Vec<i64>,
@@ -107,6 +108,7 @@ impl RelWriter {
 
     fn append(&mut self, rels: &[Relation]) -> Result<()> {
         for r in rels {
+            self.w.write_all(&r.id.to_le_bytes())?;
             self.w.write_all(&(r.tags.len() as u32).to_le_bytes())?;
             for (k, v) in &r.tags {
                 self.w.write_all(&(k.len() as u32).to_le_bytes())?;
@@ -175,6 +177,7 @@ impl RelStore {
             let take = remaining.min(chunk_size);
             let mut chunk = Vec::with_capacity(take);
             for _ in 0..take {
+                let id = read_i64(&mut r)?;
                 let ntags = read_u32(&mut r)? as usize;
                 let mut tags = Vec::with_capacity(ntags);
                 for _ in 0..ntags {
@@ -192,7 +195,7 @@ impl RelStore {
                 for _ in 0..ninner {
                     inner.push(read_i64(&mut r)?);
                 }
-                chunk.push(Relation { tags, outer, inner });
+                chunk.push(Relation { id, tags, outer, inner });
             }
             remaining -= take;
             f(chunk)?;
@@ -212,11 +215,26 @@ impl Drop for RelStore {
 fn drawn(draw: Draw, pts: &[Pt], polys: &[Polygon]) -> Geom {
     match draw {
         Draw::Point => Geom::Point(pts[0]),
-        Draw::Line => Geom::Line(pts.to_vec()),
+        // The schema's own lines are drawn by `draw_into`.
+        Draw::Line | Draw::KeptLines => Geom::Line(pts.to_vec()),
         Draw::Polygon => Geom::Area(polys.to_vec()),
         Draw::Centroid => Geom::Point(centroid(polys)),
         Draw::CentroidIfConvex => Geom::Point(centroid_if_convex(polys)),
         Draw::PointOnSurface => Geom::Point(point_on_surface(polys)),
+    }
+}
+
+/// The features `made` of an object of this id are, into `fs`: each as it is [`drawn`], and the
+/// lines the schema keeps for the object ([`Draw::KeptLines`]) one feature a line.
+fn draw_into(schema: &dyn Schema, id: i64, made: Made, pts: &[Pt], polys: &[Polygon], fs: &mut Vec<Feature>) {
+    for (class, draw) in made {
+        if draw == Draw::KeptLines {
+            for line in schema.kept_lines(id).unwrap_or_default() {
+                fs.push(Feature { class: class.clone(), geom: Geom::Line(line.clone()) });
+            }
+        } else {
+            fs.push(Feature { geom: drawn(draw, pts, polys), class });
+        }
     }
 }
 
@@ -738,7 +756,7 @@ pub fn read_schema_with_ocean(
                                 let tags: Vec<(Box<str>, Box<str>)> = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
                                 read.push((r.id(), tags, ways));
                             }
-                            if schema.relation(&t, Shape::polygon(0.0)).is_empty() {
+                            if schema.relation(&t, Shape { id: r.id(), ..Shape::polygon(0.0) }).is_empty() {
                                 continue;
                             }
                             let (mut outer, mut inner) = (vec![], vec![]);
@@ -748,7 +766,7 @@ pub fn read_schema_with_ocean(
                                 }
                             }
                             let tags = t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect();
-                            rels.push(Relation { tags, outer, inner });
+                            rels.push(Relation { id: r.id(), tags, outer, inner });
                         }
                     }
                     (rels, read, n)
@@ -967,7 +985,7 @@ pub fn read_schema_with_ocean(
                                 .unwrap_or_default();
                             let coast = Tags::get(t.as_slice(), "natural") == Some("coastline");
                             let closed = refs.len() >= 2 && refs.first() == refs.last();
-                            let shape = |area| Shape::way(closed, Tags::get(t.as_slice(), "area"), refs.len(), area);
+                            let shape = |area| Shape { id: w.id(), ..Shape::way(closed, Tags::get(t.as_slice(), "area"), refs.len(), area) };
                             let made = schema.way_in(&t, shape(0.0), &rel_members);
                             d_classify += t0.elapsed().as_nanos() as u64;
                             if made.is_empty() && !member && !coast {
@@ -987,7 +1005,7 @@ pub fn read_schema_with_ocean(
                                 // Fast path for single-output ways that do not need area re-classification
                                 // (e.g. ~600M buildings and roads): avoids building and cloning an
                                 // intermediate `Vec<Polygon>`.
-                                if made.len() == 1 && !schema.needs_area_for(&made) {
+                                if made.len() == 1 && made[0].1 != Draw::KeptLines && !schema.needs_area_for(&made) {
                                     let (class, draw) = made.into_iter().next().unwrap();
                                     let geom = match draw {
                                         Draw::Polygon => Geom::Area(vec![(ccw(pts.clone(), true), vec![])]),
@@ -1008,10 +1026,7 @@ pub fn read_schema_with_ocean(
                                     } else {
                                         made
                                     };
-                                    for (class, draw) in made {
-                                        let geom = drawn(draw, &pts, &polys);
-                                        fs.push(Feature { class, geom });
-                                    }
+                                    draw_into(schema, w.id(), made, &pts, &polys, &mut fs);
                                 }
                                 d_classify += t2.elapsed().as_nanos() as u64;
                             }
@@ -1113,8 +1128,10 @@ pub fn read_schema_with_ocean(
                     }
                     let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
                     let (area, world, bbox) = if schema.measures_area() { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) } else { (0.0, 0.0, 0.0) };
-                    let made = schema.relation(&t, Shape { area_world: world, bbox_world: bbox, at: polys[0].0.first().copied(), ..Shape::polygon(area) });
-                    Some(made.into_iter().map(|(class, draw)| Feature { geom: drawn(draw, &polys[0].0, &polys), class }).collect())
+                    let made = schema.relation(&t, Shape { area_world: world, bbox_world: bbox, at: polys[0].0.first().copied(), id: r.id, ..Shape::polygon(area) });
+                    let mut fs = Vec::with_capacity(made.len());
+                    draw_into(schema, r.id, made, &polys[0].0, &polys, &mut fs);
+                    Some(fs)
                 })
                 .collect();
             let mut batch_feats = Vec::with_capacity(assembled.len());
@@ -1283,16 +1300,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rels = vec![
             Relation {
+                id: 7,
                 tags: vec![("type".into(), "multipolygon".into()), ("natural".into(), "water".into())],
                 outer: vec![10, 20, 30],
                 inner: vec![40],
             },
             Relation {
+                id: 9_876_543_210,
                 tags: vec![("name".into(), "琵琶湖".into())],
                 outer: vec![100],
                 inner: vec![],
             },
             Relation {
+                id: -3,
                 tags: vec![],
                 outer: vec![],
                 inner: vec![-5, 999_999_999_999],
@@ -1315,6 +1335,7 @@ mod tests {
         assert_eq!(chunks, 2);
         assert_eq!(got.len(), rels.len());
         for (a, b) in got.iter().zip(&rels) {
+            assert_eq!(a.id, b.id);
             assert_eq!(a.tags, b.tags);
             assert_eq!(a.outer, b.outer);
             assert_eq!(a.inner, b.inner);

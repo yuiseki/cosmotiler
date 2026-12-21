@@ -10,7 +10,7 @@ pub use crate::core::bundle as archive;
 pub use crate::core::hpx;
 pub use crate::vector::schemas::{equaltiles, openmaptiles, protomaps, shortbread};
 pub use crate::vector::{geom, linemerge, polymerge, project, props, schema, schemas, spill, tiler};
-pub use crate::vector::sources::{coast, geojson, gpkg, members, natural_earth, nodes, osm, qrank, water_polygons};
+pub use crate::vector::sources::{coast, geojson, geoparquet, gpkg, lake_centerlines, members, natural_earth, nodes, osm, qrank, water_polygons};
 
 /// Resident, peak and anonymous memory of this process, from /proc (Linux), for logs.
 pub fn mem() -> String {
