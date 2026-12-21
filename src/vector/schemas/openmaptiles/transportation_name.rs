@@ -1,7 +1,6 @@
 //! `transportation_name`: the names and refs of roads, aerial ways and ferries.
 //!
-//! Not yet here: motorway junctions (which need the class of the roads through a node), and the
-//! joining of lines across tiles before short ones are dropped.
+//! Not yet here: the joining of lines across tiles before short ones are dropped.
 
 use super::transportation::{Route, highway_class, highway_subclass, min_zoom, routes, NETWORKS};
 use super::util::{names, truthy, v};
@@ -99,6 +98,38 @@ fn road(t: &[(&str, &str)], rels: &[Member<'_>], at: Option<[f64; 2]>, ne: &Inde
     out.push(line(p, min));
 }
 
+/// The classes of road a motorway junction takes its own from, lowest first (Planetiler's
+/// `HighwayClass`: links and other roads tell a junction nothing).
+const JUNCTION_ROADS: [&str; 6] = ["unclassified", "tertiary", "secondary", "primary", "trunk", "motorway"];
+
+/// Whether a node is a motorway junction: it waits for the roads through it.
+pub(super) fn is_junction(t: &[(&str, &str)]) -> bool {
+    v(t, "highway") == Some("motorway_junction")
+}
+
+/// What a way tells the junctions on it: its place among [`JUNCTION_ROADS`], from 1; else 0.
+pub(super) fn junction_rank(t: &[(&str, &str)]) -> u8 {
+    v(t, "highway").and_then(|h| JUNCTION_ROADS.iter().position(|r| *r == h)).map_or(0, |i| i as u8 + 1)
+}
+
+/// A motorway junction on a road of this rank: a point from zoom 10, of the road's class.
+pub(super) fn junction(t: &[(&str, &str)], rank: u8, out: &mut Made) {
+    let Some(road) = JUNCTION_ROADS.get(rank.wrapping_sub(1) as usize) else { return };
+    let Some(class) = highway_class(&[("highway", road)]) else { return };
+    let mut p = Props::new();
+    names(&mut p, t);
+    if let Some(r) = v(t, "ref") {
+        p.set("ref", r, 0);
+        p.set("ref_length", r.encode_utf16().count() as i64, 0);
+    }
+    p.set("class", class, 0);
+    p.set("subclass", "junction", 0);
+    if let Some(l) = v(t, "layer").and_then(|x| x.trim().parse::<i64>().ok()).filter(|l| *l != 0) {
+        p.set("layer", l, 0);
+    }
+    out.push((Class { layer: layer("transportation_name"), props: p, min: 10, max: u8::MAX, min_px: None }, Draw::Point));
+}
+
 pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &Index, out: &mut Made) {
     if g != Geom::Line {
         return;
@@ -149,6 +180,7 @@ pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>, 
         text("name").or(text("ref")).map_or(f64::MAX, |n| n * 6.0)
     };
     let me = layer("transportation_name");
-    let features: Vec<TileFeature> = features.into_iter().filter(|f| f.layer != me || min_px(f) < f64::MAX).collect();
+    // Points (motorway junctions) are not lines: they stay.
+    let features: Vec<TileFeature> = features.into_iter().filter(|f| f.layer != me || !matches!(f.geom, crate::vector::tiler::TileGeom::Lines(_)) || min_px(f) < f64::MAX).collect();
     crate::vector::linemerge::merge_layer(features, me, |f| Some(LineMerge::line_strings(min_px(f), tolerance)))
 }

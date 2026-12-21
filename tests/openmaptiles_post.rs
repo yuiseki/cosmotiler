@@ -116,3 +116,18 @@ fn a_lake_is_named_where_it_is_128_pixels_across_and_at_zoom_14_at_the_latest() 
     // 1024 pixels at 13 is 128 at 10.
     assert_eq!(lake(1024.0), Some(10));
 }
+
+#[test]
+fn an_unnamed_junction_point_stays_where_unnamed_name_lines_go() {
+    // At zooms 12 and 13 a line of transportation_name without a name or a ref goes (it has no
+    // label to be long enough for); Planetiler's line merge leaves points alone.
+    let props = vec![Props::new().with("class", "motorway").with("subclass", "junction"), Props::new().with("class", "primary")];
+    let me = layer("transportation_name");
+    let fs = vec![
+        TileFeature { layer: me, props: 0, geom: TileGeom::Point([100, 100]) },
+        TileFeature { layer: me, props: 1, geom: TileGeom::Lines(vec![vec![[0, 0], [4000, 0]]]) },
+    ];
+    let out = run(12, &props, fs);
+    assert_eq!(out.len(), 1);
+    assert!(matches!(out[0].geom, TileGeom::Point(_)));
+}

@@ -157,6 +157,21 @@ pub trait Schema: Sync {
     }
     /// What a way gives, of the given shape (its area 0 until known, see [`Schema::measures_area`]).
     fn way(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
+    /// Whether a node waits for the ways to be read, to be classified with what the ways through
+    /// it tell ([`Schema::way_rank`]): it is then given to [`Schema::node_of_ways`] after them, as
+    /// well as to [`Schema::node_at`] now. A motorway junction is of the class of its roads.
+    fn waits_for_ways(&self, _tags: &[(&str, &str)]) -> bool {
+        false
+    }
+    /// What a way tells the waiting nodes it goes through: each node keeps the highest of its
+    /// ways; 0 tells nothing.
+    fn way_rank(&self, _tags: &[(&str, &str)]) -> u8 {
+        0
+    }
+    /// What a node that waited gives, with the highest rank of the ways through it (not 0).
+    fn node_of_ways(&self, _tags: &[(&str, &str)], _at: [f64; 2], _rank: u8) -> Made {
+        vec![]
+    }
     /// Whether the schema reads the member ways of this relation with it (route and boundary
     /// relations): they are then given to [`Schema::way_in`].
     fn reads_members(&self, tags: &[(&str, &str)]) -> bool {

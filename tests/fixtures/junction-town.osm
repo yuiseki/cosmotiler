@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="cosmotiler tests">
+ <node id="1" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="10.0"/>
+ <node id="2" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="10.01">
+  <tag k="highway" v="motorway_junction"/>
+  <tag k="name" v="Exit North"/>
+  <tag k="ref" v="12"/>
+  <tag k="layer" v="1"/>
+ </node>
+ <node id="3" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="10.02"/>
+ <node id="4" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.0" lon="10.03"/>
+ <node id="5" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.002" lon="10.012"/>
+ <node id="6" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.004" lon="10.014">
+  <tag k="highway" v="motorway_junction"/>
+  <tag k="name" v="On The Link"/>
+ </node>
+ <node id="7" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.006" lon="10.016"/>
+ <node id="8" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.01" lon="10.01">
+  <tag k="highway" v="motorway_junction"/>
+  <tag k="name" v="Crossing"/>
+ </node>
+ <node id="9" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.01" lon="10.0"/>
+ <node id="10" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.01" lon="10.02"/>
+ <node id="11" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.015" lon="10.01"/>
+ <node id="12" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.005">
+  <tag k="highway" v="motorway_junction"/>
+  <tag k="name" v="Residential"/>
+ </node>
+ <node id="13" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.0"/>
+ <node id="20" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.02" lon="10.025">
+  <tag k="highway" v="motorway_junction"/>
+  <tag k="name" v="Nowhere"/>
+ </node>
+ <node id="30" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.03" lon="10.0"/>
+ <node id="31" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.03" lon="10.01">
+  <tag k="highway" v="motorway_junction"/>
+ </node>
+ <node id="32" version="1" timestamp="2026-01-01T00:00:00Z" lat="50.03" lon="10.02"/>
+ <way id="501" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="1"/>
+  <nd ref="2"/>
+  <nd ref="3"/>
+  <nd ref="4"/>
+  <tag k="highway" v="motorway"/>
+  <tag k="ref" v="E1"/>
+  <tag k="name" v="North Road"/>
+ </way>
+ <way id="502" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="2"/>
+  <nd ref="5"/>
+  <nd ref="6"/>
+  <nd ref="7"/>
+  <tag k="highway" v="motorway_link"/>
+ </way>
+ <way id="504" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="9"/>
+  <nd ref="8"/>
+  <nd ref="10"/>
+  <tag k="highway" v="unclassified"/>
+  <tag k="name" v="Low Lane"/>
+ </way>
+ <way id="505" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="8"/>
+  <nd ref="11"/>
+  <tag k="highway" v="tertiary"/>
+  <tag k="name" v="Mid Lane"/>
+ </way>
+ <way id="506" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="13"/>
+  <nd ref="12"/>
+  <tag k="highway" v="residential"/>
+  <tag k="name" v="Home Street"/>
+ </way>
+ <way id="507" version="1" timestamp="2026-01-01T00:00:00Z">
+  <nd ref="30"/>
+  <nd ref="31"/>
+  <nd ref="32"/>
+  <tag k="highway" v="primary"/>
+ </way>
+</osm>

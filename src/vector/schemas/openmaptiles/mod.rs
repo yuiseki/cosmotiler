@@ -190,6 +190,17 @@ impl Schema for OpenMapTiles {
         each(t, Geom::Point, Shape { at: Some(at), ..Shape::point() }, &[], self.natural_earth_index(), self.centerlines.get(), &mut out);
         out
     }
+    fn waits_for_ways(&self, t: &[(&str, &str)]) -> bool {
+        transportation_name::is_junction(t)
+    }
+    fn way_rank(&self, t: &[(&str, &str)]) -> u8 {
+        transportation_name::junction_rank(t)
+    }
+    fn node_of_ways(&self, t: &[(&str, &str)], _at: [f64; 2], rank: u8) -> Made {
+        let mut out = vec![];
+        transportation_name::junction(t, rank, &mut out);
+        out
+    }
     fn natural_earth_tables(&self) -> &'static [&'static str] {
         &natural_earth::TABLES
     }

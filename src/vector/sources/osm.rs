@@ -82,6 +82,13 @@ struct Relation {
     inner: Vec<i64>,
 }
 
+/// A node kept until the ways are read (see `Schema::waits_for_ways`).
+struct WaitingNode {
+    id: i64,
+    at: Pt,
+    tags: Vec<(Box<str>, Box<str>)>,
+}
+
 /// Spills Pass-1 multipolygon [`Relation`]s to a temporary file in `cache` as Pass 1 streams
 /// through relation blocks (never holding all 7M+ relations in RAM at once), freeing RAM for
 /// `nodes.bin` page cache, then streams them back in bounded chunks after Pass 2 finishes.
@@ -815,6 +822,10 @@ pub fn read_schema_with_ocean(
     let dropper = Dropper::new();
     stats.timings.pass2_setup = t_setup.elapsed();
     let mut last_log = Instant::now();
+    // Nodes that wait for the ways through them (`Schema::waits_for_ways`), in the file's order,
+    // and once the nodes are read, where each is in that list and the highest rank a way gave it.
+    let mut waiting: Vec<WaitingNode> = vec![];
+    let mut waiting_ranks: Option<(HashMap<i64, u32>, Vec<std::sync::atomic::AtomicU8>)> = None;
     const LOG_EVERY: Duration = Duration::from_secs(30);
     let (interner, coast_writer, members, mut b) = std::thread::scope(|sc| -> Result<_> {
         let (ntx, nrx) = sync_channel::<EncodedNodeBlock>(4);
@@ -868,37 +879,43 @@ pub fn read_schema_with_ocean(
             stats.timings.pass2_read_decode += t_rd.elapsed();
             // Nodes: extract, pre-encode bit-packed chunks in parallel, and cut places per block.
             let t_ne = Instant::now();
-            let nodes: Vec<(EncodedNodeBlock, BlockOut)> = decoded
+            let nodes: Vec<(EncodedNodeBlock, BlockOut, Vec<WaitingNode>)> = decoded
                 .par_iter()
                 .map(|block| -> Result<_> {
                     let mut v = vec![];
                     let mut places = vec![];
+                    let mut wait = vec![];
+                    let mut tagged = |id: i64, t: &[(&str, &str)], at: [f64; 2]| {
+                        for (class, _) in schema.node_at(t, at) {
+                            places.push(Feature { class, geom: Geom::Point(at) });
+                        }
+                        if schema.waits_for_ways(t) {
+                            wait.push(WaitingNode { id, at, tags: t.iter().map(|(k, v)| (Box::from(*k), Box::from(*v))).collect() });
+                        }
+                    };
                     for g in block.groups() {
                         for n in g.dense_nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
                             if n.tags().next().is_some() {
-                                for (class, _) in schema.node_at(&tags_of(n.tags()), [n.lon(), n.lat()]) {
-                                    places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
-                                }
+                                tagged(n.id(), &tags_of(n.tags()), [n.lon(), n.lat()]);
                             }
                         }
                         for n in g.nodes() {
                             v.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
-                            for (class, _) in schema.node_at(&tags_of(n.tags()), [n.lon(), n.lat()]) {
-                                places.push(Feature { class, geom: Geom::Point([n.lon(), n.lat()]) });
-                            }
+                            tagged(n.id(), &tags_of(n.tags()), [n.lon(), n.lat()]);
                         }
                     }
                     let enc = NodeStore::encode_block(&v)?;
                     let mut o = BlockOut::default();
                     cut_features(schema, proj, &places, min, max, &mut o);
-                    Ok((enc, o))
+                    Ok((enc, o, wait))
                 })
                 .collect::<Result<Vec<_>>>()?;
             stats.timings.pass2_nodes_extract += t_ne.elapsed();
             let t_nw = Instant::now();
             let mut places = vec![];
-            for (blk, o) in nodes {
+            for (blk, o, wait) in nodes {
+                waiting.extend(wait);
                 if blk.count == 0 && o.pieces.is_empty() {
                     continue;
                 }
@@ -930,6 +947,10 @@ pub fn read_schema_with_ocean(
                 let (st, bb) = joined(nodes_h.take().unwrap())?;
                 store = Some(st);
                 bounds = Some(bb);
+                if !waiting.is_empty() {
+                    let index = waiting.iter().enumerate().map(|(i, n)| (n.id, i as u32)).collect();
+                    waiting_ranks = Some((index, waiting.iter().map(|_| std::sync::atomic::AtomicU8::new(0)).collect()));
+                }
                 stats.timings.pass2_nodes_write += t_fin.elapsed();
                 eprintln!(
                     "pass 2 nodes done: {} nodes (file {} MB, index {} MB, {} rels, {} member_ways; read {:.2?}, extract {:.2?}, write {:.2?}) {}",
@@ -976,6 +997,17 @@ pub fn read_schema_with_ocean(
                             }
                             refs.clear();
                             refs.extend(w.refs());
+                            // What this way tells the nodes that wait for their ways.
+                            if let Some((index, ranks)) = waiting_ranks.as_ref() {
+                                let rank = schema.way_rank(&t);
+                                if rank > 0 {
+                                    for r in &refs {
+                                        if let Some(&i) = index.get(r) {
+                                            ranks[i as usize].fetch_max(rank, std::sync::atomic::Ordering::Relaxed);
+                                        }
+                                    }
+                                }
+                            }
                             // The relations the schema reads this way with.
                             let rel_tags: Vec<Vec<(&str, &str)>> = in_rels
                                 .map(|rs| rs.iter().map(|(i, _)| read_rels[*i as usize].1.iter().map(|(k, v)| (&**k, &**v)).collect()).collect())
@@ -1235,6 +1267,16 @@ pub fn read_schema_with_ocean(
     };
     let mut coast_feats = coast_feats;
     coast_feats.extend(extra);
+    // The nodes that waited for their ways, now that each has its rank.
+    if let Some((_, ranks)) = waiting_ranks {
+        for (n, rank) in waiting.iter().zip(ranks) {
+            let rank = rank.into_inner();
+            if rank > 0 {
+                let t: Vec<(&str, &str)> = n.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
+                coast_feats.extend(schema.node_of_ways(&t, n.at, rank).into_iter().map(|(class, _)| Feature { class, geom: Geom::Point(n.at) }));
+            }
+        }
+    }
     stats.timings.late_assemble += t_la.elapsed();
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();
