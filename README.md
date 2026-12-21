@@ -18,12 +18,12 @@
 
 ### Vector: Cosmotiler vs Planetiler 0.12.0 (Shortbread, MLT, Web Mercator z0-14)
 
-Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler:
+Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler (its `shortbread` profile, with its water polygons). Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap. Planet: 16 threads, 48 GB cap:
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
-| **Tokyo 23 wards** (89 MB PBF) | **2.89 s** | 16 s | **5.54x faster** | 29 MB / 30 MB |
-| **Japan** (2.3 GB PBF, 305M nodes) | **1 min 38 s** | 3 min 32 s | **2.17x faster** | 1.2 GB / 1.2 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **19.8 s** | 48.5 s | **2.45x faster** | 206 MB / 205 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 14 s** | 3 min 34 s | **2.90x faster** | 1.25 GB / 1.19 GB |
 | **Planet** (89 GB PBF, 10.8B nodes) | **56 min 19 s** | 1 h 59 min 27 s | **2.12x faster** | 60 GiB / 58 GiB |
 
 <details>
@@ -31,12 +31,13 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 
 | Dataset | Threads / RAM cap | Cosmotiler CPU | Planetiler CPU | CPU Efficiency | Tile counts (Cosmotiler / Planetiler) |
 |---|---|---|---|---|---|
-| **Tokyo 23 wards** | 8t / 8 GB | - | - | - | 448 / 449 tiles |
-| **Japan** | 8t / 8 GB | **8 min 32 s** | 26 min 14 s | **3.08x less CPU** | 2.75M tiles |
+| **Kanto** | 8t / 8 GB | **1 min 32 s** | 5 min 42 s | **3.71x less CPU** | 1.26M / 1.23M tiles |
+| **Japan** | 8t / 8 GB | **6 min 55 s** | 26 min 09 s | **3.78x less CPU** | 2.75M / 2.47M tiles |
 | **Planet** | 16t / 48 GB | **8 h 11 min** | 30 h 08 min | **3.68x less CPU** | 40.2M / 41.5M unique tiles |
 
 - On Planet, Cosmotiler's tile encoding and PMTiles archive writing finished in **17 min 20 s** vs Planetiler's **48 min 24 s** (**2.79x faster**).
 - Planet run at `33a4f4d` (`planet-260831.osm.pbf` read from an HDD, 46.2 GiB peak RSS, 138,207,480 addressed tiles, 40,245,201 unique tiles, 64,097,146,516 bytes): reading and cutting took 38 min 58 s (pass 1 relation seek + decode in 10.5 s via byte-offset binary search + streaming `RelWriter`, pass 2 ways in 24 min 06 s with 4 KB page-aligned adaptive bit-packed `NodeStore` and page-cache eviction of spilled buckets); tiles and PMTiles archive writing took 17 min 20 s (65.0% pre-MLT cache hits, 70.5% scratch dedup hits).
+- Kanto and Japan at `8556df8`. Cosmotiler writes more tiles on these extracts (29,734 on Kanto and 282,511 on Japan that Planetiler does not write) because it makes the ocean from the extract's coastlines: land inside the PBF header's bounds but outside the extract, which has no coastline in it, is filled with ocean. Planetiler takes its ocean from its global water polygons. The OpenMapTiles runs below have the same extra tiles.
 - The Planet run at `33a4f4d` predates `e5c1289`: OpenStreetMap closes Antarctica and the coasts crossing the antimeridian along the planet's edge, and that run took those rings for open coastlines, so its ocean was inverted (no water on the open sea, water over Antarctica). Its numbers are kept until it is rerun.
 
 </details>
