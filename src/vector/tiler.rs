@@ -231,6 +231,22 @@ pub fn min_area_at(k: u8, min_px: Option<&[(u8, f64)]>) -> f64 {
     }
 }
 
+/// The points the rings of a polygon feature have once simplified for Norder `k` with a tolerance
+/// of `tolerance_px` pixels of a 256-pixel tile (the closing point of each ring counted, as JTS'
+/// `getNumPoints` does); 0 for other features.
+pub fn simplified_points(f: &FaceFeature, k: u8, tolerance_px: f64) -> usize {
+    let FaceGeom::Polygons(polys) = &f.geom else { return 0 };
+    let s = (1u64 << k) as f64 * EXTENT;
+    let tol = tolerance_px * EXTENT / 256.0;
+    polys.iter().map(|(outer, holes)| simplify_scaled(outer, s, tol).len() + holes.iter().map(|h| simplify_scaled(h, s, tol).len()).sum::<usize>()).sum()
+}
+
+/// The points of the rings of a polygon feature as they are; 0 for other features.
+pub fn points(f: &FaceFeature) -> usize {
+    let FaceGeom::Polygons(polys) = &f.geom else { return 0 };
+    polys.iter().map(|(outer, holes)| outer.len() + holes.iter().map(Vec::len).sum::<usize>()).sum()
+}
+
 /// [`pieces_of`] with the feature's own minimum size below the highest zoom.
 pub fn pieces_of_sized<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>) -> impl Iterator<Item = Piece> + 'a {
     pieces_of_buffered(f, min_order, max_order, min_px, 0.0)

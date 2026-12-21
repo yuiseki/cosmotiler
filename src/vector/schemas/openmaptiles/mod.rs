@@ -31,15 +31,15 @@ pub mod util;
 
 use std::sync::{Mutex, OnceLock};
 
-use crate::vector::props::TileProps;
+use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Made, Member, Schema, Shape};
 use crate::vector::sources::lake_centerlines::Centerlines;
 use crate::vector::tiler::TileFeature;
 
 /// The merging of lines and polygons in Planetiler's OpenMapTiles profile (planetiler-openmaptiles,
 /// BSD-3-Clause: each layer's `postProcess`), for the layers other than `transportation_name` and
-/// `housenumber`. Not here: land cover's merging of wood by its number of points (zooms 7 to 13),
-/// waterways' river relations by length (zooms 6 to 8), and keeping one-way roads apart.
+/// `housenumber`, and land cover ([`landcover::tile`]). Not here: waterways' river relations by
+/// length (zooms 6 to 8), and keeping one-way roads apart.
 fn post_process(zoom: u8, fs: Vec<TileFeature>, props: &TileProps<'_>, tolerance: f64, min_size: f64) -> Vec<TileFeature> {
     use crate::vector::linemerge::{LineMerge, merge_layer as lines};
     use crate::vector::polymerge::merge_layer as polygons;
@@ -108,6 +108,11 @@ pub const LAYERS: [&str; 16] = [
 /// layers' YAML (planetiler-openmaptiles' generated `OpenMapTilesSchema`, BSD-3-Clause): labels
 /// that may stand out of their tile have wide ones.
 const BUFFER_PX: [f64; 16] = [4.0, 4.0, 4.0, 4.0, 64.0, 4.0, 4.0, 4.0, 4.0, 4.0, 256.0, 8.0, 256.0, 8.0, 64.0, 64.0];
+
+fn landcover_layer() -> u8 {
+    static ID: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| layer("landcover"))
+}
 
 /// The number of a layer in [`LAYERS`].
 pub fn layer(name: &str) -> u8 {
@@ -179,6 +184,9 @@ impl Schema for OpenMapTiles {
     }
     fn buffer_px(&self, layer: u8) -> f64 {
         BUFFER_PX[layer as usize]
+    }
+    fn few_points(&self, layer: u8, props: &Props) -> Option<crate::vector::schema::FewPoints> {
+        if layer == landcover_layer() { landcover::few_points(props) } else { None }
     }
     fn buffer_px_at(&self, layer: u8, zoom: u8) -> f64 {
         if layer == transportation_name::layer_id() { transportation_name::buffer_px(zoom, BUFFER_PX[layer as usize]) } else { BUFFER_PX[layer as usize] }
@@ -260,6 +268,7 @@ impl Schema for OpenMapTiles {
         let mut fs = housenumber::tile(features, props);
         fs = transportation_name::tile(zoom, fs, props, tolerance);
         fs = post_process(zoom, fs, props, tolerance, min_size);
+        fs = landcover::tile(zoom, fs, props);
         if zoom <= 13 {
             fs = util::label_grid(fs, props, layer("mountain_peak"), 100.0, Some(5), true);
         }

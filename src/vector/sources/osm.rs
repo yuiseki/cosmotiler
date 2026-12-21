@@ -644,6 +644,7 @@ struct BlockOut {
 /// Each layer is cut with the schema's buffer around its tiles.
 fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     let mut seen: HashMap<&Props, u32> = HashMap::new();
+    let mut few_of: HashMap<u32, Option<(usize, u8, u8, fn(u8) -> f64, u32)>> = HashMap::new();
     for f in features {
         let id = match seen.get(&f.class.props) {
             Some(&id) => id,
@@ -656,9 +657,38 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
         };
         let (ffs, across) = project_one_with(proj, f, id);
         o.across_faces += across;
+        let buffers = proj.buffers_tiles();
+        // Where the schema tells polygons of few points apart: the properties their pieces carry.
+        let few = match f.geom {
+            Geom::Area(_) => *few_of.entry(id).or_insert_with(|| {
+                schema.few_points(f.class.layer, &f.class.props).map(|w| {
+                    o.props.push(w.props);
+                    (w.below, w.min, w.max, w.tolerance_px, o.props.len() as u32 - 1)
+                })
+            }),
+            _ => None,
+        };
+        let from = o.pieces.len();
         for ff in &ffs {
-            let buffers = proj.buffers_tiles();
             o.pieces.extend(pieces_of_buffered_by(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_at(ff.layer, k) } else { 0.0 }));
+        }
+        if let Some((below, lo, hi, tolerance_px, few_id)) = few
+            && o.pieces.len() > from
+        {
+            // Simplifying only removes points: a feature under the number as it is is under it at
+            // every zoom, and most are.
+            let always = ffs.iter().map(crate::tiler::points).sum::<usize>() < below;
+            let mut counted: [Option<bool>; 32] = [None; 32];
+            for (key, piece) in &mut o.pieces[from..] {
+                let k = key.0;
+                if k < lo || k > hi {
+                    continue;
+                }
+                let is_few = always || *counted[k as usize & 31].get_or_insert_with(|| ffs.iter().map(|ff| crate::tiler::simplified_points(ff, k, tolerance_px(k))).sum::<usize>() < below);
+                if is_few {
+                    piece.props = few_id;
+                }
+            }
         }
     }
 }

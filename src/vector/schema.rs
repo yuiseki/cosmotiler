@@ -136,6 +136,24 @@ pub struct Member<'a> {
 /// The features an object gives: each one's class and how it is drawn from the object.
 pub type Made = Vec<(Class, Draw)>;
 
+/// How a schema tells apart the polygons of a class by the number of points of their outline
+/// (see [`Schema::few_points`]).
+pub struct FewPoints {
+    /// A feature whose rings have fewer points than this, once simplified for a zoom, is one of
+    /// few points there.
+    pub below: usize,
+    /// The zooms where the features are told apart.
+    pub min: u8,
+    pub max: u8,
+    /// The simplification the points are counted after at a zoom, in pixels of a 256-pixel
+    /// tile.
+    pub tolerance_px: fn(u8) -> f64,
+    /// The properties the pieces of a feature of few points carry to its tiles in place of the
+    /// class's own: the schema's work on a tile ([`Schema::tile`]) knows them by these, and
+    /// writes the class's own back.
+    pub props: Props,
+}
+
 /// A schema: see the module's documentation.
 pub trait Schema: Sync {
     /// Its name, as `--schema` takes it.
@@ -147,6 +165,13 @@ pub trait Schema: Sync {
     fn buffer_px(&self, layer: u8) -> f64 {
         let _ = layer;
         0.0
+    }
+    /// Whether, and how, the polygons of these properties in `layer` are told apart by the
+    /// number of points of their outline before they are cut into tiles, where the work on a
+    /// tile depends on it (Planetiler's `setNumPointsAttr`); not by default.
+    fn few_points(&self, layer: u8, props: &Props) -> Option<FewPoints> {
+        let _ = (layer, props);
+        None
     }
     /// The buffer of a layer at `zoom`, where it is not the same at all of them (Planetiler's
     /// `setBufferPixelOverrides`); [`Schema::buffer_px`] by default.

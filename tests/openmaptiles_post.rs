@@ -195,3 +195,38 @@ fn a_junction_point_beyond_the_8_pixel_buffer_goes() {
     assert_eq!(out.len(), 1);
     assert!(matches!(out[0].geom, TileGeom::Point([4196, 100])));
 }
+
+#[test]
+fn land_cover_merges_by_zoom_and_by_the_number_of_points_of_wood() {
+    // Three pairs of overlapping squares: wood, wood told to have few points, and grass.
+    let wood = Props::new().with("class", "wood").with("subclass", "wood");
+    let few = omt().few_points(layer("landcover"), &wood).unwrap().props;
+    let grass = Props::new().with("class", "grass").with("subclass", "park");
+    let props = vec![wood, few, grass];
+    let me = layer("landcover");
+    let pair = |x: f64| TileGeom::Polygons(vec![sq(x, 10.0, 8.0), sq(x + 4.0, 10.0, 8.0)]);
+    let fs = |with_few: bool| {
+        let mut v = vec![TileFeature { layer: me, props: 0, geom: pair(10.0) }, TileFeature { layer: me, props: 2, geom: pair(110.0) }];
+        if with_few {
+            v.push(TileFeature { layer: me, props: 1, geom: pair(60.0) });
+        }
+        v
+    };
+    let parts = |zoom: u8, with_few: bool| -> Vec<usize> {
+        let mut tp = TileProps::new(&props);
+        let out = omt().tile(zoom, 14, fs(with_few), &mut tp);
+        out.iter().map(|f| {
+            assert_eq!(tp.get(f.props).attrs.len(), 2, "only class and subclass are written: {:?}", tp.get(f.props));
+            if let TileGeom::Polygons(ps) = &f.geom { ps.len() } else { 0 }
+        }).collect()
+    };
+    // Zoom 7: every subclass merges. (Wood is not told apart by its points there.)
+    assert_eq!(parts(7, false), vec![1, 1]);
+    // Zooms 8 and 9: wood merges, each kind on its own; grass does not.
+    assert_eq!(parts(9, true), vec![1, 2, 1]);
+    // Zooms 10 to 13: only wood of few points merges.
+    assert_eq!(parts(12, true), vec![2, 2, 1]);
+    // Zoom 14 and below 7: nothing merges.
+    assert_eq!(parts(14, false), vec![2, 2]);
+    assert_eq!(parts(6, false), vec![2, 2]);
+}

@@ -231,6 +231,7 @@ pub const KEYS: &[&str] = &[
     "_sort",
     "_grid",
     "_highway",
+    "_few_points",
 ];
 
 /// Fast non-cryptographic hasher for static attribute key names.
