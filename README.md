@@ -37,6 +37,7 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 
 - On Planet, Cosmotiler's tile encoding and PMTiles archive writing finished in **17 min 20 s** vs Planetiler's **48 min 24 s** (**2.79x faster**).
 - Planet run at `33a4f4d` (`planet-260831.osm.pbf` read from an HDD, 46.2 GiB peak RSS, 138,207,480 addressed tiles, 40,245,201 unique tiles, 64,097,146,516 bytes): reading and cutting took 38 min 58 s (pass 1 relation seek + decode in 10.5 s via byte-offset binary search + streaming `RelWriter`, pass 2 ways in 24 min 06 s with 4 KB page-aligned adaptive bit-packed `NodeStore` and page-cache eviction of spilled buckets); tiles and PMTiles archive writing took 17 min 20 s (65.0% pre-MLT cache hits, 70.5% scratch dedup hits).
+- The Planet run at `33a4f4d` predates `e5c1289`: OpenStreetMap closes Antarctica and the coasts crossing the antimeridian along the planet's edge, and that run took those rings for open coastlines, so its ocean was inverted (no water on the open sea, water over Antarctica). Its numbers are kept until it is rerun.
 
 </details>
 
@@ -48,9 +49,11 @@ Same input PBF (Geofabrik 2026-04-23), 8 threads, 8 GB memory cap, `--tile-forma
 |---|---|---|---|---|---|---|
 | **Kanto** (464 MB PBF, 58M nodes) | **25.8 s** | 1 min 41 s | **3.9x faster** | **2 min 09 s** | 13 min 08 s | 236 MB / 247 MB |
 | **Japan** (2.4 GB PBF, 305M nodes) | **1 min 50 s** | 7 min 17 s | **4.0x faster** | **10 min 46 s** | 56 min 50 s | 1.37 GB / 1.39 GB |
+| **Planet** (89 GB PBF, 10.8B nodes; 16 threads, 48 GB cap) | **1 h 38 min 46 s** | 3 h 12 min 44 s | **1.95x faster** | **14 h 05 min** | 48 h 41 min | 74.0 GB / 75.2 GB |
 
 > [!NOTE]
 > Cosmotiler's OpenMapTiles output is **not yet fully compatible** with Planetiler's. It merges lines and polygons as Planetiler's profile does, and on Japan most layers come within 0.97-1.07x of Planetiler's feature parts (line layers within 0.97-1.00x of its line length), but: `water_name` has 0.74x the parts, as Cosmotiler does not read the lake centerlines Planetiler labels large lakes and bays along; `transportation_name` 0.92x, mostly long road names at zooms 6-9; and land cover does not merge wood by its number of points as Planetiler does at zooms 7-13 (1.06x).
+> On Planet (`planet-260831.osm.pbf`, at `e632c55`, 45.9 GiB peak RSS), Cosmotiler addresses 275,865,579 tiles and Planetiler 275,947,507; 275,827,826 are in both.
 > Each layer is written with Planetiler's buffer around the tile (`buffer_size`: 64 px for `poi`, 256 px for `place` and `water_name`). With it, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list` finds the z14 vertices of `poi`, `place`, `housenumber` and `aerodrome_label` on Kanto within 0.98-1.01x of Planetiler's; without it, `poi` had 0.44x.
 
 ### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
