@@ -12,7 +12,7 @@
 
 use rayon::prelude::*;
 
-use crate::vector::geom::{Polygon, Pt, Rect, RingIndex, assemble_open, clip_line, signed_area};
+use crate::vector::geom::{Polygon, Pt, Rect, RingIndex, assemble_open, clip_line, clip_polygon_with_tol, signed_area};
 
 /// Ends of coastlines inside the box closer than this (in the box's units: degrees for an extract)
 /// are joined, end to start, as a way left out between them. Gaps of up to 0.02 degree were seen
@@ -21,6 +21,46 @@ pub const GAP: f64 = 0.03;
 
 pub fn land(chains: Vec<Vec<Pt>>, b: &Rect) -> Vec<Polygon> {
     land_counted(chains, b, 0.0).0
+}
+
+/// Polygons with more than `max_points` points, split along the edges of Web Mercator tiles (up
+/// to zoom 6, the box `b` in longitude/latitude) until each piece has at most that many or lies in
+/// one tile of zoom 6. The ocean of the planet is one polygon with the land as holes: cut whole,
+/// one thread would make all its tiles, holding them in memory. The pieces meet along tile edges,
+/// so from zoom 6 on no tile has a seam inside it.
+pub fn split_on_tiles(polys: Vec<Polygon>, b: &Rect, max_points: usize) -> Vec<Polygon> {
+    polys.into_par_iter().flat_map(|p| split_in(p, b, 0, 0, 0, max_points)).collect()
+}
+
+fn split_in(p: Polygon, b: &Rect, z: u8, x: u32, y: u32, max_points: usize) -> Vec<Polygon> {
+    let points = p.0.len() + p.1.iter().map(|h| h.len()).sum::<usize>();
+    if points <= max_points || z >= 6 {
+        return vec![p];
+    }
+    let n = 1u32 << (z + 1);
+    let lon = |x: u32| x as f64 / n as f64 * 360.0 - 180.0;
+    let lat = |y: u32| match y {
+        0 => 90.0,
+        y if y == n => -90.0,
+        y => (std::f64::consts::PI * (1.0 - 2.0 * y as f64 / n as f64)).sinh().atan().to_degrees(),
+    };
+    let kids: Vec<(u32, u32)> = vec![(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
+    kids.into_par_iter()
+        .flat_map(|(cx, cy)| {
+            let r = Rect { x0: lon(cx).max(b.x0), x1: lon(cx + 1).min(b.x1), y0: lat(cy + 1).max(b.y0), y1: lat(cy).min(b.y1) };
+            if r.x0 >= r.x1 || r.y0 >= r.y1 {
+                return vec![];
+            }
+            let pieces = if p.0.iter().all(|q| q[0] >= r.x0 && q[0] <= r.x1 && q[1] >= r.y0 && q[1] <= r.y1) {
+                vec![p.clone()]
+            } else {
+                // Nothing dropped as a needle: the pieces are cut to tiles again, each at its zoom.
+                let own = signed_area(&p.0) + p.1.iter().map(|h| signed_area(h)).sum::<f64>();
+                clip_polygon_with_tol(&p.0, &p.1, own, &r, 0.0)
+            };
+            pieces.into_iter().flat_map(|q| split_in(q, b, z + 1, cx, cy, max_points)).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Water from coastlines in the box: what the land ([`land_counted`]) leaves of it. Each piece of

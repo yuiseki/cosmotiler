@@ -1176,7 +1176,7 @@ pub fn read_schema_with(
             }
         }
         if let (Some(class), true) = (schema.ocean(), any_coast) {
-            for poly in water {
+            for poly in crate::coast::split_on_tiles(water, &b, OCEAN_PIECE_POINTS) {
                 fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
             }
         }
@@ -1189,21 +1189,27 @@ pub fn read_schema_with(
     stats.timings.late_assemble += t_la.elapsed();
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();
-        let outs: Vec<BlockOut> = coast_feats
-            .par_chunks(32)
-            .map(|fs| {
-                let mut o = BlockOut::default();
-                cut_features(schema, proj, fs, min, max, &mut o);
-                o
-            })
-            .collect();
-        stats.timings.late_cut += t_lc.elapsed();
-        let t_ls = Instant::now();
-        for o in outs {
-            stats.across_faces += o.across_faces;
-            intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+        let spilled_before = stats.timings.late_spill;
+        let chunks: Vec<&[Feature]> = coast_feats.chunks(32).collect();
+        // A few chunks at a time, spilled before the next: the ocean of the planet has hundreds of
+        // millions of tile pieces.
+        for batch in chunks.chunks(rayon::current_num_threads().max(1)) {
+            let outs: Vec<BlockOut> = batch
+                .par_iter()
+                .map(|fs| {
+                    let mut o = BlockOut::default();
+                    cut_features(schema, proj, fs, min, max, &mut o);
+                    o
+                })
+                .collect();
+            let t_ls = Instant::now();
+            for o in outs {
+                stats.across_faces += o.across_faces;
+                intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+            }
+            stats.timings.late_spill += t_ls.elapsed();
         }
-        stats.timings.late_spill += t_ls.elapsed();
+        stats.timings.late_cut += t_lc.elapsed().saturating_sub(stats.timings.late_spill - spilled_before);
     }
     let t_pt = Instant::now();
     let table = interner.into_table();
@@ -1222,6 +1228,10 @@ fn ccw(mut ring: Vec<Pt>, counter: bool) -> Vec<Pt> {
 
 /// The bounds in the file's header (an extract's area, as `osmium extract --set-bounds` and
 /// Geofabrik write it), if it has them.
+/// The most points a piece of the ocean has before it is split along tile edges
+/// ([`crate::coast::split_on_tiles`]).
+const OCEAN_PIECE_POINTS: usize = 200_000;
+
 pub fn header_bounds(path: &Path) -> Result<Option<Rect>> {
     for blob in BlobReader::from_path(path)? {
         let blob = blob?;

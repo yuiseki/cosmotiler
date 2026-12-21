@@ -247,3 +247,53 @@ fn planet_water_with_coasts_closed_along_the_antimeridian() {
     let wa = water(chains, &w, GAP);
     assert!((area(&wa) - (360.0 * 180.0 - 360.0 * 15.0 - 400.0)).abs() < 1e-6, "water {} {wa:?}", area(&wa));
 }
+
+#[test]
+fn a_large_ocean_is_split_along_web_mercator_tiles_without_losing_area() {
+    use cosmotiler::coast::split_on_tiles;
+    let w = Rect { x0: -180.0, y0: -90.0, x1: 180.0, y1: 90.0 };
+    // The box less 400 small square islands.
+    let mut holes = vec![];
+    for i in 0..20 {
+        for j in 0..20 {
+            let (x, y) = (-170.0 + 17.0 * i as f64, -80.0 + 8.0 * j as f64);
+            holes.push(vec![[x, y], [x, y + 1.0], [x + 1.0, y + 1.0], [x + 1.0, y], [x, y]]);
+        }
+    }
+    let outer = vec![[w.x0, w.y0], [w.x1, w.y0], [w.x1, w.y1], [w.x0, w.y1], [w.x0, w.y0]];
+    let area = |ps: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]| -> f64 { ps.iter().map(|p| signed_area(&p.0) + p.1.iter().map(|h| signed_area(h)).sum::<f64>()).sum() };
+    let whole = vec![(outer, holes)];
+    let pieces = split_on_tiles(whole.clone(), &w, 100);
+    assert!(pieces.len() > 1);
+    assert!((area(&pieces) - area(&whole)).abs() < 1e-6, "{} {}", area(&pieces), area(&whole));
+    let points = |p: &(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)| p.0.len() + p.1.iter().map(|h| h.len()).sum::<usize>();
+    // Each piece has at most 100 points or lies in one zoom 6 tile.
+    for p in &pieces {
+        let (mut x0, mut x1) = (f64::MAX, f64::MIN);
+        for q in &p.0 {
+            x0 = x0.min(q[0]);
+            x1 = x1.max(q[0]);
+        }
+        assert!(points(p) <= 100 || x1 - x0 <= 360.0 / 64.0 + 1e-9, "{} points over {x0}..{x1}", points(p));
+    }
+    // A small polygon is left whole.
+    let small = vec![(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]], vec![])];
+    assert_eq!(split_on_tiles(small.clone(), &w, 100), small);
+}
+
+#[test]
+fn splitting_the_ocean_keeps_islands_far_smaller_than_the_tiles() {
+    use cosmotiler::coast::split_on_tiles;
+    let w = Rect { x0: -180.0, y0: -90.0, x1: 180.0, y1: 90.0 };
+    // Islands of 0.001 degree, near the edges of the first tiles cut.
+    let mut holes = vec![];
+    for (x, y) in [(0.0005, 10.0), (-90.0005, -20.0), (45.0, 0.0004), (100.0, 30.0)] {
+        let s = 0.001;
+        holes.push(vec![[x, y], [x, y + s], [x + s, y + s], [x + s, y], [x, y]]);
+    }
+    let outer = vec![[w.x0, w.y0], [w.x1, w.y0], [w.x1, w.y1], [w.x0, w.y1], [w.x0, w.y0]];
+    let area = |ps: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]| -> f64 { ps.iter().map(|p| signed_area(&p.0) + p.1.iter().map(|h| signed_area(h)).sum::<f64>()).sum() };
+    let whole = vec![(outer, holes)];
+    let pieces = split_on_tiles(whole.clone(), &w, 10);
+    assert!((area(&pieces) - area(&whole)).abs() < 1e-12, "{}", area(&pieces) - area(&whole));
+}
