@@ -21,7 +21,7 @@ use crate::vector::geom::{Pt, Rect, clip_polygon_with_tol, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
-use crate::schema::{Draw, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
+use crate::schema::{Draw, Drawn, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
 use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
 use crate::tiler::{Piece, pieces_of_buffered_by, project_one_with};
 
@@ -670,7 +670,12 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
         };
         let from = o.pieces.len();
         for ff in &ffs {
-            o.pieces.extend(pieces_of_buffered_by(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_at(ff.layer, k) } else { 0.0 }));
+            let drawn = match ff.geom {
+                crate::tiler::FaceGeom::Point(_) => Drawn::Point,
+                crate::tiler::FaceGeom::Lines(_) => Drawn::Line,
+                crate::tiler::FaceGeom::Polygons(_) => Drawn::Polygon,
+            };
+            o.pieces.extend(pieces_of_buffered_by(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }));
         }
         if let Some((below, lo, hi, tolerance_px, few_id)) = few
             && o.pieces.len() > from

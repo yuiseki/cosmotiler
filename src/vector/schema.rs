@@ -123,6 +123,14 @@ impl Draw {
     }
 }
 
+/// The geometry a feature has in a tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawn {
+    Point,
+    Line,
+    Polygon,
+}
+
 /// A relation a way is a member of, as the schema reads it with the way: see
 /// [`Schema::reads_members`].
 #[derive(Debug, Clone, Copy)]
@@ -177,6 +185,13 @@ pub trait Schema: Sync {
     fn buffer_px_at(&self, layer: u8, zoom: u8) -> f64 {
         let _ = zoom;
         self.buffer_px(layer)
+    }
+    /// The buffer of what a layer has of one kind of geometry at `zoom`, where a layer's points,
+    /// lines and polygons do not have the same (Protomaps' water: 8 pixels for the polygons, 128
+    /// for the labels); [`Schema::buffer_px_at`] by default. This is what the reader asks.
+    fn buffer_px_of(&self, layer: u8, zoom: u8, drawn: Drawn) -> f64 {
+        let _ = drawn;
+        self.buffer_px_at(layer, zoom)
     }
     /// What a node gives.
     fn node(&self, tags: &[(&str, &str)]) -> Made;

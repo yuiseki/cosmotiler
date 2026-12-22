@@ -173,9 +173,46 @@ fn openmaptiles_buffers_are_planetilers() {
     ] {
         assert_eq!(s.buffer_px(layer(l)), px, "{l}");
     }
-    // Protomaps keeps tiles without a buffer, as it has been.
+}
+
+#[test]
+fn protomaps_buffers_are_its_profiles() {
+    // protomaps/basemaps 4.15.2: setBufferPixels on each kind of feature, Planetiler's 4 pixels
+    // where there is none.
+    use cosmotiler::schema::Drawn::{Line, Point, Polygon};
     let s = schema::by_name("protomaps").unwrap();
-    assert!((0..s.layers().len() as u8).all(|l| s.buffer_px(l) == 0.0));
+    let l = |name: &str| s.layers().iter().position(|x| *x == name).unwrap() as u8;
+    for (name, drawn, zoom, px) in [
+        ("water", Polygon, 3, 8.0),
+        ("water", Polygon, 12, 8.0),
+        ("water", Line, 12, 4.0),
+        ("water", Point, 12, 128.0),
+        ("earth", Polygon, 12, 8.0),
+        ("earth", Line, 12, 4.0),
+        ("earth", Point, 12, 4.0),
+        ("places", Point, 8, 24.0),
+        ("pois", Point, 14, 8.0),
+        // Natural Earth's boundaries (to zoom 5) have 8, OpenStreetMap's (from 6) none of their own.
+        ("boundaries", Line, 5, 8.0),
+        ("boundaries", Line, 6, 4.0),
+        ("roads", Line, 12, 4.0),
+        ("transit", Line, 12, 4.0),
+        ("buildings", Polygon, 14, 4.0),
+        ("buildings", Point, 15, 4.0),
+        ("landuse", Polygon, 10, 4.0),
+        ("landcover", Polygon, 5, 4.0),
+    ] {
+        assert_eq!(s.buffer_px_of(l(name), zoom, drawn), px, "{name} {drawn:?} z{zoom}");
+    }
+}
+
+#[test]
+fn the_buffer_of_a_kind_of_geometry_is_the_layers_unless_the_schema_says() {
+    use cosmotiler::schema::Drawn;
+    let omt = schema::by_name("openmaptiles").unwrap();
+    assert_eq!(omt.buffer_px_of(layer("poi"), 14, Drawn::Point), 64.0);
+    let eq = schema::by_name("equaltiles").unwrap();
+    assert_eq!(eq.buffer_px_of(0, 14, Drawn::Polygon), 0.0);
 }
 
 #[test]

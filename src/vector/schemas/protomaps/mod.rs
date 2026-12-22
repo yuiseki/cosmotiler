@@ -32,7 +32,7 @@ mod water;
 use std::sync::OnceLock;
 
 use crate::vector::props::{Props, TileProps};
-use crate::vector::schema::{Class, Made, Member, Schema, Shape};
+use crate::vector::schema::{Class, Drawn, Made, Member, Schema, Shape};
 use crate::vector::sources::qrank::QRank;
 use crate::vector::linemerge::LineMerge;
 use crate::vector::tiler::{TileFeature, TileGeom};
@@ -164,6 +164,20 @@ fn keep_polygons(features: Vec<TileFeature>, layer_name: &str, keep: impl Fn(&Ve
     out
 }
 
+/// The buffer around a tile, in pixels of a 256-pixel tile, as the profile's `setBufferPixels`
+/// gives it to each kind of feature (Planetiler's 4 where it names none): 8 for the polygons of
+/// `water` and `earth`, 128 for the labels of waters, 24 for `places`, 8 for `pois`, and 8 for
+/// the boundaries of Natural Earth, which are those up to zoom 5.
+pub fn buffer_px(layer_id: u8, zoom: u8, drawn: Drawn) -> f64 {
+    match (LAYERS[layer_id as usize], drawn) {
+        ("water", Drawn::Polygon) | ("earth", Drawn::Polygon) | ("pois", _) => 8.0,
+        ("water", Drawn::Point) => 128.0,
+        ("places", _) => 24.0,
+        ("boundaries", _) if zoom <= 5 => 8.0,
+        _ => 4.0,
+    }
+}
+
 pub struct Protomaps {
     qrank: OnceLock<QRank>,
 }
@@ -189,6 +203,15 @@ impl Schema for Protomaps {
     }
     fn layers(&self) -> &'static [&'static str] {
         &LAYERS
+    }
+    fn buffer_px(&self, layer: u8) -> f64 {
+        buffer_px(layer, u8::MAX, Drawn::Polygon)
+    }
+    fn buffer_px_at(&self, layer: u8, zoom: u8) -> f64 {
+        buffer_px(layer, zoom, Drawn::Polygon)
+    }
+    fn buffer_px_of(&self, layer: u8, zoom: u8, drawn: Drawn) -> f64 {
+        buffer_px(layer, zoom, drawn)
     }
     fn node(&self, t: &[(&str, &str)]) -> Made {
         let mut out = vec![];
