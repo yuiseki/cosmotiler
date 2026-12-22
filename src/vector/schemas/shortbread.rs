@@ -44,6 +44,22 @@ pub fn layer(name: &str) -> u8 {
     LAYERS.iter().position(|l| *l == name).unwrap_or_else(|| panic!("no Shortbread layer {name:?}")) as u8
 }
 
+/// Planetiler's buffer around a tile where a layer names none, in pixels of a 256-pixel tile:
+/// `shortbread.yml` names none.
+pub const BUFFER_PX: f64 = 4.0;
+
+/// Planetiler's minimum size below the highest zoom where a feature names none
+/// (`min_feature_size`): a polygon smaller than a pixel square and a line shorter than a pixel
+/// are left out.
+static ONE_PX: [(u8, f64); 1] = [(u8::MAX, 1.0)];
+/// `min_size: 0`, which `shortbread.yml` gives to `streets` and `boundaries`: lines of any length.
+static ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
+
+/// The minimum size of the features of a layer.
+fn min_px(name: &str) -> Option<&'static [(u8, f64)]> {
+    Some(if matches!(name, "streets" | "boundaries") { &ANY_SIZE } else { &ONE_PX })
+}
+
 /// The value of a tag, an empty one counting as none.
 fn v<'a>(t: &'a (impl Tags + ?Sized), k: &str) -> Option<&'a str> {
     t.get(k).filter(|s| !s.is_empty())
@@ -269,7 +285,7 @@ fn classify_slice(t: &[(&str, &str)], shape: Shape) -> Made {
     }
     if mask == K_BUILDING {
         if shape.polygon && v(t, "building").is_some_and(|b| b != "no") {
-            return vec![(Class { layer: 14, props: Props::new(), min: 14, max: u8::MAX, min_px: None }, Draw::Polygon)];
+            return vec![(Class { layer: 14, props: Props::new(), min: 14, max: u8::MAX, min_px: Some(&ONE_PX) }, Draw::Polygon)];
         }
         return vec![];
     }
@@ -283,7 +299,7 @@ pub fn classify(t: &(impl Tags + ?Sized), shape: Shape) -> Made {
 
 fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
     let mut out = vec![];
-    let mut push = |name: &str, draw: Draw, min: u8, props: Props| out.push((Class { layer: layer(name), props, min, max: u8::MAX, min_px: None }, draw));
+    let mut push = |name: &str, draw: Draw, min: u8, props: Props| out.push((Class { layer: layer(name), props, min, max: u8::MAX, min_px: min_px(name) }, draw));
     let km2 = shape.area_m2 / 1e6;
 
     // Water
@@ -643,7 +659,7 @@ fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
 
 /// The feature a polygon of the `ocean` source gives.
 pub fn ocean() -> Class {
-    Class { layer: layer("ocean"), props: Props::new(), min: 0, max: u8::MAX, min_px: None }
+    Class { layer: layer("ocean"), props: Props::new(), min: 0, max: u8::MAX, min_px: Some(&ONE_PX) }
 }
 
 /// The Shortbread schema.
@@ -655,6 +671,9 @@ impl Schema for Shortbread {
     }
     fn layers(&self) -> &'static [&'static str] {
         &LAYERS
+    }
+    fn buffer_px(&self, _layer: u8) -> f64 {
+        BUFFER_PX
     }
     fn node(&self, t: &[(&str, &str)]) -> Made {
         classify_slice(t, Shape::point())

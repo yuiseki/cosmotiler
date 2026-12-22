@@ -173,11 +173,40 @@ fn openmaptiles_buffers_are_planetilers() {
     ] {
         assert_eq!(s.buffer_px(layer(l)), px, "{l}");
     }
-    // Other schemas keep tiles without a buffer, as they have been.
-    for name in ["shortbread", "protomaps"] {
-        let s = schema::by_name(name).unwrap();
-        assert!((0..s.layers().len() as u8).all(|l| s.buffer_px(l) == 0.0), "{name}");
-    }
+    // Protomaps keeps tiles without a buffer, as it has been.
+    let s = schema::by_name("protomaps").unwrap();
+    assert!((0..s.layers().len() as u8).all(|l| s.buffer_px(l) == 0.0));
+}
+
+#[test]
+fn shortbread_buffers_every_layer_by_planetilers_4_pixels() {
+    // shortbread.yml names no buffer_size, so each layer has Planetiler's default.
+    let s = schema::by_name("shortbread").unwrap();
+    assert_eq!(s.layers().len(), 26);
+    assert!((0..26).all(|l| s.buffer_px(l) == 4.0 && s.buffer_px_at(l, 9) == 4.0));
+}
+
+#[test]
+fn shortbread_keeps_what_is_a_pixel_big_and_streets_and_boundaries_of_any_length() {
+    // Planetiler leaves out polygons under a pixel square and lines under a pixel below the
+    // highest zoom (min_feature_size), but for the two layers shortbread.yml gives min_size: 0.
+    use cosmotiler::schema::Shape;
+    let s = schema::by_name("shortbread").unwrap();
+    let px = |made: &cosmotiler::schema::Made, l: &str| {
+        let i = s.layers().iter().position(|x| *x == l).unwrap() as u8;
+        made.iter().find(|(c, _)| c.layer == i).unwrap_or_else(|| panic!("no {l}")).0.min_px.unwrap().to_vec()
+    };
+    let glacier = s.way(&[("natural", "glacier")], Shape::polygon(1e4));
+    assert_eq!(px(&glacier, "water_polygons"), [(u8::MAX, 1.0)]);
+    let building = s.way(&[("building", "yes")], Shape::polygon(1e2));
+    assert_eq!(px(&building, "buildings"), [(u8::MAX, 1.0)]);
+    let river = s.way(&[("waterway", "river")], Shape::line());
+    assert_eq!(px(&river, "water_lines"), [(u8::MAX, 1.0)]);
+    let road = s.way(&[("highway", "residential")], Shape::line());
+    assert_eq!(px(&road, "streets"), [(u8::MAX, 0.0)]);
+    let border = s.way(&[("boundary", "administrative"), ("admin_level", "2")], Shape::line());
+    assert_eq!(px(&border, "boundaries"), [(u8::MAX, 0.0)]);
+    assert_eq!(s.ocean().unwrap().min_px.unwrap(), [(u8::MAX, 1.0)]);
 }
 
 #[test]
