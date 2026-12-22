@@ -109,3 +109,28 @@ fn the_equaltiles_schema_still_writes_its_own_layers() {
     // Its land (earth) is written up to Norder 9 only.
     assert!(layers(&EqualTiles, 9).contains_key("earth"));
 }
+
+#[test]
+fn a_glacier_of_two_square_pixels_stays_below_the_highest_zoom() {
+    // Planetiler keeps polygons of a pixel square and more below the highest zoom. Cosmotiler
+    // left out those under 2 by 2 pixels, and with them the small glaciers and waters of
+    // Antarctica from zoom 4 on: 426,450 tiles of the planet that Planetiler wrote were missing.
+    use cosmotiler::schema::Shape;
+    use cosmotiler::tiler::{FaceFeature, FaceGeom, pieces_of_sized};
+    let made = Shortbread.way(&[("natural", "glacier")], Shape::polygon(1e6));
+    let class = &made.iter().find(|(c, _)| Shortbread.layers()[c.layer as usize] == "water_polygons").unwrap().0;
+    assert_eq!(class.min, 4);
+    // A pixel of a 256-pixel tile at zoom 4, in face units.
+    let px = 1.0 / 16.0 / 256.0;
+    let square = |side: f64| {
+        let (x, y) = (5.5 / 16.0, 3.5 / 16.0);
+        let ring = vec![[x, y], [x + side * px, y], [x + side * px, y + side * px], [x, y + side * px], [x, y]];
+        FaceFeature { face: 0, layer: class.layer, props: 0, min: 4, max: 14, geom: FaceGeom::Polygons(vec![(ring, vec![])]) }
+    };
+    let at_4 = |f: &FaceFeature, min_px| pieces_of_sized(f, 4, 14, min_px).filter(|(key, _)| key.0 == 4).count();
+    // 1.5 pixels square: 2.25 square pixels.
+    assert_eq!(at_4(&square(1.5), class.min_px), 1);
+    assert_eq!(at_4(&square(1.5), None), 0, "the tiler's own minimum is 2 by 2 pixels");
+    // Under a pixel square it goes, as in Planetiler.
+    assert_eq!(at_4(&square(0.8), class.min_px), 0);
+}
