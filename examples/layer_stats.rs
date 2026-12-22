@@ -7,7 +7,7 @@
 //!
 //! With two archives it prints, per layer, the features at each zoom and of each value of the keys,
 //! in both, with the ratio of the first to the second: the measure a schema is brought to agree
-//! with another tiler's output by (`--zoom z` for one zoom only; `--length` compares lines by their length in pixels). `--parts` counts the parts of multi-geometries one by one, so
+//! with another tiler's output by (`--zoom z` for one zoom only; `--length` compares lines by their length in pixels, `--area` polygons by their area in square pixels inside the tile). `--parts` counts the parts of multi-geometries one by one, so
 //! that tilers that merge features differently can be compared. Archives of MVT tiles (tile
 //! type 1, such as Planetiler writes) are read as well as of MLT.
 
@@ -316,6 +316,34 @@ fn walk(b: &[u8], each: &mut dyn FnMut(u64, u64, u64)) -> Result<()> {
     Ok(())
 }
 
+/// The area of a ring cut to the square from 0 to `e` (not cut when `e` is `f64::MAX`).
+fn ring_area_within(r: &geo_types::LineString<i32>, e: f64) -> f64 {
+    let mut pts: Vec<[f64; 2]> = r.0.iter().map(|c| [c.x as f64, c.y as f64]).collect();
+    if pts.first() == pts.last() {
+        pts.pop();
+    }
+    if e != f64::MAX {
+        // Sutherland-Hodgman against each side of the tile.
+        for (axis, bound, keep_below) in [(0, 0.0, false), (0, e, true), (1, 0.0, false), (1, e, true)] {
+            let inside = |p: &[f64; 2]| if keep_below { p[axis] <= bound } else { p[axis] >= bound };
+            let mut out = Vec::with_capacity(pts.len() + 4);
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                if inside(&a) {
+                    out.push(a);
+                }
+                if inside(&a) != inside(&b) {
+                    let t = (bound - a[axis]) / (b[axis] - a[axis]);
+                    out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+                }
+            }
+            pts = out;
+        }
+    }
+    let n = pts.len();
+    ((0..n).map(|i| pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]).sum::<f64>() / 2.0).abs()
+}
+
 #[derive(Default)]
 struct Stats {
     /// layer -> zoom -> features
@@ -324,7 +352,7 @@ struct Stats {
     by_value: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8>, length: bool) -> Result<Stats> {
+fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8>, length: bool, area: bool) -> Result<Stats> {
     let b = std::fs::read(path).with_context(|| format!("reading {path}"))?;
     let (ts, comp, data, mvt) = tiles(&b)?;
     let mut decoded: HashMap<u64, Vec<Feat>> = HashMap::new();
@@ -391,7 +419,20 @@ fn stats(path: &str, keys: &[String], parts: bool, buffer: bool, zoom: Option<u8
                     .map(|w| (((w[1].x - w[0].x) as f64).powi(2) + ((w[1].y - w[0].y) as f64).powi(2)).sqrt() * 256.0 / extent as f64)
                     .sum()
             };
-            let n = if length {
+            // With --area, polygons count by their area in square pixels inside the tile (holes
+            // taken off), and other geometries not at all.
+            let poly_px2 = |p: &geo_types::Polygon<i32>| -> f64 {
+                let e = extent as f64;
+                let ring = |r: &geo_types::LineString<i32>| ring_area_within(r, if buffer { f64::MAX } else { e }) * (256.0 / e).powi(2);
+                (ring(p.exterior()) - p.interiors().iter().map(ring).sum::<f64>()).max(0.0)
+            };
+            let n = if area {
+                match &f.geometry {
+                    G::Polygon(p) => poly_px2(p).round() as u64,
+                    G::MultiPolygon(m) => m.0.iter().map(poly_px2).sum::<f64>().round() as u64,
+                    _ => continue,
+                }
+            } else if length {
                 match &f.geometry {
                     G::LineString(l) => seg_px(l).round() as u64,
                     G::MultiLineString(m) => m.0.iter().map(seg_px).sum::<f64>().round() as u64,
@@ -461,6 +502,7 @@ fn main() -> Result<()> {
     let mut buffer = false;
     let mut zoom: Option<u8> = None;
     let mut length = false;
+    let mut area = false;
     let mut dump_at: Option<(u8, u64, u64, String)> = None;
     let mut i = 0;
     while i < args.len() {
@@ -468,6 +510,8 @@ fn main() -> Result<()> {
             parts = true;
         } else if args[i] == "--with-buffer" {
             buffer = true;
+        } else if args[i] == "--area" {
+            area = true;
         } else if args[i] == "--length" {
             length = true;
         } else if args[i] == "--zoom" {
@@ -493,9 +537,9 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer] [--zoom z] [--length]")?, &keys, parts, buffer, zoom, length)?;
+    let a = stats(files.first().context("usage: layer_stats a.pmtiles [b.pmtiles] [--keys k1,k2] [--parts] [--with-buffer] [--zoom z] [--length] [--area]")?, &keys, parts, buffer, zoom, length, area)?;
     let b = match files.get(1) {
-        Some(p) => stats(p, &keys, parts, buffer, zoom, length)?,
+        Some(p) => stats(p, &keys, parts, buffer, zoom, length, area)?,
         None => Stats::default(),
     };
     let layers: std::collections::BTreeSet<&String> = a.by_zoom.keys().chain(b.by_zoom.keys()).collect();
