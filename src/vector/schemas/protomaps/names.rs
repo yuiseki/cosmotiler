@@ -197,7 +197,7 @@ fn all_number(s: &str) -> bool {
 }
 
 /// Writes `ref` when shorter than 5 characters and not a number (`OsmNames.setOsmRefs`; its
-/// `ref:*` keys are not written).
+/// `ref:*` keys are not written: attribute keys here are a fixed table).
 pub fn set_refs(p: &mut Props, t: &[(&str, &str)], min: u8) {
     if let Some(r) = t.iter().find(|(k, _)| *k == "ref").map(|(_, v)| *v)
         && utf16_len(r) < 5

@@ -8,12 +8,17 @@
 //! module per layer.
 //!
 //! Sources besides OpenStreetMap: Natural Earth below zoom 6, Daylight land cover below zoom 8,
-//! and Wikidata's QRank to bring some POIs forward. Land and sea at zoom 6 and above are made
-//! from coastlines (the Protomaps basemap reads them from osmdata.openstreetmap.de).
+//! and Wikidata's QRank to bring some POIs forward. Land and sea at zoom 6 and above are the
+//! planet's water polygons and what they leave of the extract's box (`--water-polygons`; the
+//! Protomaps basemap reads water and land polygons from osmdata.openstreetmap.de), or without
+//! them are made from the extract's coastlines.
 //!
-//! Not here: Overture Maps as a source, the `pgf:` encodings of Devanagari names, `ref:*`
-//! attributes of places, and the post-processing of whole tiles that merges nearby polygons and
-//! simplifies motorway links.
+//! Each kind of feature has the profile's buffer around the tile ([`buffer_px`]), and the layers
+//! are post-processed as the profile's `postProcess` does ([`Schema::tile`]).
+//!
+//! Not here: Overture Maps as a source, the `pgf:` encodings of Devanagari names, and the
+//! `ref:*` attributes of places (any key that starts with `ref:`, where attribute keys here are
+//! a fixed table; `ref` itself is written).
 
 mod boundaries;
 mod buildings;
