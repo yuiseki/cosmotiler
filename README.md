@@ -18,7 +18,7 @@
 
 ### Vector: Cosmotiler vs Planetiler 0.12.0 (Shortbread, MLT, Web Mercator z0-14)
 
-Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on Planetiler, the same water polygons on both (`--water-polygons` on Cosmotiler). Planetiler runs its `shortbread.yml` (`custom --schema=shortbread.yml`), the profile Cosmotiler's schema is a port of; the `shortbread` command of Planetiler 0.12.0 is now another profile (VersaTiles') with rules of its own. Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap (6 GB of it Planetiler's heap). Planet: 16 threads, 48 GB cap:
+Same input PBF, thread count, memory cap, and water polygons; `--tile-format=mlt` on Planetiler's `shortbread.yml` (`custom --schema=shortbread.yml`; the `shortbread` command of 0.12.0 is a different profile). Kanto and Japan: Geofabrik 2026-04-23, 8 threads, 8 GB cap. Planet: 16 threads, 48 GB cap:
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
@@ -37,14 +37,13 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 
 - Kanto and Japan at `e39ebd6`: 2.67 GiB and 3.34 GiB peak RSS.
 - Planet at `e39ebd6`: `planet-260831.osm.pbf` read from an HDD, 46.1 GiB peak RSS, 70,200,402,797 bytes; reading and cutting took 44 min 26 s, tiles and the archive 22 min 22 s (Planetiler's archive stage: 38 min 01 s).
-- On Planet 270,060,950 tiles are in both; Planetiler alone writes 2,288 and Cosmotiler alone 689, from zoom 8 on.
+- On Planet 270,060,950 tiles are in both; Planetiler alone writes 2,288 and Cosmotiler alone 689. (The 426,450 tiles once missing in the Southern Ocean and Antarctica were polygons under 2 by 2 pixels that Cosmotiler left out below the highest zoom; the minimum is now Planetiler's pixel square.)
 
 </details>
 
 > [!NOTE]
-> Cosmotiler's Shortbread output is **close to Planetiler's, not identical**. Each layer has Planetiler's 4 px buffer around the tile and its minimum sizes (below the highest zoom a polygon under a pixel square and a line under a pixel long are left out; `streets` and `boundaries` keep lines of any length), and every `place_labels` point is kept at every zoom, as `shortbread.yml` thins none. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every point and polygon layer within 0.96-1.00x of Planetiler's parts, and every line layer at 1.00x of its length. `examples/layer_stats --area` finds every polygon layer at 1.00x of its area inside the tiles.
-> What differs is how many parts the lines are in: Cosmotiler joins lines of the same attributes end to end in a tile, and `shortbread.yml` does not, so `streets` has 0.71x of the parts, `boundaries` 0.70x, `water_lines`, `water_lines_labels` and `street_labels` 0.48-0.52x, at the same length. `water_polygons` has 0.96x of the parts (0.24-0.52x at zooms 5-9, at 1.00-1.02x of the area): Planetiler leaves a thin river in several parts where its width falls under the tile's grid.
-> Planetiler wrote 426,450 tiles of the planet that Cosmotiler did not, from zoom 4 on, in the Southern Ocean and Antarctica: small `water_polygons` (glaciers of a few pixels) that Cosmotiler left out below the highest zoom for being under 2 by 2 pixels, where Planetiler's minimum is a pixel square. That figure was against the `shortbread` command's profile. With Planetiler's minimum and against `shortbread.yml`, 270,060,950 tiles of the planet are in both; Planetiler alone writes 2,288 and Cosmotiler alone 689 (south of 60°S: 130 and 54; those of Planetiler's looked at hold a speck under half a pixel in the tile's buffer).
+> Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every point and polygon layer within 0.96-1.00x of the parts and every line layer at 1.00x of the length.
+> Line layers have fewer parts (0.48-0.71x): Cosmotiler joins lines of the same attributes end to end in a tile, and `shortbread.yml` does not.
 
 ### Vector: Cosmotiler vs Planetiler 0.12.0 (OpenMapTiles, MLT, Web Mercator z0-14)
 
@@ -57,14 +56,12 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 | **Planet** (89 GB PBF, 10.8B nodes) | **1 h 31 min 38 s** | 3 h 12 min 44 s | **2.10x faster** | 74.6 GB / 75.2 GB |
 
 > [!NOTE]
-> Cosmotiler's OpenMapTiles output is **close to Planetiler's, not identical**. It merges lines and polygons as Planetiler's profile does. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds, against Planetiler's: `water_name` with the same 17,350 parts (large lakes and bays are labelled along the lake centerlines, `--lake-centerlines`); `landcover` 1.00x of the parts (overlapping polygons merged at zooms 7-13, wood by its number of points; 0.95-0.98x at zooms 7-9); `transportation_name` 0.99x of the parts and 1.00x of the line length (1.01-1.04x of the parts at each of zooms 6-11). The other layers come within 0.97-1.03x of the parts, and the line layers within 1.00-1.01x of the length, except `waterway` (0.90x of the parts at 1.00x of the length: rivers are not yet merged by their relations at zooms 6-8).
-> What is left in `transportation_name` (0.98x at zoom 14) is on Planetiler's side: where a road is in two route relations of the same network and `ref`, which of the two becomes `route_1_*` changes from way to way in Planetiler's output (its multimap gives a way's relations starting from where a binary search lands), so it merges fewer lines there. Cosmotiler keeps the order of the relations' ids.
-> At `04e22a6`. On Planet (`planet-260831.osm.pbf`, 45.3 GiB peak RSS), Cosmotiler addresses 275,898,941 tiles and Planetiler 275,947,507; 275,892,616 are in both.
-> Each layer is written with Planetiler's buffer around the tile (`buffer_size`: 64 px for `poi`, 256 px for `place` and `water_name`). With it, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list` finds the z14 vertices of `poi`, `place`, `housenumber` and `aerodrome_label` on Kanto within 0.98-1.01x of Planetiler's; without it, `poi` had 0.44x.
+> Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.97-1.03x of the parts and the line layers within 1.00-1.01x of the length, except `waterway` (0.90x of the parts at 1.00x of the length: rivers are not yet merged by their relations at zooms 6-8).
+> On Planet (at `04e22a6`, 45.3 GiB peak RSS), 275,892,616 tiles are in both; Cosmotiler writes 275,898,941 and Planetiler 275,947,507.
 
 ### Vector: Cosmotiler vs Planetiler (Protomaps basemap 4.15.2, MLT, Web Mercator z0-15)
 
-Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on the `protomaps/basemaps` profile (Planetiler 0.10.2), with its Natural Earth, Daylight land cover, QRank, and the water and land polygons of osmdata.openstreetmap.de; Cosmotiler reads the first three and water polygons (`--natural-earth`, `--landcover`, `--qrank`, `--water-polygons`) and makes the land from what the water leaves. Geofabrik 2026-04-23, 8 threads, 8 GB cap (6 GB of it Planetiler's heap):
+Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protomaps/basemaps` profile (Planetiler 0.10.2) with its Natural Earth, Daylight land cover, QRank, and water and land polygons. Cosmotiler reads `--natural-earth`, `--landcover`, `--qrank`, and `--water-polygons`. Geofabrik 2026-04-23, 8 threads, 8 GB cap:
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
@@ -79,16 +76,13 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on t
 | **Kanto** | 8t / 8 GB | **4 min 39 s** | 17 min 57 s | **3.86x less CPU** | 5,035,148 / 5,035,148 tiles |
 | **Japan** | 8t / 8 GB | **22 min 03 s** | 1 h 29 min 04 s | **4.04x less CPU** | 10,997,053 / 10,997,053 tiles |
 
-- At `e39ebd6`: 1.88 GiB and 3.50 GiB peak RSS. Both write the same tiles; none is in one archive only.
-- About two thirds of Cosmotiler's tile time on Kanto is `mergeNearbyPolygons` of `buildings` below zoom 15 (grow, union, shrink).
-- Planet has not been built in this schema.
+- At `e39ebd6`: 1.88 GiB and 3.50 GiB peak RSS. Planet has not been built in this schema.
 
 </details>
 
 > [!NOTE]
-> Cosmotiler's Protomaps output is **close to Planetiler's, not identical**. Each kind of feature has the profile's buffer around the tile (8 px for `earth` and `water` polygons and `pois`, 24 px for `places`, 128 px for water labels, 8 px for boundaries below zoom 6, 4 px otherwise), and layers are merged as its `postProcess` does. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds, against Planetiler's parts: `boundaries`, `places`, `pois` and `water` 1.000x, `landuse` 0.999x, `buildings` 0.997x, `earth` 1.002x, `roads` 1.003x, `landcover` 1.016x (1,391 of 1,369); and `boundaries`, `roads` and `water` at 1.000x of the line length, `earth` (cliffs) 1.002x. Kanto is within 0.996-1.004x in every layer.
-> With `--water-polygons` the land is what the water polygons leave of the extract's box, so `earth` covers the land beyond the extract's data as the profile's land polygons do (before, made from the extract's coastlines, it had 0.23x of the area on Kanto, whose box reaches from 134°E to 155°E). At zooms 6-9 `earth` and `water` have 0.66-0.94x of Planetiler's area on Kanto: in the tiles the box only touches, Planetiler draws the land and the sea past the box, and Cosmotiler cuts them at it (Shortbread's `ocean` likewise).
-> Not in Cosmotiler: Overture Maps as a source, the `pgf:` encodings of Devanagari names, and the `ref:*` attributes of places (`ref` is written; no place node of Japan has a `ref:*` tag).
+> Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.997-1.016x of the parts and 1.000-1.002x of the line length, and both archives hold the same tiles.
+> Not implemented: Overture Maps as a source, `pgf:` encodings of Devanagari names, `ref:*` attributes of places.
 
 ### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
 
