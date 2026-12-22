@@ -13,11 +13,10 @@
 //! - whether its rules need a polygon's area (then polygons are classified again once it is
 //!   known);
 //! - the layer GeoJSON features go into when they name none;
-//! - work across the features of each tile before it is encoded (Shortbread: thinning place
-//!   labels by population below the highest zoom).
-//!
-//! Still to come with OpenMapTiles and Protomaps, which need them: tags of route relations handed
-//! to their member ways, and sources beyond OpenStreetMap (Natural Earth).
+//! - work across the features of each tile before it is encoded (OpenMapTiles and Protomaps:
+//!   merging lines and polygons as Planetiler's profiles do);
+//! - sources beyond OpenStreetMap that it reads before it (Natural Earth, land cover, QRank, lake
+//!   centerlines), and the relations whose tags it reads with their member ways.
 
 pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, TileProps, Val};
 pub use crate::vector::schemas::equaltiles::EqualTiles;

@@ -5,9 +5,8 @@
 //! `samples/shortbread.yml`, Apache-2.0), rule for rule, and tested against its examples
 //! (`tests/fixtures/shortbread.spec.yml`).
 
-use crate::vector::props::{Props, TileProps};
+use crate::vector::props::Props;
 use crate::vector::schema::{Class, Draw, Made, Schema, Shape, Tags};
-use crate::vector::tiler::{TileFeature, thin_point_labels};
 
 /// Shortbread's layers, in the order they are written into a tile.
 pub const LAYERS: [&str; 26] = [
@@ -702,14 +701,6 @@ impl Schema for Shortbread {
     }
     fn geojson_layer(&self) -> &'static str {
         "land"
-    }
-    /// Below the highest zoom, place labels are thinned to the most populous one in each of 8 x 8
-    /// cells of the tile.
-    fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
-        if zoom >= max_zoom {
-            return features;
-        }
-        thin_point_labels(features, &*props, layer("place_labels"), 8, 1)
     }
 }
 

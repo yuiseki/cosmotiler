@@ -96,17 +96,16 @@ fn a_schema_made_outside_the_crate_reads_the_town() {
 }
 
 #[test]
-fn shortbread_thins_place_labels_below_the_top_zoom_and_others_leave_tiles_alone() {
+fn shortbread_keeps_every_place_label_at_every_zoom_as_planetiler_does() {
     use cosmotiler::schema::{EqualTiles, Shortbread};
     use cosmotiler::shortbread::layer;
     use cosmotiler::tiler::{TileFeature, TileGeom};
-    // Two towns in the same eighth of the tile: the more populous one stays.
+    // Two towns in the same eighth of the tile: shortbread.yml has no label grid, so Planetiler
+    // writes both, and so does Cosmotiler (it used to keep the more populous one only).
     let props = vec![Props::new().with("population", 100i64), Props::new().with("population", 5000i64)];
     let pl = layer("place_labels");
     let fs = || vec![TileFeature { layer: pl, props: 0, geom: TileGeom::Point([10, 10]) }, TileFeature { layer: pl, props: 1, geom: TileGeom::Point([20, 20]) }];
-    let low = Shortbread.tile(10, 14, fs(), &mut TileProps::new(&props));
-    assert_eq!(low.len(), 1);
-    assert_eq!(low[0].props, 1);
+    assert_eq!(Shortbread.tile(10, 14, fs(), &mut TileProps::new(&props)).len(), 2);
     assert_eq!(Shortbread.tile(14, 14, fs(), &mut TileProps::new(&props)).len(), 2);
     assert_eq!(EqualTiles.tile(10, 14, fs(), &mut TileProps::new(&props)).len(), 2);
     assert_eq!(Named.tile(10, 14, fs(), &mut TileProps::new(&props)).len(), 2);
