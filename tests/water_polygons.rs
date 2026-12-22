@@ -75,3 +75,43 @@ fn the_given_sea_is_drawn_within_the_extract_only() {
     let far = vec![water_polygons::read(Path::new(FIXTURE), None).unwrap().0.remove(2)];
     assert_eq!(layer_counts(Some(far)).get("ocean"), None);
 }
+
+/// The area of a layer's polygons at zoom 14 of the town in a schema, in square units of the
+/// tiles' grid, with the sea given.
+fn polygon_area(schema: &dyn Schema, layer: &str, ocean: Option<Vec<Polygon>>) -> f64 {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spill = Spill::create(dir.path()).unwrap();
+    let (props, _) = osm::read_schema_with_ocean(schema, &WebMercator, Path::new(TOWN), dir.path(), 14, 14, vec![], ocean, &mut spill).unwrap();
+    let mut area = 0.0;
+    for b in spill.finish().unwrap().iter() {
+        for fs in tiler::group(b.read().unwrap(), &props).tiles.values() {
+            for f in fs.iter().filter(|f| schema.layers()[f.layer as usize] == layer) {
+                let tiler::TileGeom::Polygons(ps) = &f.geom else { continue };
+                for ring in ps.iter().flatten() {
+                    let n = ring.len();
+                    area += (0..n).map(|i| ring[i][0] as f64 * ring[(i + 1) % n][1] as f64 - ring[(i + 1) % n][0] as f64 * ring[i][1] as f64).sum::<f64>() / 2.0;
+                }
+            }
+        }
+    }
+    area.abs()
+}
+
+#[test]
+fn with_the_sea_given_the_land_is_what_it_leaves_of_the_extract() {
+    // Protomaps draws the land (`earth`). The town's coastline encloses little of its bounds; the
+    // land made from it would end there. With the sea given, the land is the bounds less the sea:
+    // all of them when no sea is given, and less by the sea's area with the fixture's sea.
+    let schema = cosmotiler::schema::by_name("protomaps").unwrap();
+    let all = polygon_area(schema, "earth", Some(vec![]));
+    let (sea, _) = water_polygons::read(Path::new(FIXTURE), Some(TOWN_BOUNDS)).unwrap();
+    let left = polygon_area(schema, "earth", Some(sea.clone()));
+    // The fixture's sea in the bounds: 0.02 x 0.02 degrees less a hole of 0.005 x 0.005, and
+    // 0.01 x 0.02 east of it, of bounds of 0.04 x 0.04.
+    let sea_share = (0.02 * 0.02 - 0.005 * 0.005 + 0.01 * 0.02) / (0.04 * 0.04);
+    assert!(all > 0.0);
+    let share = 1.0 - left / all;
+    assert!((share - sea_share).abs() < 0.02, "the sea takes {share} of the land, not {sea_share}");
+    // A schema without land draws none, given sea or not.
+    assert_eq!(polygon_area(&Shortbread, "land", Some(sea)), polygon_area(&Shortbread, "land", None));
+}

@@ -752,8 +752,8 @@ pub fn read_schema_with(
 
 /// [`read_schema_with`], with the sea given (water polygons, see
 /// [`crate::vector::sources::water_polygons`]) instead of made from the extract's coastlines. The
-/// given sea is cut to the extract's bounds (or the box of its data); land is still made from the
-/// coastlines.
+/// given sea is cut to the extract's bounds (or the box of its data), and the land of a schema
+/// that draws it is what the sea leaves of them ([`crate::coast::land_from_water`]).
 #[allow(clippy::too_many_arguments)]
 pub fn read_schema_with_ocean(
     schema: &dyn Schema,
@@ -1267,7 +1267,12 @@ pub fn read_schema_with_ocean(
         // The sea is made from the same coastlines.
         let from_coast = schema.ocean().is_some() && ocean.is_none();
         let chains = if from_coast { coastline.clone() } else { vec![] };
-        let (land, inside) = crate::coast::land_counted(coastline, &b, crate::coast::GAP);
+        // With the sea given, the land is what it leaves of the box: the land made from the
+        // coastlines ends where the extract's data ends (and no coastline has to be assembled).
+        let (land, inside) = match &ocean {
+            Some(given) if schema.ocean().is_some() => (if schema.land().is_some() { crate::coast::land_from_water(given, &b) } else { vec![] }, 0),
+            _ => crate::coast::land_counted(coastline, &b, crate::coast::GAP),
+        };
         stats.coast_ends_inside = inside as u64;
         let mut fs = vec![];
         let water = match ocean {

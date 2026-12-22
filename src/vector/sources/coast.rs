@@ -144,6 +144,124 @@ pub fn water_of(land: &[Polygon], b: &Rect) -> Vec<Polygon> {
     water.into_iter().filter(|(_, a)| *a > 0.0).map(|(p, _)| p).collect()
 }
 
+/// The highest latitude of Web Mercator, where water polygons end.
+const MERCATOR_LAT: f64 = 85.0511287798066;
+
+/// The land as what `water` (water polygons of the planet, in the layout of
+/// [`crate::vector::sources::water_polygons`]) leaves of the box `b`. The land made from an
+/// extract's coastlines ends where the extract's data ends; this one covers the land beyond it
+/// too, as land polygons of the planet would.
+///
+/// It is made tile by tile of zoom 6, so that the pieces meet along tile edges and no tile from
+/// zoom 6 on has a seam inside it, and each difference stays small. South of Web Mercator, where
+/// there are no water polygons, all is land (Antarctica); north of it nothing is (the Arctic
+/// Ocean).
+pub fn land_from_water(water: &[Polygon], b: &Rect) -> Vec<Polygon> {
+    use i_overlay::core::fill_rule::FillRule;
+    use i_overlay::core::overlay_rule::OverlayRule;
+    use i_overlay::float::single::SingleFloatOverlay;
+
+    let rect = |r: &Rect| -> Vec<Pt> { vec![[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1], [r.x0, r.y0]] };
+    let mut out = vec![];
+    if b.y0 < -MERCATOR_LAT {
+        let south = Rect { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1.min(-MERCATOR_LAT) };
+        if south.x0 < south.x1 && south.y0 < south.y1 {
+            out.push((rect(&south), vec![]));
+        }
+    }
+    let m = Rect { x0: b.x0, y0: b.y0.max(-MERCATOR_LAT), x1: b.x1, y1: b.y1.min(MERCATOR_LAT) };
+    if m.x0 >= m.x1 || m.y0 >= m.y1 {
+        return out;
+    }
+    // The tiles of zoom 6 that meet the box, each cut to it.
+    const N: u32 = 64;
+    let lon = |x: u32| x as f64 / N as f64 * 360.0 - 180.0;
+    let lat = |y: u32| match y {
+        0 => MERCATOR_LAT,
+        N => -MERCATOR_LAT,
+        y => (std::f64::consts::PI * (1.0 - 2.0 * y as f64 / N as f64)).sinh().atan().to_degrees(),
+    };
+    let mut cells = vec![];
+    for x in 0..N {
+        for y in 0..N {
+            let c = Rect { x0: lon(x).max(m.x0), y0: lat(y + 1).max(m.y0), x1: lon(x + 1).min(m.x1), y1: lat(y).min(m.y1) };
+            if c.x0 < c.x1 && c.y0 < c.y1 {
+                cells.push(c);
+            }
+        }
+    }
+    let boxes: Vec<Rect> = water
+        .iter()
+        .map(|(o, _)| {
+            let mut r = Rect { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+            for p in o {
+                r = Rect { x0: r.x0.min(p[0]), y0: r.y0.min(p[1]), x1: r.x1.max(p[0]), y1: r.y1.max(p[1]) };
+            }
+            r
+        })
+        .collect();
+    // A ring for i_overlay: open, turning as `ccw` says.
+    let ring = |r: &[Pt], ccw: bool| -> Vec<Pt> {
+        let mut r = r.to_vec();
+        if r.len() > 1 && r.first() == r.last() {
+            r.pop();
+        }
+        if (signed_area_open(&r) > 0.0) != ccw {
+            r.reverse();
+        }
+        r
+    };
+    let land: Vec<Polygon> = cells
+        .par_iter()
+        .flat_map_iter(|c| {
+            let sea: Vec<Vec<Vec<Pt>>> = water
+                .iter()
+                .zip(&boxes)
+                .filter(|(_, w)| w.x0 < c.x1 && w.x1 > c.x0 && w.y0 < c.y1 && w.y1 > c.y0)
+                .map(|((o, hs), _)| std::iter::once(ring(o, true)).chain(hs.iter().map(|h| ring(h, false))).collect())
+                .collect();
+            if sea.is_empty() {
+                return vec![(rect(c), vec![])];
+            }
+            let whole = vec![ring(&rect(c), true)];
+            // The overlay snaps points to its own grid: those it left within a hair of the
+            // tile's edges are put back on them, so that pieces of neighbouring tiles meet.
+            let eps = 1e-7;
+            let snap = |p: Pt| -> Pt {
+                let on = |v: f64, lo: f64, hi: f64| if (v - lo).abs() < eps { lo } else if (v - hi).abs() < eps { hi } else { v.clamp(lo, hi) };
+                [on(p[0], c.x0, c.x1), on(p[1], c.y0, c.y1)]
+            };
+            whole
+                .overlay(&sea, OverlayRule::Difference, FillRule::NonZero)
+                .into_iter()
+                .filter_map(|shape| {
+                    let mut rings = shape.into_iter().enumerate().map(|(i, r)| {
+                        let mut r: Vec<Pt> = ring(&r.into_iter().map(snap).collect::<Vec<_>>(), i == 0);
+                        r.dedup();
+                        if r.first() != r.last() {
+                            r.push(r[0]);
+                        }
+                        r
+                    });
+                    let outer = rings.next()?;
+                    if outer.len() < 4 || signed_area(&outer) < 1e-13 {
+                        return None;
+                    }
+                    Some((outer, rings.filter(|h| h.len() >= 4).collect()))
+                })
+                .collect::<Vec<Polygon>>()
+        })
+        .collect();
+    out.extend(land);
+    out
+}
+
+/// The signed area of a ring given without its closing point.
+fn signed_area_open(r: &[Pt]) -> f64 {
+    let n = r.len();
+    (0..n).map(|i| r[i][0] * r[(i + 1) % n][1] - r[(i + 1) % n][0] * r[i][1]).sum::<f64>() / 2.0
+}
+
 /// Land from coastlines in the box, joining ends inside the box closer than `gap`; with the number
 /// of ends left inside the box (taken out to its edge, which can be wrong).
 pub fn land_counted(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, usize) {
