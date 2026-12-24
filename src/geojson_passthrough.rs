@@ -1,22 +1,52 @@
 //! Opt-in GeoJSON Lines profile with input-defined tile layers and scalar attributes.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use cosmotiler::core::bundle::{self, BundleSpec, FaceWriters};
 use cosmotiler::core::projection::TileProjection;
-use cosmotiler::vector::props::{Props, Val};
+use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::Class;
 use cosmotiler::vector::sources::{geojson, osm::Feature};
 use cosmotiler::vector::spill::Spill;
-use cosmotiler::vector::tiler::{self, MltProfile, TileFeature};
+use cosmotiler::vector::tiler::{self, MltProfile, Piece, TileFeature};
 use mlt_core::{LayerWriter, PropKind};
+use rayon::prelude::*;
 use serde_json::Value;
 
-type Attributes = BTreeMap<String, Val>;
+type Attributes = Vec<(usize, Scalar)>;
+
+enum Scalar {
+    String(Arc<str>),
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+}
+
+const FEATURES_PER_BATCH: usize = 512;
+
+#[derive(Default)]
+struct PropertyNames {
+    lookup: HashMap<Arc<str>, usize>,
+    by_id: Vec<Arc<str>>,
+}
+
+impl PropertyNames {
+    fn id(&mut self, name: &str) -> usize {
+        if let Some(&id) = self.lookup.get(name) {
+            return id;
+        }
+        let id = self.by_id.len();
+        let name = Arc::<str>::from(name);
+        self.by_id.push(Arc::clone(&name));
+        self.lookup.insert(name, id);
+        id
+    }
+}
 
 pub struct Options<'a> {
     pub orders: RangeInclusive<u8>,
@@ -44,6 +74,9 @@ pub fn run(
     let mut layer_ids = BTreeMap::new();
     // Property values are owned by the run. Piece IDs refer to this table even after spill.
     let mut attributes = Vec::new();
+    let mut property_names = PropertyNames::default();
+    let mut strings = HashSet::new();
+    let mut batch = Vec::with_capacity(FEATURES_PER_BATCH);
     for (index, line) in BufReader::new(File::open(input)?).lines().enumerate() {
         let line = line?;
         let line = line.trim_start_matches('\u{1e}').trim();
@@ -92,8 +125,9 @@ pub fn run(
                 .filter(|(_, value)| !value.is_null())
                 .map(|(name, value)| {
                     Ok((
-                        name.clone(),
-                        scalar(value).with_context(|| format!("property {name:?}"))?,
+                        property_names.id(name),
+                        scalar(value, &mut strings)
+                            .with_context(|| format!("property {name:?}"))?,
                     ))
                 })
                 .collect::<Result<Attributes>>()?;
@@ -111,26 +145,25 @@ pub fn run(
                 max,
                 min_px: None,
             };
-            for geom in geoms {
-                let (projected, _) = tiler::project_one_with(
-                    projection,
-                    &Feature {
+            batch.extend(geoms.into_iter().map(|geom| {
+                (
+                    id,
+                    Feature {
                         class: class.clone(),
                         geom,
                     },
-                    id,
-                );
-                for fragment in &projected {
-                    spill.add(
-                        tiler::pieces_of(fragment, *options.orders.start(), *options.orders.end())
-                            .collect(),
-                    )?;
-                }
-            }
+                )
+            }));
             Ok(())
         };
         add().with_context(|| format!("{}:{}", input.display(), index + 1))?;
+        if batch.len() >= FEATURES_PER_BATCH {
+            flush_batch(projection, &mut batch, &options.orders, &mut spill)?;
+        }
     }
+    flush_batch(projection, &mut batch, &options.orders, &mut spill)?;
+    drop(strings);
+    drop(property_names.lookup);
 
     let names = layers.iter().map(String::as_str).collect::<Vec<_>>();
     let spec = BundleSpec::vector_mlt_layers(
@@ -146,10 +179,25 @@ pub fn run(
         for (key, feature) in bucket.read()? {
             tiles.entry(key).or_insert_with(Vec::new).push(feature);
         }
-        for ((order, face, ix, iy), features) in tiles {
-            let bytes = encode_tile(&features, &attributes, &layers, options.profile)
-                .with_context(|| format!("face {face}, order {order}, cell {ix}/{iy}"))?;
-            writer.add(face, order, ix, iy, &bundle::gzip(&bytes)?)?;
+        let tiles = tiles.into_iter().collect::<Vec<_>>();
+        for group in tiles.chunks(512) {
+            let encoded = group
+                .par_iter()
+                .map(|&((order, face, ix, iy), ref features)| {
+                    let bytes = encode_tile(
+                        features,
+                        &attributes,
+                        &property_names.by_id,
+                        &layers,
+                        options.profile,
+                    )
+                    .with_context(|| format!("face {face}, order {order}, cell {ix}/{iy}"))?;
+                    bundle::gzip(&bytes)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for (&((order, face, ix, iy), _), bytes) in group.iter().zip(encoded) {
+                writer.add(face, order, ix, iy, &bytes)?;
+            }
         }
     }
     bundle::write_index_with_spec(
@@ -158,6 +206,32 @@ pub fn run(
         &spec,
         &input.display().to_string(),
     )
+}
+
+fn flush_batch(
+    projection: &dyn TileProjection,
+    batch: &mut Vec<(u32, Feature)>,
+    orders: &RangeInclusive<u8>,
+    spill: &mut Spill,
+) -> Result<()> {
+    let blocks = batch
+        .par_chunks(64)
+        .map(|features| {
+            let mut pieces = Vec::<Piece>::new();
+            for (id, feature) in features {
+                let (projected, _) = tiler::project_one_with(projection, feature, *id);
+                for fragment in &projected {
+                    pieces.extend(tiler::pieces_of(fragment, *orders.start(), *orders.end()));
+                }
+            }
+            pieces
+        })
+        .collect::<Vec<_>>();
+    for block in blocks {
+        spill.add(block)?;
+    }
+    batch.clear();
+    Ok(())
 }
 
 fn order(value: Option<&Value>, name: &str, default: u8) -> Result<u8> {
@@ -171,28 +245,38 @@ fn order(value: Option<&Value>, name: &str, default: u8) -> Result<u8> {
     }
 }
 
-fn scalar(value: &Value) -> Result<Val> {
+fn scalar(value: &Value, strings: &mut HashSet<Arc<str>>) -> Result<Scalar> {
     Ok(match value {
-        Value::String(value) => Val::from(value.as_str()),
-        Value::Bool(value) => Val::Bool(*value),
-        Value::Number(value) if value.is_i64() => Val::Int(value.as_i64().unwrap()),
-        Value::Number(value) if value.is_f64() => Val::Float(value.as_f64().unwrap()),
+        Value::String(value) => {
+            let value = if let Some(interned) = strings.get(value.as_str()) {
+                Arc::clone(interned)
+            } else {
+                let value = Arc::<str>::from(value.as_str());
+                strings.insert(Arc::clone(&value));
+                value
+            };
+            Scalar::String(value)
+        }
+        Value::Bool(value) => Scalar::Bool(*value),
+        Value::Number(value) if value.is_i64() => Scalar::Int(value.as_i64().unwrap()),
+        Value::Number(value) if value.is_f64() => Scalar::Float(value.as_f64().unwrap()),
         _ => bail!("expected a string, boolean, signed 64-bit integer, or floating-point number"),
     })
 }
 
-fn kind(value: &Val) -> PropKind {
+fn kind(value: &Scalar) -> PropKind {
     match value {
-        Val::Str(_) => PropKind::Str,
-        Val::Bool(_) => PropKind::Bool,
-        Val::Int(_) => PropKind::I64,
-        Val::Float(_) => PropKind::F64,
+        Scalar::String(_) => PropKind::Str,
+        Scalar::Bool(_) => PropKind::Bool,
+        Scalar::Int(_) => PropKind::I64,
+        Scalar::Float(_) => PropKind::F64,
     }
 }
 
 fn encode_tile(
     features: &[TileFeature],
     attributes: &[Attributes],
+    property_names: &[Arc<str>],
     layers: &[String],
     profile: MltProfile,
 ) -> Result<Vec<u8>> {
@@ -205,12 +289,13 @@ fn encode_tile(
         let mut writer = LayerWriter::new(&layers[usize::from(layer)], tiler::EXTENT as u32)?;
         let mut columns = BTreeMap::new();
         for feature in &features {
-            for (name, value) in &attributes[feature.props as usize] {
+            for (key, value) in &attributes[feature.props as usize] {
                 let ty = kind(value);
-                match columns.get(name) {
+                let name = &property_names[*key];
+                match columns.get(key) {
                     Some(&(_, old)) => ensure!(old == ty, "mixed types in column {name:?}"),
                     None => {
-                        columns.insert(name, (writer.add_property(name, ty)?, ty));
+                        columns.insert(*key, (writer.add_property(name.as_ref(), ty)?, ty));
                     }
                 }
             }
@@ -218,13 +303,13 @@ fn encode_tile(
         for feature in features {
             let mut output = writer.feature(feature.geom.geometry_type());
             feature.geom.write_geometry(&mut output)?;
-            for (name, value) in &attributes[feature.props as usize] {
-                let (column, _) = columns[name];
+            for (key, value) in &attributes[feature.props as usize] {
+                let (column, _) = columns[key];
                 match value {
-                    Val::Str(value) => output.property(column, &**value)?,
-                    Val::Bool(value) => output.property(column, *value)?,
-                    Val::Int(value) => output.property(column, *value)?,
-                    Val::Float(value) => output.property(column, *value)?,
+                    Scalar::String(value) => output.property(column, &**value)?,
+                    Scalar::Bool(value) => output.property(column, *value)?,
+                    Scalar::Int(value) => output.property(column, *value)?,
+                    Scalar::Float(value) => output.property(column, *value)?,
                 };
             }
             output.finish()?;
