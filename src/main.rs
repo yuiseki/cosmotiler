@@ -212,7 +212,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(d)?;
         }
-    } else {
+    } else if !geojson_passthrough {
         std::fs::create_dir_all(&out)?;
     }
 
@@ -231,6 +231,11 @@ fn run_vector(args: &[String]) -> Result<()> {
     if geojson_passthrough {
         if mercator || !is_geojson || schema_opt.is_some() || kind_opt.is_some() {
             bail!("--geojson-passthrough requires GeoJSON and HEALPix, with no --schema or --kind");
+        }
+        if natural_earth.is_some() || landcover.is_some() || water_polygons.is_some()
+            || lake_centerlines.is_some() || qrank.is_some()
+        {
+            bail!("--geojson-passthrough does not take schema-specific auxiliary data");
         }
         return geojson_passthrough::run(
             &input, &out, &cache, proj, spill,

@@ -113,3 +113,36 @@ fn keeps_custom_layers_and_attributes_only_in_selected_orders() {
         ])
     );
 }
+
+#[test]
+fn invalid_attributes_leave_no_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("invalid.geojsonl");
+    let output = dir.path().join("bundle");
+    let point = json!({"type": "Point", "coordinates": [24.735, 59.436]});
+    let records = [
+        json!({"type": "Feature", "geometry": point, "properties": {"check": 5}}),
+        json!({"type": "Feature", "geometry": point, "properties": {"check": "five"}}),
+    ];
+    std::fs::write(&input, format!("{}\n{}\n", records[0], records[1])).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
+        .arg("vector")
+        .arg(&input)
+        .arg(&output)
+        .args([
+            "--geojson-passthrough",
+            "--projection",
+            "healpix",
+            "--min-order",
+            "11",
+            "--max-order",
+            "11",
+            "--cache",
+        ])
+        .arg(dir.path().join("cache"))
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("mixed types"));
+    assert!(!output.exists());
+}

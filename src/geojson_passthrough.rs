@@ -1,5 +1,5 @@
 //! Opt-in GeoJSON Lines profile with input-defined tile layers and scalar attributes.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::ops::RangeInclusive;
@@ -7,6 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
+
+mod attribute_spool;
+use attribute_spool::AttributeSpool;
 use cosmotiler::core::bundle::{self, BundleSpec, FaceWriters};
 use cosmotiler::core::projection::TileProjection;
 use cosmotiler::vector::props::Props;
@@ -21,7 +24,7 @@ use serde_json::Value;
 type Attributes = Vec<(usize, Scalar)>;
 
 enum Scalar {
-    String(Arc<str>),
+    String(Box<str>),
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -70,12 +73,25 @@ pub fn run(
         ),
         "--geojson-passthrough currently accepts .geojsonl or .ndjson"
     );
+    ensure!(
+        !output.try_exists()?,
+        "output already exists: {}",
+        output.display()
+    );
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".geojson-")
+        .tempdir_in(parent)?;
+
     let mut layers = Vec::new();
     let mut layer_ids = BTreeMap::new();
-    // Property values are owned by the run. Piece IDs refer to this table even after spill.
-    let mut attributes = Vec::new();
+    // Piece IDs address a scratch file. Only properties needed by the current bucket are loaded.
+    let mut attributes = AttributeSpool::new(cache)?;
     let mut property_names = PropertyNames::default();
-    let mut strings = HashSet::new();
     let mut batch = Vec::with_capacity(FEATURES_PER_BATCH);
     for (index, line) in BufReader::new(File::open(input)?).lines().enumerate() {
         let line = line?;
@@ -109,7 +125,9 @@ pub fn run(
             let name = match props.get("layer") {
                 None | Some(Value::Null) => options.default_layer,
                 Some(Value::String(name)) if !name.is_empty() => name,
-                _ => bail!("layer must be a non-empty string"),
+                Some(Value::String(_)) => bail!("layer name must not be empty"),
+                // A numeric layer can carry stacking information in source data.
+                Some(_) => options.default_layer,
             };
             let layer = match layer_ids.get(name) {
                 Some(&layer) => layer,
@@ -126,8 +144,7 @@ pub fn run(
                 .map(|(name, value)| {
                     Ok((
                         property_names.id(name),
-                        scalar(value, &mut strings)
-                            .with_context(|| format!("property {name:?}"))?,
+                        scalar(value).with_context(|| format!("property {name:?}"))?,
                     ))
                 })
                 .collect::<Result<Attributes>>()?;
@@ -136,8 +153,7 @@ pub fn run(
                 .map(geojson::parse_geometry)
                 .unwrap_or_default();
             ensure!(!geoms.is_empty(), "missing or unsupported geometry");
-            let id = u32::try_from(attributes.len()).context("too many input features")?;
-            attributes.push(values);
+            let id = attributes.append(&values)?;
             let class = Class {
                 layer,
                 props: Props::new(),
@@ -162,7 +178,7 @@ pub fn run(
         }
     }
     flush_batch(projection, &mut batch, &options.orders, &mut spill)?;
-    drop(strings);
+    attributes.finish_writing()?;
     drop(property_names.lookup);
 
     let names = layers.iter().map(String::as_str).collect::<Vec<_>>();
@@ -173,10 +189,24 @@ pub fn run(
         &names,
     )
     .with_projection(projection);
-    let mut writer = FaceWriters::with_spec(output, cache, spec.clone())?;
+    let mut writer = FaceWriters::with_spec(staging.path(), cache, spec.clone())?;
     for bucket in spill.finish()?.iter() {
+        let pieces = bucket.read()?;
+        let mut ids = pieces
+            .iter()
+            .map(|(_, feature)| feature.props)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut bucket_attributes = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            bucket_attributes.push(attributes.read(id)?);
+        }
         let mut tiles = BTreeMap::new();
-        for (key, feature) in bucket.read()? {
+        for (key, mut feature) in pieces {
+            feature.props = ids
+                .binary_search(&feature.props)
+                .expect("bucket property ID") as u32;
             tiles.entry(key).or_insert_with(Vec::new).push(feature);
         }
         let tiles = tiles.into_iter().collect::<Vec<_>>();
@@ -186,7 +216,7 @@ pub fn run(
                 .map(|&((order, face, ix, iy), ref features)| {
                     let bytes = encode_tile(
                         features,
-                        &attributes,
+                        &bucket_attributes,
                         &property_names.by_id,
                         &layers,
                         options.profile,
@@ -201,11 +231,26 @@ pub fn run(
         }
     }
     bundle::write_index_with_spec(
-        output,
+        staging.path(),
         &writer.finish()?,
         &spec,
-        &input.display().to_string(),
-    )
+        &source_name(input),
+    )?;
+    ensure!(
+        !output.try_exists()?,
+        "output already exists: {}",
+        output.display()
+    );
+    std::fs::rename(staging.path(), output)?;
+    Ok(())
+}
+
+fn source_name(input: &Path) -> String {
+    input
+        .file_name()
+        .unwrap_or(input.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn flush_batch(
@@ -245,18 +290,9 @@ fn order(value: Option<&Value>, name: &str, default: u8) -> Result<u8> {
     }
 }
 
-fn scalar(value: &Value, strings: &mut HashSet<Arc<str>>) -> Result<Scalar> {
+fn scalar(value: &Value) -> Result<Scalar> {
     Ok(match value {
-        Value::String(value) => {
-            let value = if let Some(interned) = strings.get(value.as_str()) {
-                Arc::clone(interned)
-            } else {
-                let value = Arc::<str>::from(value.as_str());
-                strings.insert(Arc::clone(&value));
-                value
-            };
-            Scalar::String(value)
-        }
+        Value::String(value) => Scalar::String(value.as_str().into()),
         Value::Bool(value) => Scalar::Bool(*value),
         Value::Number(value) if value.is_i64() => Scalar::Int(value.as_i64().unwrap()),
         Value::Number(value) if value.is_f64() => Scalar::Float(value.as_f64().unwrap()),
