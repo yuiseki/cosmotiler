@@ -605,7 +605,11 @@ impl PropsInterner {
         self.table.is_empty()
     }
 
-    pub fn into_table(self) -> PropsTable {
+    pub fn into_table(mut self) -> PropsTable {
+        drop(self.slots);
+        drop(self.scratch);
+        self.table.bytes.shrink_to_fit();
+        self.table.starts.shrink_to_fit();
         self.table
     }
 

@@ -386,11 +386,12 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
             Ok((writers, tiles, features, d_add))
         });
-        // Process huge buckets (>= 64 MB) one at a time on the outer loop with a 1-bucket
-        // read-ahead thread so all Rayon workers collaborate on their inner `group_vec` +
-        // `tiles.into_par_iter()` while keeping peak RSS bounded on large extracts (US/Planet).
-        // Remaining buckets (< 64 MB) fan out with `with_max_len(1)` for even load balancing.
-        let (big, small): (Vec<_>, Vec<_>) = list.iter().copied().partition(|b| b.bytes() >= (64 << 20));
+        // Process huge buckets one at a time on the outer loop with a 1-bucket read-ahead thread
+        // so all Rayon workers collaborate on their inner `group_vec` + `tiles.into_par_iter()`
+        // while keeping peak RSS bounded on large extracts (US/Planet). Scale the threshold with
+        // thread count so concurrent smaller buckets stay within ~128 MB raw (~0.6-1 GB expanded).
+        let big_threshold = ((128usize << 20) / rayon::current_num_threads().max(1)).clamp(8 << 20, 32 << 20) as u64;
+        let (big, small): (Vec<_>, Vec<_>) = list.iter().copied().partition(|b| b.bytes() >= big_threshold);
         let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, mut raw: Vec<tiler::Piece>| -> Result<()> {
             if mercator {
                 if let Some(cb) = clip_bounds {
@@ -542,15 +543,18 @@ fn run_vector(args: &[String]) -> Result<()> {
     })?;
     let d_par_stage = t_par.elapsed();
     let scratch_dedup_hits = writers.scratch_dedup_hits();
+    let n_buckets = list.len();
+    let t_bf = Instant::now();
+    // Free props and spill buckets before `writers.finish()` so sorting and archiving tiles
+    // have maximum headroom on large extracts (US/Planet).
+    drop(list);
+    drop(buckets);
+    drop(props);
+    let d_buckets_free = t_bf.elapsed();
     eprintln!("tiles encoded {}", cosmotiler::mem());
     let t_wf = Instant::now();
     let summary = writers.finish()?;
     let d_writers_finish = t_wf.elapsed();
-    let n_buckets = list.len();
-    let t_bf = Instant::now();
-    drop(list);
-    drop(buckets);
-    let d_buckets_free = t_bf.elapsed();
     eprintln!(
         "group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}",
         n_buckets,
