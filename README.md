@@ -65,18 +65,18 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **34.8 s** | 4 min 02 s | **6.95x faster** | 364 MB / 369 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **2 min 47 s** | 15 min 13 s | **5.46x faster** | 2.19 GB / 2.22 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **30.5 s** | 4 min 02 s | **7.94x faster** | 364 MB / 369 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **2 min 30 s** | 15 min 13 s | **6.09x faster** | 2.19 GB / 2.22 GB |
 
 <details>
 <summary>Detailed comparison (CPU time, tile counts & hardware caps)</summary>
 
 | Dataset | Threads / RAM cap | Cosmotiler CPU | Planetiler CPU | CPU Efficiency | Tile counts (Cosmotiler / Planetiler) |
 |---|---|---|---|---|---|
-| **Kanto** | 8t / 8 GB | **2 min 56 s** | 17 min 57 s | **6.12x less CPU** | 5,035,148 / 5,035,148 tiles |
-| **Japan** | 8t / 8 GB | **14 min 59 s** | 1 h 29 min 04 s | **5.94x less CPU** | 10,997,053 / 10,997,053 tiles |
+| **Kanto** | 8t / 8 GB | **2 min 58 s** | 17 min 57 s | **6.06x less CPU** | 5,035,148 / 5,035,148 tiles |
+| **Japan** | 8t / 8 GB | **15 min 04 s** | 1 h 29 min 04 s | **5.91x less CPU** | 10,997,053 / 10,997,053 tiles |
 
-- At `f531aaa`: 2.03 GiB and 3.50 GiB peak RSS. Planet has not been built in this schema.
+- At `df4c892`: 2.90 GiB and 3.58 GiB peak RSS. Planet has not been built in this schema.
 
 </details>
 
