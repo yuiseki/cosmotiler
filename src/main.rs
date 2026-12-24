@@ -26,6 +26,8 @@ use cosmotiler::vector::sources::{geojson, osm};
 use cosmotiler::vector::tiler::{self, TileFeature, TileGeom};
 use rayon::prelude::*;
 
+mod geojson_passthrough;
+
 // glibc's malloc kept gigabytes of freed memory in its per-thread arenas after the read.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -112,7 +114,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -139,6 +141,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut ellipsoid: Option<String> = None;
     let mut mlt_profile = tiler::MltProfile::default();
     let mut schema_opt: Option<&'static dyn Schema> = None;
+    let mut geojson_passthrough = false;
     let mut spill_memory = 0usize;
     let mut natural_earth: Option<String> = None;
     let mut landcover: Option<String> = None;
@@ -161,6 +164,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--water-polygons" => { water_polygons = Some(args.get(i + 1).context("--water-polygons FILE.parquet|none")?.clone()); i += 1; }
             "--lake-centerlines" => { lake_centerlines = Some(args.get(i + 1).context("--lake-centerlines FILE.parquet|none")?.clone()); i += 1; }
             "--qrank" => { qrank = Some(args.get(i + 1).context("--qrank qrank.csv.gz|none")?.clone()); i += 1; }
+            "--geojson-passthrough" => { geojson_passthrough = true; }
             "--schema" => {
                 let name = args.get(i + 1).context("--schema NAME")?;
                 let known = || schemas::all().iter().map(|s| s.name()).collect::<Vec<_>>().join(", ");
@@ -191,7 +195,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -224,6 +228,20 @@ fn run_vector(args: &[String]) -> Result<()> {
     let t_total = Instant::now();
     let t = Instant::now();
     let mut spill = if spill_memory > 0 { Spill::in_memory(&cache, spill_memory)? } else { Spill::create(&cache)? };
+    if geojson_passthrough {
+        if mercator || !is_geojson || schema_opt.is_some() || kind_opt.is_some() {
+            bail!("--geojson-passthrough requires GeoJSON and HEALPix, with no --schema or --kind");
+        }
+        return geojson_passthrough::run(
+            &input, &out, &cache, proj, spill,
+            geojson_passthrough::Options {
+                orders: min..=max,
+                default_layer: layer_opt.as_deref().unwrap_or("features"),
+                attribution,
+                profile: mlt_profile,
+            },
+        );
+    }
     let d_spill_create = t.elapsed();
     let mut osm_timings: Option<osm::Timings> = None;
     let mut clip_bounds: Option<[f64; 4]> = None;
