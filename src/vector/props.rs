@@ -578,9 +578,13 @@ const EMPTY_SLOT: u32 = u32::MAX;
 
 fn hash(bytes: &[u8]) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+    let mut chunks = bytes.chunks_exact(8);
+    for c in chunks.by_ref() {
+        let v = u64::from_ne_bytes(c.try_into().unwrap());
+        h = (h ^ v).wrapping_mul(0x517cc1b727220a95);
+    }
+    for &b in chunks.remainder() {
+        h = (h ^ b as u64).wrapping_mul(0x517cc1b727220a95);
     }
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51afd7ed558ccd);

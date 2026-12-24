@@ -1294,7 +1294,7 @@ pub fn read_schema_with_ocean(
         };
         let any_coast = any_coast || !water.is_empty();
         if let Some(class) = schema.land() {
-            for poly in land {
+            for poly in crate::coast::split_on_tiles(land, &b, OCEAN_PIECE_POINTS) {
                 fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
             }
         }
@@ -1323,25 +1323,53 @@ pub fn read_schema_with_ocean(
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();
         let spilled_before = stats.timings.late_spill;
-        let chunks: Vec<&[Feature]> = coast_feats.chunks(32).collect();
-        // A few chunks at a time, spilled before the next: the ocean of the planet has hundreds of
-        // millions of tile pieces.
-        for batch in chunks.chunks(rayon::current_num_threads().max(1)) {
-            let outs: Vec<BlockOut> = batch
-                .par_iter()
-                .map(|fs| {
-                    let mut o = BlockOut::default();
-                    cut_features(schema, proj, fs, min, max, &mut o);
-                    o
-                })
-                .collect();
-            let t_ls = Instant::now();
-            for o in outs {
-                stats.across_faces += o.across_faces;
-                intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+        let chunks: Vec<&[Feature]> = coast_feats.chunks(8).collect();
+        // Overlap `cut_features` with `intern_and_spill` on a dedicated spill thread so large
+        // land/ocean sets (US/Planet) do not stall all workers between batches.
+        interner = std::thread::scope(|sc| -> Result<PropsInterner> {
+            let (ctx, crx) = sync_channel::<Vec<BlockOut>>(2);
+            let spill_to = &mut *out;
+            let mut interner = interner;
+            let spill_h = sc.spawn(move || -> Result<PropsInterner> {
+                for outs in crx {
+                    for o in outs {
+                        intern_and_spill(&mut interner, o.pieces, o.props, spill_to)?;
+                    }
+                }
+                Ok(interner)
+            });
+            let mut ctx = Some(ctx);
+            let mut spill_h = Some(spill_h);
+            for batch in chunks.chunks(rayon::current_num_threads().max(1) * 2) {
+                let outs: Vec<BlockOut> = batch
+                    .par_iter()
+                    .map(|fs| {
+                        let mut o = BlockOut::default();
+                        cut_features(schema, proj, fs, min, max, &mut o);
+                        o
+                    })
+                    .collect();
+                let t_ls = Instant::now();
+                for o in &outs {
+                    stats.across_faces += o.across_faces;
+                }
+                if ctx.as_ref().unwrap().send(outs).is_err() {
+                    return Err(match joined(spill_h.take().unwrap()) {
+                        Err(e) => e,
+                        Ok(_) => anyhow::anyhow!("the coast spill thread stopped"),
+                    });
+                }
+                stats.timings.late_spill += t_ls.elapsed();
             }
+            let t_ls = Instant::now();
+            drop(ctx.take());
+            let interner = match spill_h.take() {
+                Some(h) => joined(h),
+                None => Err(anyhow::anyhow!("the coast spill thread stopped")),
+            };
             stats.timings.late_spill += t_ls.elapsed();
-        }
+            interner
+        })?;
         stats.timings.late_cut += t_lc.elapsed().saturating_sub(stats.timings.late_spill - spilled_before);
     }
     let t_pt = Instant::now();
