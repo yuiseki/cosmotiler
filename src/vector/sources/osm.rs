@@ -23,7 +23,7 @@ use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
 use crate::schema::{Draw, Drawn, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
 use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
-use crate::tiler::{Piece, pieces_of_buffered_by, project_one_with};
+use crate::tiler::Piece;
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -645,6 +645,9 @@ struct BlockOut {
 fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     let mut seen: HashMap<&Props, u32> = HashMap::new();
     let mut few_of: HashMap<u32, Option<(usize, u8, u8, fn(u8) -> f64, u32)>> = HashMap::new();
+    let mut ffs = Vec::with_capacity(2);
+    let mut simp_buf = Vec::with_capacity(64);
+    let buffers = proj.buffers_tiles();
     for f in features {
         let id = match seen.get(&f.class.props) {
             Some(&id) => id,
@@ -655,9 +658,7 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
                 id
             }
         };
-        let (ffs, across) = project_one_with(proj, f, id);
-        o.across_faces += across;
-        let buffers = proj.buffers_tiles();
+        o.across_faces += crate::tiler::project_one_into(proj, f, id, &mut ffs);
         // Where the schema tells polygons of few points apart: the properties their pieces carry.
         let few = match f.geom {
             Geom::Area(_) => *few_of.entry(id).or_insert_with(|| {
@@ -675,7 +676,7 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
                 crate::tiler::FaceGeom::Lines(_) => Drawn::Line,
                 crate::tiler::FaceGeom::Polygons(_) => Drawn::Polygon,
             };
-            o.pieces.extend(pieces_of_buffered_by(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }));
+            crate::tiler::pieces_of_buffered_into(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }, &mut simp_buf, &mut o.pieces);
         }
         if let Some((below, lo, hi, tolerance_px, few_id)) = few
             && o.pieces.len() > from

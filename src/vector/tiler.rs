@@ -36,7 +36,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{GeometryType, LayerWriter, PropKind};
 
-use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_scaled};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup};
@@ -102,6 +102,13 @@ pub fn project_one(f: &Feature, id: u32) -> (Vec<FaceFeature>, u64) {
 /// A feature to the faces of the given projection; the count of polygons cut across faces.
 pub fn project_one_with(proj: &dyn TileProjection, f: &Feature, id: u32) -> (Vec<FaceFeature>, u64) {
     let mut out = vec![];
+    let across = project_one_into(proj, f, id, &mut out);
+    (out, across)
+}
+
+/// Same as [`project_one_with`], reusing `out` to avoid per-feature `Vec` allocations.
+pub fn project_one_into(proj: &dyn TileProjection, f: &Feature, id: u32, out: &mut Vec<FaceFeature>) -> u64 {
+    out.clear();
     let mut across = 0;
     let (layer, min, max) = (f.class.layer, f.class.min, f.class.max);
     let mut push = |face: u8, geom: FaceGeom| out.push(FaceFeature { face, layer, props: id, min, max, geom });
@@ -158,7 +165,7 @@ pub fn project_one_with(proj: &dyn TileProjection, f: &Feature, id: u32) -> (Vec
             }
         }
     }
-    (out, across)
+    across
 }
 
 /// A tile of a projection of one face (Web Mercator) as XYZ: the row counted from the top, and
@@ -274,6 +281,178 @@ pub fn pieces_of_buffered_by<'a>(f: &'a FaceFeature, min_order: u8, max_order: u
     })
 }
 
+/// Same as [`pieces_of_buffered_by`], appending directly into `out` while hoisting `bbox` out of
+/// the zoom loop and reusing `simp_buf` for single-part ways.
+pub fn pieces_of_buffered_into(
+    f: &FaceFeature,
+    min_order: u8,
+    max_order: u8,
+    min_px: Option<&'static [(u8, f64)]>,
+    buffer_px: impl Fn(u8) -> f64,
+    simp_buf: &mut Vec<Pt>,
+    out: &mut Vec<Piece>,
+) {
+    let lo = f.min.max(min_order);
+    let hi = f.max.min(max_order);
+    if lo > hi {
+        return;
+    }
+    match &f.geom {
+        FaceGeom::Point(p) => {
+            for k in lo..=hi {
+                let m = buffer_px(k) * EXTENT / 256.0;
+                let s = (1u64 << k) as f64 * EXTENT;
+                let last = (1u32 << k) - 1;
+                let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
+                let q = [p[0] * s, p[1] * s];
+                for iy in tile_of(q[1] - m)..=tile_of(q[1] + m) {
+                    for ix in tile_of(q[0] - m)..=tile_of(q[0] + m) {
+                        let g = [round(q[0] - ix as f64 * EXTENT), round(q[1] - iy as f64 * EXTENT)];
+                        out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Point(g) }));
+                    }
+                }
+            }
+        }
+        FaceGeom::Lines(lines) if lines.len() == 1 => {
+            let raw = &lines[0];
+            let Some(fb) = bbox(raw) else { return };
+            let fb_span = (fb.x1 - fb.x0).max(fb.y1 - fb.y0);
+            for k in lo..=hi {
+                let m = buffer_px(k) * EXTENT / 256.0;
+                let min_length = match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
+                    Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
+                    None => None,
+                };
+                let s = (1u64 << k) as f64 * EXTENT;
+                if min_length.is_none() && fb_span * s < 1.0 {
+                    continue;
+                }
+                simplify_scaled_into(raw, s, SIMPLIFY_PX, simp_buf);
+                let Some(b) = bbox(simp_buf) else { continue };
+                match min_length {
+                    None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => continue,
+                    Some(ml) if ml > 0.0 && simp_buf.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum::<f64>() < ml => continue,
+                    _ => {}
+                }
+                let last = (1u32 << k) - 1;
+                let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
+                let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
+                let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
+                if ix0 == ix1 && iy0 == iy1 {
+                    let r = tile_rect(ix0, iy0);
+                    if b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1 {
+                        let q = quantize(simp_buf, ix0, iy0);
+                        if q.len() >= 2 {
+                            out.push(((k, f.face, ix0, iy0), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Lines(vec![q]) }));
+                        }
+                        continue;
+                    }
+                }
+                for iy in iy0..=iy1 {
+                    for ix in ix0..=ix1 {
+                        let r = tile_rect_m(ix, iy, m);
+                        let mut ls = vec![];
+                        for piece in clip_line(simp_buf, &r) {
+                            let q = quantize(&piece, ix, iy);
+                            if q.len() >= 2 {
+                                ls.push(q);
+                            }
+                        }
+                        if !ls.is_empty() {
+                            out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Lines(ls) }));
+                        }
+                    }
+                }
+            }
+        }
+        FaceGeom::Polygons(polys) if polys.len() == 1 => {
+            let (outer, holes) = &polys[0];
+            let Some(fb) = bbox(outer) else { return };
+            let fb_area = (fb.x1 - fb.x0) * (fb.y1 - fb.y0);
+            for k in lo..=hi {
+                let s = (1u64 << k) as f64 * EXTENT;
+                let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
+                if fb_area * s * s < min_area {
+                    continue;
+                }
+                simplify_scaled_into(outer, s, SIMPLIFY_PX, simp_buf);
+                if simp_buf.len() < 4 {
+                    continue;
+                }
+                let o_area = signed_area(simp_buf);
+                if o_area.abs() < min_area {
+                    continue;
+                }
+                let m = buffer_px(k) * EXTENT / 256.0;
+                let mut hs: Vec<Vec<Pt>> = Vec::new();
+                let mut hs_area = 0.0f64;
+                let mut all_holes_neg = true;
+                for h in holes {
+                    let Some(hfb) = bbox(h) else { continue };
+                    if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
+                        continue;
+                    }
+                    let sh = simplify_scaled(h, s, SIMPLIFY_PX);
+                    if sh.len() < 4 {
+                        continue;
+                    }
+                    let ha = signed_area(&sh);
+                    if ha.abs() >= min_area {
+                        if ha >= 0.0 {
+                            all_holes_neg = false;
+                        }
+                        hs_area += ha;
+                        hs.push(sh);
+                    }
+                }
+                let Some(b) = bbox(simp_buf) else { continue };
+                let last = (1u32 << k) - 1;
+                let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
+                let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
+                let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
+                if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
+                    let r = tile_rect(ix0, iy0);
+                    if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
+                        && hs.iter().all(|h| bbox(h).is_some_and(|hb| hb.x0 > r.x0 && hb.x1 < r.x1 && hb.y0 > r.y0 && hb.y1 < r.y1))
+                    {
+                        let co = quantize_ring(simp_buf, ix0, iy0);
+                        if !co.is_empty() {
+                            let mut rings = Vec::with_capacity(1 + hs.len());
+                            rings.push(co);
+                            for h in &hs {
+                                let ch = quantize_ring(h, ix0, iy0);
+                                if !ch.is_empty() {
+                                    rings.push(ch);
+                                }
+                            }
+                            out.push(((k, f.face, ix0, iy0), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Polygons(vec![rings]) }));
+                        }
+                        continue;
+                    }
+                }
+                let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
+                cut_area_with_own(k, simp_buf, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
+                for ((ix, iy), ps) in per {
+                    out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Polygons(ps) }));
+                }
+            }
+        }
+        _ => {
+            for k in lo..=hi {
+                let buffer = buffer_px(k) * EXTENT / 256.0;
+                let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
+                let min_length = match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
+                    Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
+                    None => None,
+                };
+                for (key, geom) in cut_buffered(f, k, min_area, min_length, buffer) {
+                    out.push((key, TileFeature { layer: f.layer, props: f.props, geom }));
+                }
+            }
+        }
+    }
+}
+
 /// Pieces to tiles: properties as written at each Norder, pieces of a tile together and merged.
 pub fn group<P: PropsLookup + ?Sized>(pieces: Vec<Piece>, props: &P) -> Tiled {
     let (groups, table) = group_vec(pieces, props);
@@ -351,7 +530,7 @@ pub fn join_lines(ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
         return ls;
     }
     let mut ls: Vec<Option<Vec<[i32; 2]>>> = ls.into_iter().map(Some).collect();
-    let mut starts: HashMap<[i32; 2], Vec<usize>> = HashMap::new();
+    let mut starts: FastMap<[i32; 2], Vec<usize>> = FastMap::with_capacity_and_hasher(ls.len(), Default::default());
     let mut has_pred = vec![false; ls.len()];
     for (i, l) in ls.iter().enumerate() {
         starts.entry(l.as_ref().unwrap()[0]).or_default().push(i);

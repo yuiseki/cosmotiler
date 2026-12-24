@@ -333,6 +333,7 @@ struct OffsetEdge {
     b: IntPoint<i32>,
     ux: f64,
     uy: f64,
+    len: f64,
     a_top: IntPoint<i32>,
     b_top: IntPoint<i32>,
 }
@@ -349,13 +350,15 @@ fn build_offset_ring(ring: &[IntPoint<i32>], offset: i32, edges: &mut Vec<Offset
         return false;
     }
     let d = offset as f64;
+    let abs_d2 = d.abs() * 2.0;
     let mut prev_pt = ring[n - 1];
     for &cur_pt in ring {
         let vx = (cur_pt.x - prev_pt.x) as f64;
         let vy = (cur_pt.y - prev_pt.y) as f64;
         let len2 = vx * vx + vy * vy;
         if len2 > 0.0 {
-            let inv = len2.sqrt().recip();
+            let len = len2.sqrt();
+            let inv = len.recip();
             let ux = vx * inv;
             let uy = vy * inv;
             let ox = (uy * d).round() as i32;
@@ -364,6 +367,7 @@ fn build_offset_ring(ring: &[IntPoint<i32>], offset: i32, edges: &mut Vec<Offset
                 b: cur_pt,
                 ux,
                 uy,
+                len,
                 a_top: IntPoint::new(prev_pt.x.saturating_add(ox), prev_pt.y.saturating_add(oy)),
                 b_top: IntPoint::new(cur_pt.x.saturating_add(ox), cur_pt.y.saturating_add(oy)),
             });
@@ -403,9 +407,20 @@ fn build_offset_ring(ring: &[IntPoint<i32>], offset: i32, edges: &mut Vec<Offset
             }
         } else {
             all_outer = false;
-            push(prev.b_top);
-            push(prev.b);
-            push(next.a_top);
+            // For an inner corner between two sufficiently long edges meeting at a moderate angle
+            // (60°..120°, e.g. building corners when shrinking), the two offset lines intersect
+            // strictly within both segments. Emitting that single miter vertex avoids creating a
+            // 3-vertex self-intersecting loop for `Overlay` to resolve.
+            if prev.len > abs_d2 && next.len > abs_d2 && (-0.5..=0.5).contains(&dot) {
+                let denom = 1.0 + dot;
+                let mx = prev.b.x.saturating_add(((prev.uy + next.uy) * (d / denom)).round() as i32);
+                let my = prev.b.y.saturating_add(((-prev.ux - next.ux) * (d / denom)).round() as i32);
+                push(IntPoint::new(mx, my));
+            } else {
+                push(prev.b_top);
+                push(prev.b);
+                push(next.a_top);
+            }
         }
     }
     if out.len() > 1 && out.first() == out.last() {
@@ -572,6 +587,91 @@ fn merge_group_int(
     })
 }
 
+#[inline]
+fn inside_i32(r: &[[i32; 2]], p: [i32; 2]) -> bool {
+    let mut c = false;
+    let n = r.len();
+    if n < 3 {
+        return false;
+    }
+    let (px, py) = (p[0] as f64, p[1] as f64);
+    let mut a = r[n - 1];
+    for &b in r {
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let ax = a[0] as f64;
+            let ay = a[1] as f64;
+            let bx = b[0] as f64;
+            let by = b[1] as f64;
+            if px < (bx - ax) * (py - ay) / (by - ay) + ax {
+                c = !c;
+            }
+        }
+        a = b;
+    }
+    c
+}
+
+#[inline]
+fn segs_cross_i64(a: [i32; 2], b: [i32; 2], c: [i32; 2], d: [i32; 2]) -> bool {
+    let o = |p: [i32; 2], q: [i32; 2], r: [i32; 2]| {
+        (q[0] as i64 - p[0] as i64) * (r[1] as i64 - p[1] as i64) - (q[1] as i64 - p[1] as i64) * (r[0] as i64 - p[0] as i64)
+    };
+    let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
+    ((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0))
+}
+
+#[inline]
+fn seg_dist2_i32(p: [i32; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
+    let dx = (b[0] - a[0]) as f64;
+    let dy = (b[1] - a[1]) as f64;
+    let l = dx * dx + dy * dy;
+    let t = if l == 0.0 {
+        0.0
+    } else {
+        (((p[0] - a[0]) as f64 * dx + (p[1] - a[1]) as f64 * dy) / l).clamp(0.0, 1.0)
+    };
+    let x = a[0] as f64 + t * dx - p[0] as f64;
+    let y = a[1] as f64 + t * dy - p[1] as f64;
+    x * x + y * y
+}
+
+/// Zero-allocation distance test directly on tile-grid `[i32; 2]` rings for small simple polygons
+/// (no holes, <= 24 vertices each — covers >99% of buildings).
+fn within_small_i32(ra: &[[i32; 2]], ba: [i32; 4], rb: &[[i32; 2]], bb: [i32; 4], d_grid: f64) -> bool {
+    if inside_i32(ra, rb[0]) || inside_i32(rb, ra[0]) {
+        return true;
+    }
+    let d_ceil = d_grid.ceil() as i32;
+    let x0 = ba[0].max(bb[0]).saturating_sub(d_ceil);
+    let y0 = ba[1].max(bb[1]).saturating_sub(d_ceil);
+    let x1 = ba[2].min(bb[2]).saturating_add(d_ceil);
+    let y1 = ba[3].min(bb[3]).saturating_add(d_ceil);
+    let d2 = d_grid * d_grid;
+    let na = ra.len();
+    let nb = rb.len();
+    let mut pa = ra[na - 1];
+    for &qa in ra {
+        if pa != qa && pa[0].min(qa[0]) <= x1 && pa[0].max(qa[0]) >= x0 && pa[1].min(qa[1]) <= y1 && pa[1].max(qa[1]) >= y0 {
+            let mut pb = rb[nb - 1];
+            for &qb in rb {
+                if pb != qb && pb[0].min(qb[0]) <= x1 && pb[0].max(qb[0]) >= x0 && pb[1].min(qb[1]) <= y1 && pb[1].max(qb[1]) >= y0 {
+                    if segs_cross_i64(pa, qa, pb, qb)
+                        || seg_dist2_i32(pa, pb, qb) <= d2
+                        || seg_dist2_i32(qa, pb, qb) <= d2
+                        || seg_dist2_i32(pb, pa, qa) <= d2
+                        || seg_dist2_i32(qb, pa, qa) <= d2
+                    {
+                        return true;
+                    }
+                }
+                pb = qb;
+            }
+        }
+        pa = qa;
+    }
+    false
+}
+
 /// Polygons within `min_dist` of each other merged into one, then those whose outer ring is larger
 /// than `min_area` kept, with the holes larger than it (Planetiler compares holes with `min_area`
 /// too, when `min_hole_area` is above zero).
@@ -589,12 +689,13 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
     }
 
     let boxes_i: Vec<[i32; 4]> = polys.iter().map(|p| bbox_i32(&p[0])).collect();
-    let min_dist_grid = (min_dist * PX).ceil() as i32;
+    let min_dist_grid_f = min_dist * PX;
+    let min_dist_grid = min_dist_grid_f.ceil() as i32;
     let mut parent: Vec<usize> = (0..n).collect();
     // Pairs by their boxes first: sorted by left edge, a sweep.
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_unstable_by_key(|&i| boxes_i[i][0]);
-    // Lazy float rings: only materialize when a bbox pair actually overlaps within min_dist.
+    // Lazy float rings: only materialize for large or holed polygons when bboxes overlap.
     let mut rings_cache: Vec<Option<(Vec<Vec<P>>, [f64; 4])>> = Vec::new();
     let get_ring = |cache: &mut Vec<Option<(Vec<Vec<P>>, [f64; 4])>>, idx: usize, polys: &[Poly]| {
         if cache.is_empty() {
@@ -620,11 +721,16 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
                 continue;
             }
             if find(&mut parent, i) != find(&mut parent, j) {
-                get_ring(&mut rings_cache, i, &polys);
-                get_ring(&mut rings_cache, j, &polys);
-                let (ra, ba) = rings_cache[i].as_ref().unwrap();
-                let (rb, bb) = rings_cache[j].as_ref().unwrap();
-                if within(ra, *ba, rb, *bb, min_dist) {
+                let is_near = if polys[i].len() == 1 && polys[j].len() == 1 && polys[i][0].len() <= 24 && polys[j][0].len() <= 24 {
+                    within_small_i32(&polys[i][0], bi, &polys[j][0], bj, min_dist_grid_f)
+                } else {
+                    get_ring(&mut rings_cache, i, &polys);
+                    get_ring(&mut rings_cache, j, &polys);
+                    let (ra, ba) = rings_cache[i].as_ref().unwrap();
+                    let (rb, bb) = rings_cache[j].as_ref().unwrap();
+                    within(ra, *ba, rb, *bb, min_dist)
+                };
+                if is_near {
                     let (a, b) = (find(&mut parent, i), find(&mut parent, j));
                     parent[a.max(b)] = a.min(b);
                 }
