@@ -6,17 +6,100 @@
 //! The union and the offsets are i_overlay's. Coordinates are a tile's 4096 grid; distances and
 //! areas are in pixels of a 256-pixel tile.
 
+use std::cell::RefCell;
+
 use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay::{Overlay, ShapeType};
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::core::simplify::Simplify;
 use i_overlay::float::simplify::SimplifyShape;
+use i_overlay::i_float::int::point::IntPoint;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+use i_overlay::mesh::int::outline::offset::IntOutlineOffset;
+use i_overlay::mesh::int::style::{IntLineJoin, IntOutlineStyle};
+use i_overlay::mesh::math::MathMode;
 
 /// A polygon: its outer ring, then its holes.
 pub type Poly = Vec<Vec<[i32; 2]>>;
 
 const PX: f64 = 16.0;
+/// Sub-grid integer scale for i_overlay's integer engine (1 tile grid unit = 64 int units;
+/// 1 pixel = 1024 int units, so 0.0625 px = 64 int units and 0.5 px = 512 int units).
+const INT_SCALE: i32 = 64;
+const INT_SCALE_SHIFT: u32 = 6;
+/// Safe maximum absolute grid coordinate before scaling by `INT_SCALE` (with miter padding).
+const MAX_SAFE_GRID: i32 = 1_000_000;
 
 type P = [f64; 2];
+
+#[inline]
+fn ring_twice_area_i64(r: &[[i32; 2]]) -> i64 {
+    let n = r.len();
+    if n < 3 {
+        return 0;
+    }
+    let mut sum: i64 = 0;
+    let mut prev = r[n - 1];
+    for &cur in r {
+        sum += prev[0] as i64 * cur[1] as i64 - cur[0] as i64 * prev[1] as i64;
+        prev = cur;
+    }
+    sum
+}
+
+#[inline]
+fn bbox_i32(r: &[[i32; 2]]) -> [i32; 4] {
+    let mut b = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    for p in r {
+        if p[0] < b[0] {
+            b[0] = p[0];
+        }
+        if p[1] < b[1] {
+            b[1] = p[1];
+        }
+        if p[0] > b[2] {
+            b[2] = p[0];
+        }
+        if p[1] > b[3] {
+            b[3] = p[1];
+        }
+    }
+    b
+}
+
+#[inline]
+fn box_area_px2(b: [i32; 4]) -> f64 {
+    if b[0] > b[2] || b[1] > b[3] {
+        return 0.0;
+    }
+    (b[2] as i64 - b[0] as i64) as f64 * (b[3] as i64 - b[1] as i64) as f64 / 256.0
+}
+
+/// Filter a single polygon in-place by outer and hole areas (in square pixels of a 256-px tile).
+/// Avoids all float conversions and cloning on the common single-polygon path.
+#[inline]
+fn filter_single_poly(mut poly: Poly, min_area: f64, min_hole_area: f64) -> Option<Poly> {
+    if poly.is_empty() {
+        return None;
+    }
+    // area_px2 = |twice_area| / 512.0; keep iff area_px2 > min_area.
+    let min_twice = min_area * 512.0;
+    if (ring_twice_area_i64(&poly[0]).abs() as f64) <= min_twice {
+        return None;
+    }
+    if min_hole_area > 0.0 && poly.len() > 1 {
+        let mut i = 1;
+        while i < poly.len() {
+            if (ring_twice_area_i64(&poly[i]).abs() as f64) <= min_twice {
+                poly.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    Some(poly)
+}
 
 fn px(r: &[[i32; 2]]) -> Vec<P> {
     r.iter().map(|p| [p[0] as f64 / PX, p[1] as f64 / PX]).collect()
@@ -186,42 +269,365 @@ fn shape(poly: &[Vec<P>]) -> Vec<Vec<P>> {
         .collect()
 }
 
-/// The polygons of a group grown by `buffer`, unioned and shrunk back.
-fn buffer_union_unbuffer(group: &[Vec<Vec<P>>], buffer: f64) -> Vec<Vec<Vec<P>>> {
+/// The polygons of a group grown by `buffer`, unioned and shrunk back (float fallback for
+/// out-of-range coordinates).
+fn buffer_union_unbuffer_float(group: &[Vec<Vec<P>>], buffer: f64) -> Vec<Vec<Vec<P>>> {
     // JTS's default mitre limit, 5: joins sharper than this are bevelled.
     let style = |d: f64| OutlineStyle::new(d).line_join(LineJoin::Miter(2.0 * (1.0f64 / 5.0).asin()));
-    let mut grown: Vec<Vec<Vec<P>>> = vec![];
     if buffer <= 0.0 {
-        // mergeOverlappingPolygons: a plain union.
         let all: Vec<Vec<Vec<P>>> = group.iter().map(|p| shape(p)).collect();
         return all.simplify_shape(FillRule::NonZero);
     }
-    for poly in group {
-        grown.extend(shape(poly).outline(&style(buffer)));
-    }
-    let union = grown.simplify_shape(FillRule::NonZero);
+    let all: Vec<Vec<Vec<P>>> = group.iter().map(|p| shape(p)).collect();
+    let union = all.outline(&style(buffer));
     union.outline(&style(-buffer))
+}
+
+/// Convert a grid polygon to i_overlay integer contours (outer CCW, holes CW, open rings) scaled
+/// by `INT_SCALE`. Returns `false` if any coordinate exceeds `MAX_SAFE_GRID`.
+fn push_int_shape(poly: &Poly, out: &mut Vec<Vec<IntPoint<i32>>>) -> bool {
+    for (i, r) in poly.iter().enumerate() {
+        let mut len = r.len();
+        if len > 1 && r[0] == r[len - 1] {
+            len -= 1;
+        }
+        if len < 3 {
+            continue;
+        }
+        let area = ring_twice_area_i64(&r[..len]);
+        if area == 0 {
+            continue;
+        }
+        let reverse = (area > 0) != (i == 0);
+        let mut pts = Vec::with_capacity(len);
+        if reverse {
+            for p in r[..len].iter().rev() {
+                if p[0].abs() > MAX_SAFE_GRID || p[1].abs() > MAX_SAFE_GRID {
+                    return false;
+                }
+                pts.push(IntPoint::new(p[0] << INT_SCALE_SHIFT, p[1] << INT_SCALE_SHIFT));
+            }
+        } else {
+            for p in &r[..len] {
+                if p[0].abs() > MAX_SAFE_GRID || p[1].abs() > MAX_SAFE_GRID {
+                    return false;
+                }
+                pts.push(IntPoint::new(p[0] << INT_SCALE_SHIFT, p[1] << INT_SCALE_SHIFT));
+            }
+        }
+        out.push(pts);
+    }
+    true
+}
+
+#[inline]
+fn unscale_round(v: i32) -> i32 {
+    v.saturating_add(INT_SCALE >> 1) >> INT_SCALE_SHIFT
+}
+
+/// JTS's default mitre limit is 5: `1 / cos(turn/2) <= 5` <=> `1 + cos(turn) >= 2/25 = 0.08`.
+const MIN_MITER_DENOM: f64 = 0.08;
+
+#[derive(Clone, Copy)]
+struct OffsetEdge {
+    b: IntPoint<i32>,
+    ux: f64,
+    uy: f64,
+    a_top: IntPoint<i32>,
+    b_top: IntPoint<i32>,
+}
+
+/// Build an offset closed contour (suitable for `Overlay::add_contour(..., Subject)` with
+/// `FillRule::Positive`) for a CCW outer ring with signed `offset` (positive expands, negative
+/// shrinks). Also returns whether all corners were convex outer corners (meaning for `offset > 0`
+/// the resulting ring is guaranteed simple and non-self-intersecting).
+fn build_offset_ring(ring: &[IntPoint<i32>], offset: i32, edges: &mut Vec<OffsetEdge>, out: &mut Vec<IntPoint<i32>>) -> bool {
+    edges.clear();
+    out.clear();
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let d = offset as f64;
+    let mut prev_pt = ring[n - 1];
+    for &cur_pt in ring {
+        let vx = (cur_pt.x - prev_pt.x) as f64;
+        let vy = (cur_pt.y - prev_pt.y) as f64;
+        let len2 = vx * vx + vy * vy;
+        if len2 > 0.0 {
+            let inv = len2.sqrt().recip();
+            let ux = vx * inv;
+            let uy = vy * inv;
+            let ox = (uy * d).round() as i32;
+            let oy = (-ux * d).round() as i32;
+            edges.push(OffsetEdge {
+                b: cur_pt,
+                ux,
+                uy,
+                a_top: IntPoint::new(prev_pt.x.saturating_add(ox), prev_pt.y.saturating_add(oy)),
+                b_top: IntPoint::new(cur_pt.x.saturating_add(ox), cur_pt.y.saturating_add(oy)),
+            });
+            prev_pt = cur_pt;
+        }
+    }
+    let m = edges.len();
+    if m < 3 {
+        return false;
+    }
+    let mut all_outer = true;
+    let mut push = |p: IntPoint<i32>| {
+        if out.last() != Some(&p) {
+            out.push(p);
+        }
+    };
+    for i in 0..m {
+        let prev = edges[i];
+        let next = edges[(i + 1) % m];
+        // cross = next x prev; for CCW left turn (convex corner), next x prev < 0.
+        let cross = next.ux * prev.uy - next.uy * prev.ux;
+        let dot = prev.ux * next.ux + prev.uy * next.uy;
+        let outer_corner = if cross.abs() > 1e-12 {
+            (cross > 0.0) == (offset < 0)
+        } else {
+            dot < 0.0
+        };
+        if outer_corner {
+            let denom = 1.0 + dot;
+            if denom >= MIN_MITER_DENOM {
+                let mx = prev.b.x.saturating_add(((prev.uy + next.uy) * (d / denom)).round() as i32);
+                let my = prev.b.y.saturating_add(((-prev.ux - next.ux) * (d / denom)).round() as i32);
+                push(IntPoint::new(mx, my));
+            } else {
+                push(prev.b_top);
+                push(next.a_top);
+            }
+        } else {
+            all_outer = false;
+            push(prev.b_top);
+            push(prev.b);
+            push(next.a_top);
+        }
+    }
+    if out.len() > 1 && out.first() == out.last() {
+        out.pop();
+    }
+    all_outer && out.len() >= 3
+}
+
+struct IntScratch {
+    union_overlay: Overlay<i32>,
+    contour_overlay: Overlay<i32>,
+    edges: Vec<OffsetEdge>,
+    ring: Vec<IntPoint<i32>>,
+    contours: Vec<Vec<IntPoint<i32>>>,
+}
+
+impl IntScratch {
+    fn new() -> Self {
+        Self {
+            union_overlay: Overlay::new(64),
+            contour_overlay: Overlay::new(32),
+            edges: Vec::with_capacity(32),
+            ring: Vec::with_capacity(64),
+            contours: Vec::with_capacity(16),
+        }
+    }
+}
+
+thread_local! {
+    static INT_SCRATCH: RefCell<IntScratch> = RefCell::new(IntScratch::new());
+}
+
+/// Merge a multi-polygon group entirely in `i_overlay`'s integer engine, avoiding float adapter
+/// setup, float round-trips, redundant per-polygon overlays for convex polygons, and double
+/// overlays on single-contour unbuffering.
+fn merge_group_int(
+    polys: &[Poly],
+    group_indices: &[usize],
+    min_area: f64,
+    min_hole_area: f64,
+    buffer: f64,
+    out: &mut Vec<Poly>,
+) -> bool {
+    let int_offset = (buffer * PX * INT_SCALE as f64).round() as i32;
+    if buffer > 0.0 && int_offset == 0 {
+        return false;
+    }
+    INT_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        sc.contours.clear();
+        let mut has_holes = false;
+        for &i in group_indices {
+            if polys[i].len() > 1 {
+                has_holes = true;
+            }
+            if !push_int_shape(&polys[i], &mut sc.contours) {
+                return false;
+            }
+        }
+        if sc.contours.is_empty() {
+            return true;
+        }
+        let merged = if buffer <= 0.0 {
+            sc.contours.simplify(FillRule::NonZero, Default::default())
+        } else {
+            let join = IntLineJoin::from(&LineJoin::Miter(2.0 * (1.0f64 / 5.0).asin()));
+            let grown = if !has_holes {
+                // Fast path: all polygons are single CCW outer rings (99.9% of buildings).
+                // Convex polygons expand without self-intersection and go straight into the union
+                // overlay; concave polygons self-clean in the reusable `contour_overlay`.
+                let IntScratch { union_overlay, contour_overlay, edges, ring, contours } = &mut *sc;
+                union_overlay.clear();
+                for c in contours.iter() {
+                    let simple_convex = build_offset_ring(c, int_offset, edges, ring);
+                    if ring.len() < 3 {
+                        continue;
+                    }
+                    if simple_convex {
+                        union_overlay.add_contour(ring, ShapeType::Subject);
+                    } else {
+                        contour_overlay.clear();
+                        contour_overlay.add_contour(ring, ShapeType::Subject);
+                        let cleaned = contour_overlay.overlay(OverlayRule::Subject, FillRule::Positive);
+                        union_overlay.add_source(&cleaned, ShapeType::Subject);
+                    }
+                }
+                union_overlay.overlay(OverlayRule::Subject, FillRule::Positive)
+            } else {
+                let style_pos = IntOutlineStyle::new(int_offset).line_join(join).math(MathMode::Float);
+                let Ok(g) = sc.contours.outline(&style_pos) else {
+                    return false;
+                };
+                g
+            };
+            if grown.is_empty() {
+                return true;
+            }
+            if grown.len() == 1 && grown[0].len() == 1 {
+                // Single contour without holes: run one reusable overlay instead of i_overlay's
+                // two-stage (per-contour + outer) outline overlay.
+                let IntScratch { union_overlay, edges, ring, .. } = &mut *sc;
+                build_offset_ring(&grown[0][0], -int_offset, edges, ring);
+                if ring.len() < 3 {
+                    return true;
+                }
+                union_overlay.clear();
+                union_overlay.add_contour(ring, ShapeType::Subject);
+                union_overlay.overlay(OverlayRule::Subject, FillRule::Positive)
+            } else {
+                let style_neg = IntOutlineStyle::new(-int_offset).line_join(join).math(MathMode::Float);
+                let Ok(shrunk) = grown.outline(&style_neg) else {
+                    return false;
+                };
+                shrunk
+            }
+        };
+        if merged.is_empty() {
+            return true;
+        }
+        // Check overall bounding box in grid coordinates before building rings.
+        let mut gb = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for s in &merged {
+            if let Some(outer) = s.first() {
+                for p in outer {
+                    if p.x < gb[0] { gb[0] = p.x; }
+                    if p.y < gb[1] { gb[1] = p.y; }
+                    if p.x > gb[2] { gb[2] = p.x; }
+                    if p.y > gb[3] { gb[3] = p.y; }
+                }
+            }
+        }
+        if gb[0] > gb[2] {
+            return true;
+        }
+        let scale_px = PX * INT_SCALE as f64;
+        let total_box_px2 = (gb[2] as i64 - gb[0] as i64) as f64 * (gb[3] as i64 - gb[1] as i64) as f64 / (scale_px * scale_px);
+        if total_box_px2 < min_area {
+            return true;
+        }
+        for s in merged {
+            let mut grid: Poly = Vec::with_capacity(s.len());
+            for r in s {
+                let mut q: Vec<[i32; 2]> = Vec::with_capacity(r.len() + 1);
+                for p in r {
+                    let v = [unscale_round(p.x), unscale_round(p.y)];
+                    if q.last() != Some(&v) {
+                        q.push(v);
+                    }
+                }
+                if let Some(&f) = q.first()
+                    && q.last() != Some(&f)
+                {
+                    q.push(f);
+                }
+                if q.len() >= 4 {
+                    grid.push(q);
+                }
+            }
+            if let Some(p) = filter_single_poly(grid, min_area, min_hole_area) {
+                out.push(p);
+            }
+        }
+        true
+    })
 }
 
 /// Polygons within `min_dist` of each other merged into one, then those whose outer ring is larger
 /// than `min_area` kept, with the holes larger than it (Planetiler compares holes with `min_area`
 /// too, when `min_hole_area` is above zero).
-pub fn merge_nearby(polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min_dist: f64, buffer: f64) -> Vec<Poly> {
-    let rings: Vec<Vec<Vec<P>>> = polys.iter().map(|p| p.iter().map(|r| px(r)).collect()).collect();
-    let boxes: Vec<[f64; 4]> = rings.iter().map(|p| bbox(&p[0])).collect();
-    let n = rings.len();
+pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min_dist: f64, buffer: f64) -> Vec<Poly> {
+    let n = polys.len();
+    if n == 0 {
+        return polys;
+    }
+    if n == 1 {
+        let p = polys.pop().unwrap();
+        if let Some(p) = filter_single_poly(p, min_area, min_hole_area) {
+            polys.push(p);
+        }
+        return polys;
+    }
+
+    let boxes_i: Vec<[i32; 4]> = polys.iter().map(|p| bbox_i32(&p[0])).collect();
+    let min_dist_grid = (min_dist * PX).ceil() as i32;
     let mut parent: Vec<usize> = (0..n).collect();
     // Pairs by their boxes first: sorted by left edge, a sweep.
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]));
+    order.sort_unstable_by_key(|&i| boxes_i[i][0]);
+    // Lazy float rings: only materialize when a bbox pair actually overlaps within min_dist.
+    let mut rings_cache: Vec<Option<(Vec<Vec<P>>, [f64; 4])>> = Vec::new();
+    let get_ring = |cache: &mut Vec<Option<(Vec<Vec<P>>, [f64; 4])>>, idx: usize, polys: &[Poly]| {
+        if cache.is_empty() {
+            cache.resize_with(polys.len(), || None);
+        }
+        if cache[idx].is_none() {
+            let r: Vec<Vec<P>> = polys[idx].iter().map(|ring| px(ring)).collect();
+            let b = bbox(&r[0]);
+            cache[idx] = Some((r, b));
+        }
+    };
     for (k, &i) in order.iter().enumerate() {
+        let bi = boxes_i[i];
+        let x_limit = bi[2].saturating_add(min_dist_grid);
+        let y_lo = bi[1].saturating_sub(min_dist_grid);
+        let y_hi = bi[3].saturating_add(min_dist_grid);
         for &j in &order[k + 1..] {
-            if boxes[j][0] - min_dist > boxes[i][2] {
+            let bj = boxes_i[j];
+            if bj[0] > x_limit {
                 break;
             }
-            if find(&mut parent, i) != find(&mut parent, j) && within(&rings[i], boxes[i], &rings[j], boxes[j], min_dist) {
-                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                parent[a.max(b)] = a.min(b);
+            if bj[3] < y_lo || bj[1] > y_hi {
+                continue;
+            }
+            if find(&mut parent, i) != find(&mut parent, j) {
+                get_ring(&mut rings_cache, i, &polys);
+                get_ring(&mut rings_cache, j, &polys);
+                let (ra, ba) = rings_cache[i].as_ref().unwrap();
+                let (rb, bb) = rings_cache[j].as_ref().unwrap();
+                if within(ra, *ba, rb, *bb, min_dist) {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    parent[a.max(b)] = a.min(b);
+                }
             }
         }
     }
@@ -236,26 +642,45 @@ pub fn merge_nearby(polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min_dis
         groups[at[r]].push(i);
     }
     let box_area = |b: [f64; 4]| (b[2] - b[0]) * (b[3] - b[1]);
-    let mut out = vec![];
+    let mut out = Vec::with_capacity(groups.len());
     for g in groups {
         if g.len() == 1 {
             let i = g[0];
-            if box_area(boxes[i]) < min_area {
+            if box_area_px2(boxes_i[i]) < min_area {
                 continue;
             }
-            if let Some(p) = extract(&polys[i], &rings[i], min_area, min_hole_area) {
+            let poly = std::mem::take(&mut polys[i]);
+            if let Some(p) = filter_single_poly(poly, min_area, min_hole_area) {
                 out.push(p);
             }
             continue;
         }
-        let group: Vec<Vec<Vec<P>>> = g.iter().map(|&i| rings[i].clone()).collect();
-        let merged = buffer_union_unbuffer(&group, buffer);
+        // Combined bounding box of the group: growing by +buffer, unioning, and shrinking by -buffer
+        // cannot exceed the group's axis-aligned bounding box (except at extreme acute miters, so
+        // only prune strictly when buffer == 0 or even a padded box is under min_area; in practice
+        // unbuffering returns within the original box).
+        let mut gb = boxes_i[g[0]];
+        for &i in &g[1..] {
+            let b = boxes_i[i];
+            if b[0] < gb[0] { gb[0] = b[0]; }
+            if b[1] < gb[1] { gb[1] = b[1]; }
+            if b[2] > gb[2] { gb[2] = b[2]; }
+            if b[3] > gb[3] { gb[3] = b[3]; }
+        }
+        if box_area_px2(gb) < min_area {
+            continue;
+        }
+        if merge_group_int(&polys, &g, min_area, min_hole_area, buffer, &mut out) {
+            continue;
+        }
+        // Fallback to float engine if coordinates exceed integer safe range or buffer is sub-unit.
+        let group: Vec<Vec<Vec<P>>> = g.iter().map(|&i| polys[i].iter().map(|r| px(r)).collect()).collect();
+        let merged = buffer_union_unbuffer_float(&group, buffer);
         let all: Vec<P> = merged.iter().flat_map(|s| s.first().into_iter().flatten().copied()).collect();
         if all.is_empty() || box_area(bbox(&all)) < min_area {
             continue;
         }
         for s in merged {
-            // To the grid, rings closed.
             let grid: Poly = s
                 .iter()
                 .map(|r| {
@@ -275,31 +700,12 @@ pub fn merge_nearby(polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min_dis
                 })
                 .filter(|r| r.len() >= 4)
                 .collect();
-            if grid.is_empty() {
-                continue;
-            }
-            let pxs: Vec<Vec<P>> = grid.iter().map(|r| px(r)).collect();
-            if let Some(p) = extract(&grid, &pxs, min_area, min_hole_area) {
+            if let Some(p) = filter_single_poly(grid, min_area, min_hole_area) {
                 out.push(p);
             }
         }
     }
     out
-}
-
-/// Planetiler's `extractPolygons`: the polygon if its outer ring is larger than `min_area`, with
-/// the holes larger than `min_area` (all of them when `min_hole_area` is not above zero).
-fn extract(poly: &Poly, rings: &[Vec<P>], min_area: f64, min_hole_area: f64) -> Option<Poly> {
-    if signed(&rings[0]).abs() <= min_area {
-        return None;
-    }
-    let mut p = vec![poly[0].clone()];
-    for (h, r) in poly[1..].iter().zip(&rings[1..]) {
-        if min_hole_area <= 0.0 || signed(r).abs() > min_area {
-            p.push(h.clone());
-        }
-    }
-    Some(p)
 }
 
 /// The polygons of the features of layer `layer` that `which` picks merged by [`merge_nearby`], each

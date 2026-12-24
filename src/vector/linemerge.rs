@@ -9,6 +9,33 @@
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u32 as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 /// What to do, as Planetiler's setters: a value at or below zero leaves the step out (`tolerance`
 /// only below zero: zero still removes collinear points).
@@ -69,6 +96,48 @@ fn length(cs: &[C]) -> f64 {
 
 /// Lines merged as Planetiler merges them, in the order it gives them.
 pub fn merge(lines: Vec<Vec<C>>, opts: &LineMerge) -> Vec<Vec<C>> {
+    if lines.is_empty() {
+        return lines;
+    }
+    // Fast path for a single simple open line (no repeated vertex): avoids graph & HashMap setup.
+    if lines.len() == 1 {
+        let l = &lines[0];
+        let mut snapped: Vec<C> = Vec::with_capacity(l.len());
+        for &c in l {
+            if snapped.last() != Some(&c) {
+                snapped.push(c);
+            }
+        }
+        if snapped.len() < 2 {
+            return vec![];
+        }
+        let simple = if snapped.len() <= 16 {
+            // O(n^2) is faster than hashing for short lines.
+            !(0..snapped.len()).any(|i| snapped[i + 1..].contains(&snapped[i]))
+        } else {
+            let mut seen: FastMap<C, ()> = FastMap::with_capacity_and_hasher(snapped.len(), Default::default());
+            snapped.iter().all(|&c| seen.insert(c, ()).is_none())
+        };
+        if simple {
+            let len = length(&snapped);
+            if opts.stub_min_length > 0.0 && len < opts.stub_min_length {
+                return vec![];
+            }
+            let cs = if opts.tolerance >= 0.0 {
+                let s = simplify(&snapped, opts.tolerance);
+                if s.len() < 2 || (s.len() == 2 && s[0] == s[1]) {
+                    return vec![];
+                }
+                s
+            } else {
+                snapped
+            };
+            if opts.min_length > 0.0 && len < opts.min_length {
+                return vec![];
+            }
+            return vec![cs];
+        }
+    }
     let mut m = Merger { opts: *opts, nodes: vec![], edges: vec![], output: vec![] };
     let edges = node_lines(lines);
     m.build_nodes(edges);
@@ -105,8 +174,9 @@ pub fn merge(lines: Vec<Vec<C>>, opts: &LineMerge) -> Vec<Vec<C>> {
 
 /// Lines without repeated points, split at every inner point another line (or itself) passes.
 fn node_lines(lines: Vec<Vec<C>>) -> Vec<Vec<C>> {
-    let mut counts: HashMap<C, u32> = HashMap::new();
-    let mut coords = vec![];
+    let total_pts: usize = lines.iter().map(Vec::len).sum();
+    let mut counts: FastMap<C, u32> = FastMap::with_capacity_and_hasher(total_pts, Default::default());
+    let mut coords = Vec::with_capacity(lines.len());
     for l in lines {
         let mut snapped: Vec<C> = Vec::with_capacity(l.len());
         for c in l {
@@ -119,7 +189,7 @@ fn node_lines(lines: Vec<Vec<C>>) -> Vec<Vec<C>> {
             coords.push(snapped);
         }
     }
-    let mut out = vec![];
+    let mut out = Vec::with_capacity(coords.len());
     for cs in coords {
         let mut start = 0;
         for i in 1..cs.len().saturating_sub(1) {
@@ -128,7 +198,11 @@ fn node_lines(lines: Vec<Vec<C>>) -> Vec<Vec<C>> {
                 start = i;
             }
         }
-        out.push(cs[start..].to_vec());
+        if start == 0 {
+            out.push(cs);
+        } else {
+            out.push(cs[start..].to_vec());
+        }
     }
     out
 }
@@ -252,7 +326,7 @@ impl Merger {
     }
 
     fn build_nodes(&mut self, lines: Vec<Vec<C>>) {
-        let mut at: HashMap<C, usize> = HashMap::new();
+        let mut at: FastMap<C, usize> = FastMap::with_capacity_and_hasher(lines.len() * 2, Default::default());
         for cs in lines {
             let (first, last) = (cs[0], cs[cs.len() - 1]);
             let a = match at.get(&first) {
@@ -357,19 +431,28 @@ impl Merger {
 
     fn break_loops(&mut self) {
         let min = self.opts.loop_min_length;
+        let mut cur_edges = Vec::new();
         for k in 0..self.output.len() {
             let n = self.output[k];
             if self.nodes[n].edges.len() <= 1 {
                 continue;
             }
-            for current in self.nodes[n].edges.clone() {
+            cur_edges.clear();
+            cur_edges.extend_from_slice(&self.nodes[n].edges);
+            for &current in &cur_edges {
                 if !self.nodes[n].edges.contains(&current) {
                     continue;
                 }
+                let cur_to = self.edges[current].to;
+                let cur_from = self.edges[current].from;
                 let mut loops: Vec<(usize, f64)> = vec![];
-                for other in self.nodes[n].edges.clone() {
+                for &other in &self.nodes[n].edges {
                     let o = &self.edges[other];
-                    let d = o.length + self.shortest(o.to, self.edges[current].to, self.edges[current].from, min - o.length);
+                    if o.length > min {
+                        continue;
+                    }
+                    let rem = min - o.length;
+                    let d = o.length + self.shortest(o.to, cur_to, cur_from, rem);
                     if d <= min {
                         loops.push((other, d));
                     }
@@ -393,13 +476,20 @@ impl Merger {
 
     /// The shortest way from `start` to `end` not through `exclude`, if within `max` (A*).
     fn shortest(&self, start: usize, end: usize, exclude: usize, max: f64) -> f64 {
-        let mut best: HashMap<usize, f64> = HashMap::new();
-        let mut frontier: BinaryHeap<(Min, u64)> = BinaryHeap::new();
-        let mut lens: Vec<f64> = vec![];
-        if exclude != start {
-            lens.push(0.0);
-            frontier.push((Min(dist(self.nodes[start].c, self.nodes[end].c), start), 0));
+        if max < 0.0 || exclude == start {
+            return f64::INFINITY;
         }
+        if start == end {
+            return 0.0;
+        }
+        let h0 = dist(self.nodes[start].c, self.nodes[end].c);
+        if h0 > max {
+            return f64::INFINITY;
+        }
+        let mut best: FastMap<usize, f64> = FastMap::default();
+        let mut frontier: BinaryHeap<(Min, u64)> = BinaryHeap::new();
+        let mut lens: Vec<f64> = vec![0.0];
+        frontier.push((Min(h0, start), 0));
         while let Some((Min(_, cur), li)) = frontier.pop() {
             let len = lens[li as usize];
             if cur == end {
@@ -463,9 +553,13 @@ impl Merger {
     }
 
     fn remove_short_edges(&mut self) {
+        let min = self.opts.min_length;
+        let mut buf = Vec::new();
         for k in 0..self.output.len() {
-            for e in self.nodes[self.output[k]].edges.clone() {
-                if self.edges[e].length < self.opts.min_length {
+            buf.clear();
+            buf.extend_from_slice(&self.nodes[self.output[k]].edges);
+            for &e in &buf {
+                if self.edges[e].length < min {
                     self.remove_edge(e);
                 }
             }
@@ -474,8 +568,11 @@ impl Merger {
 
     fn simplify(&mut self) {
         let mut gone = vec![];
+        let mut buf = Vec::new();
         for k in 0..self.output.len() {
-            for e in self.nodes[self.output[k]].edges.clone() {
+            buf.clear();
+            buf.extend_from_slice(&self.nodes[self.output[k]].edges);
+            for &e in &buf {
                 if !self.edges[e].main {
                     continue;
                 }
