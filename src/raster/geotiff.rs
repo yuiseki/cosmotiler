@@ -11,7 +11,7 @@ use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
 use crate::core::body::{self, CustomBody, ReferenceBody};
-use crate::raster::grid::{DemGrid, GeoTransform, RgbaGrid};
+use crate::raster::grid::{DemGrid, GeoTransform, GridCrs, RgbaGrid};
 
 /// Read raw affine transform in the file's native CRS units (degrees or metres).
 fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Result<GeoTransform> {
@@ -54,12 +54,14 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
     width: usize,
     height: usize,
     fallback_body: &dyn ReferenceBody,
-) -> Result<GeoTransform> {
+) -> Result<(GeoTransform, GridCrs)> {
     let mut tf = read_raw_geotransform(dec)?;
+    let mut crs = GridCrs::Geographic;
 
     if let Ok(keys) = dec.get_tag_u16_vec(Tag::GeoKeyDirectoryTag) {
         let doubles = dec.get_tag_f64_vec(Tag::GeoDoubleParamsTag).unwrap_or_default();
         let mut model_type: Option<u16> = None;
+        let mut projected_cs: Option<u16> = None;
         let mut coord_trans: Option<u16> = None;
         let mut semi_major: Option<f64> = None;
         let mut semi_minor: Option<f64> = None;
@@ -85,8 +87,9 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
                 }
                 let (key_id, loc, _cnt, val) = (keys[base], keys[base + 1], keys[base + 2], keys[base + 3]);
                 match key_id {
-                    1024 if loc == 0 => model_type = Some(val),  // GTModelTypeGeoKey
-                    3075 if loc == 0 => coord_trans = Some(val), // ProjCoordTransGeoKey
+                    1024 if loc == 0 => model_type = Some(val),   // GTModelTypeGeoKey
+                    3072 if loc == 0 => projected_cs = Some(val), // ProjectedCSTypeGeoKey
+                    3075 if loc == 0 => coord_trans = Some(val),  // ProjCoordTransGeoKey
                     2057 => if let Some(v) = get_double(loc, val) { semi_major = Some(v); }, // GeogSemiMajorAxisGeoKey
                     2058 => if let Some(v) = get_double(loc, val) { semi_minor = Some(v); }, // GeogSemiMinorAxisGeoKey
                     2059 => if let Some(v) = get_double(loc, val) { inv_flattening = Some(v); }, // GeogInvFlatteningGeoKey
@@ -101,65 +104,71 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
 
         // GTModelTypeGeoKey == 1 (ModelTypeProjected)
         if model_type == Some(1) {
-            match coord_trans {
-                // 17 = CT_Equirectangular (Equidistant Cylindrical)
-                Some(17) => {
-                    let embedded = semi_major.map(|a| {
-                        if let Some(b) = semi_minor {
-                            CustomBody { name: "geotiff".into(), semi_major: a, semi_minor: b }
-                        } else if let Some(inv_f) = inv_flattening {
-                            CustomBody::from_inv_flattening("geotiff", a, inv_f)
-                        } else {
-                            CustomBody::sphere("geotiff", a)
+            if matches!(projected_cs, Some(3857 | 3785)) || coord_trans == Some(7) {
+                crs = GridCrs::WebMercator3857;
+            } else {
+                match coord_trans {
+                    // 17 = CT_Equirectangular (Equidistant Cylindrical)
+                    Some(17) => {
+                        let embedded = semi_major.map(|a| {
+                            if let Some(b) = semi_minor {
+                                CustomBody { name: "geotiff".into(), semi_major: a, semi_minor: b }
+                            } else if let Some(inv_f) = inv_flattening {
+                                CustomBody::from_inv_flattening("geotiff", a, inv_f)
+                            } else {
+                                CustomBody::sphere("geotiff", a)
+                            }
+                        });
+                        let ref_body: &dyn ReferenceBody = match embedded.as_ref() {
+                            Some(b) => b,
+                            None => fallback_body,
+                        };
+                        let r = ref_body.semi_major_axis();
+                        let cos_phi1 = std_parallel_1_deg.to_radians().cos();
+                        if r <= 0.0 || cos_phi1.abs() < 1e-12 {
+                            bail!("invalid Equirectangular projection parameters (R={r}, phi1={std_parallel_1_deg})");
                         }
-                    });
-                    let ref_body: &dyn ReferenceBody = match embedded.as_ref() {
-                        Some(b) => b,
-                        None => fallback_body,
-                    };
-                    let r = ref_body.semi_major_axis();
-                    let cos_phi1 = std_parallel_1_deg.to_radians().cos();
-                    if r <= 0.0 || cos_phi1.abs() < 1e-12 {
-                        bail!("invalid Equirectangular projection parameters (R={r}, phi1={std_parallel_1_deg})");
+                        let (origin_lon, origin_lat) = ref_body.equirectangular_to_lon_lat(
+                            tf.origin_lon,
+                            tf.origin_lat,
+                            std_parallel_1_deg,
+                            center_lon_deg,
+                            false_easting,
+                            false_northing,
+                        );
+                        let (lon1, lat1) = ref_body.equirectangular_to_lon_lat(
+                            tf.origin_lon + tf.pixel_lon,
+                            tf.origin_lat + tf.pixel_lat,
+                            std_parallel_1_deg,
+                            center_lon_deg,
+                            false_easting,
+                            false_northing,
+                        );
+                        tf = GeoTransform {
+                            origin_lon,
+                            origin_lat,
+                            pixel_lon: lon1 - origin_lon,
+                            pixel_lat: lat1 - origin_lat,
+                        };
                     }
-                    let (origin_lon, origin_lat) = ref_body.equirectangular_to_lon_lat(
-                        tf.origin_lon,
-                        tf.origin_lat,
-                        std_parallel_1_deg,
-                        center_lon_deg,
-                        false_easting,
-                        false_northing,
-                    );
-                    let (lon1, lat1) = ref_body.equirectangular_to_lon_lat(
-                        tf.origin_lon + tf.pixel_lon,
-                        tf.origin_lat + tf.pixel_lat,
-                        std_parallel_1_deg,
-                        center_lon_deg,
-                        false_easting,
-                        false_northing,
-                    );
-                    tf = GeoTransform {
-                        origin_lon,
-                        origin_lat,
-                        pixel_lon: lon1 - origin_lon,
-                        pixel_lat: lat1 - origin_lat,
-                    };
+                    Some(other) => {
+                        bail!("unsupported projected GeoTIFF coordinate transform code {other} (supported: geographic, EPSG:3857, or CT_Equirectangular=17)");
+                    }
+                    None => {}
                 }
-                Some(other) => {
-                    bail!("unsupported projected GeoTIFF coordinate transform code {other} (supported: geographic or CT_Equirectangular=17)");
-                }
-                None => {}
             }
         }
     }
 
-    // Normalize [180..360] planetocentric eastern tiles into [-180..0].
-    let b = tf.bounds(width, height);
-    if b.west >= 180.0 - 1e-6 && b.east > 180.0 {
-        tf.origin_lon -= 360.0;
+    // Normalize [180..360] planetocentric eastern tiles into [-180..0] (geographic only).
+    if crs == GridCrs::Geographic {
+        let b = tf.bounds(width, height);
+        if b.west >= 180.0 - 1e-6 && b.east > 180.0 {
+            tf.origin_lon -= 360.0;
+        }
     }
 
-    Ok(tf)
+    Ok((tf, crs))
 }
 
 fn read_nodata<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Option<f32> {
@@ -219,7 +228,7 @@ pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
-    let transform = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
+    let (transform, crs) = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
     let nodata_f32 = read_nodata(&mut dec);
     let nodata_u8 = nodata_f32.and_then(|v| {
         if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
@@ -341,7 +350,7 @@ pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -
     if rgba.len() != n * 4 {
         bail!("imagery GeoTIFF pixel count mismatch: got {} bytes for {w}x{h} RGBA", rgba.len());
     }
-    Ok(RgbaGrid::new(w as usize, h as usize, transform, rgba))
+    Ok(RgbaGrid::new_with_crs(w as usize, h as usize, transform, crs, rgba))
 }
 
 /// Read a single-band geographic or projected Equirectangular GeoTIFF as an f32 DEM elevation grid (meters).
@@ -355,7 +364,7 @@ pub fn read_dem_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Re
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
     let (w, h) = dec.dimensions()?;
-    let transform = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
+    let (transform, crs) = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
     let nodata = read_nodata(&mut dec);
     let img = dec.read_image()?;
     let n = (w as usize) * (h as usize);
@@ -373,5 +382,5 @@ pub fn read_dem_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Re
     if data.len() != n {
         bail!("DEM GeoTIFF must be single-band: got {} values for {w}x{h}", data.len());
     }
-    Ok(DemGrid::new(w as usize, h as usize, transform, data, nodata))
+    Ok(DemGrid::new_with_crs(w as usize, h as usize, transform, crs, data, nodata))
 }

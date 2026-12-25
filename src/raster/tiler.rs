@@ -176,7 +176,7 @@ pub fn build_imagery_with(
     let rendered: Vec<((u8, u32, u32), Vec<u8>)> = coords
         .into_par_iter()
         .filter_map(|(face, ix, iy)| {
-            let rgba = render_imagery_tile_in(proj, src, face, max_z, ix, iy, size, opts.resampling)?;
+            let rgba = render_imagery_tile_in(proj, xyz, src, face, max_z, ix, iy, size, opts.resampling)?;
             Some(((face, ix, iy), rgba))
         })
         .collect();
@@ -211,6 +211,7 @@ pub fn build_imagery_with(
 
 fn render_imagery_tile_in(
     proj: &dyn TileProjection,
+    mercator: bool,
     src: &dyn ImagerySource,
     face: u8,
     z: u8,
@@ -228,8 +229,13 @@ fn render_imagery_tile_in(
         let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
         for col in 0..size {
             let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
-            let (lon, lat) = proj.to_lon_lat(face, fx, fy);
-            if let Some(p) = src.sample(lon, lat, mode) {
+            let sample = if mercator {
+                src.sample_mercator(fx, fy, mode)
+            } else {
+                let (lon, lat) = proj.to_lon_lat(face, fx, fy);
+                src.sample(lon, lat, mode)
+            };
+            if let Some(p) = sample {
                 if p[3] > 0 {
                     any = true;
                 }
@@ -332,7 +338,7 @@ pub fn build_dem_with(
     let rendered: Vec<((u8, u32, u32), Vec<Option<f32>>)> = coords
         .into_par_iter()
         .filter_map(|(face, ix, iy)| {
-            let elevs = render_dem_tile_in(proj, src, face, max_z, ix, iy, size, opts.resampling)?;
+            let elevs = render_dem_tile_in(proj, xyz, src, face, max_z, ix, iy, size, opts.resampling)?;
             Some(((face, ix, iy), elevs))
         })
         .collect();
@@ -366,6 +372,7 @@ pub fn build_dem_with(
 
 fn render_dem_tile_in(
     proj: &dyn TileProjection,
+    mercator: bool,
     src: &dyn DemSource,
     face: u8,
     z: u8,
@@ -382,8 +389,13 @@ fn render_dem_tile_in(
         let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
         for col in 0..size {
             let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
-            let (lon, lat) = proj.to_lon_lat(face, fx, fy);
-            if let Some(v) = src.sample(lon, lat, mode) {
+            let sample = if mercator {
+                src.sample_mercator(fx, fy, mode)
+            } else {
+                let (lon, lat) = proj.to_lon_lat(face, fx, fy);
+                src.sample(lon, lat, mode)
+            };
+            if let Some(v) = sample {
                 any = true;
                 elevs[(row * size + col) as usize] = Some(v);
             }

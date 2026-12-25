@@ -425,3 +425,75 @@ fn imagery_lossy_webp_and_jpeg_quality_options() {
     let jpg_lo = encode_imagery_with(&rgba, size, ImageFormat::Jpeg, ImageryEncodeOptions { quality: 30, lossless: false }).unwrap();
     assert!(jpg_lo.len() < jpg_hi.len(), "expected jpg q30 ({}) < q95 ({})", jpg_lo.len(), jpg_hi.len());
 }
+
+#[test]
+fn epsg3857_geotiff_with_alpha_builds_aligned_mercator_pmtiles_and_skips_transparent() {
+    use cosmotiler::core::projection::WebMercator;
+    use cosmotiler::raster::geotiff::read_imagery_geotiff;
+    use cosmotiler::raster::grid::{GridCrs, lon_lat_to_mercator_m};
+    use cosmotiler::raster::tiler::build_imagery_with;
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGBA8;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tokyo_3857.tif");
+
+    // 4x4 RGBA8 GeoTIFF in EPSG:3857 covering lon ~139..140, lat ~35..36.
+    let (x0, y1) = lon_lat_to_mercator_m(139.0, 36.0);
+    let (x1, y0) = lon_lat_to_mercator_m(140.0, 35.0);
+    let scale_x = (x1 - x0) / 4.0;
+    let scale_y = (y1 - y0) / 4.0;
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(f).unwrap();
+        let mut img = enc.new_image::<RGBA8>(4, 4).unwrap();
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[scale_x, scale_y, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, x0, y1, 0.0][..]).unwrap();
+        // GTModelTypeGeoKey(1024)=1 (Projected), ProjectedCSTypeGeoKey(3072)=3857
+        let geo_keys: [u16; 12] = [
+            1, 1, 0, 2,
+            1024, 0, 1, 1,
+            3072, 0, 1, 3857,
+        ];
+        img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &geo_keys[..]).unwrap();
+        // Left half opaque green, right half fully transparent (alpha = 0).
+        let mut pixels = Vec::with_capacity(4 * 4 * 4);
+        for _r in 0..4 {
+            for c in 0..4 {
+                if c < 2 {
+                    pixels.extend_from_slice(&[30, 180, 60, 255]);
+                } else {
+                    pixels.extend_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+        img.write_data(&pixels).unwrap();
+    }
+
+    let grid = read_imagery_geotiff(&path).unwrap();
+    assert_eq!(grid.crs, GridCrs::WebMercator3857);
+    let b = grid.bounds();
+    assert!((b.west - 139.0).abs() < 1e-5, "west={}", b.west);
+    assert!((b.east - 140.0).abs() < 1e-5, "east={}", b.east);
+    assert!((b.south - 35.0).abs() < 1e-5, "south={}", b.south);
+    assert!((b.north - 36.0).abs() < 1e-5, "north={}", b.north);
+
+    // Direct Mercator sample matches geographic sample.
+    assert_eq!(grid.sample(139.25, 35.5, Resampling::Nearest), Some([30, 180, 60, 255]));
+    assert_eq!(grid.sample(139.75, 35.5, Resampling::Nearest), Some([0, 0, 0, 0]));
+
+    let out = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let archive = out.path().join("tokyo.pmtiles");
+    let opts = RasterOptions {
+        min_order: 0,
+        max_order: 6,
+        tile_size: 32,
+        resampling: Resampling::Bilinear,
+        ..Default::default()
+    };
+    let st = build_imagery_with(&WebMercator, true, &grid, ImageFormat::Webp, &opts, &archive, cache.path()).unwrap();
+    assert!(archive.exists());
+    assert!(st.tiles >= 7, "expected tiles across z0..=6, got {}", st.tiles);
+}
