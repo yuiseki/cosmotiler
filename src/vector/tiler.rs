@@ -14,9 +14,16 @@ impl Hasher for FastHasher {
     }
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in chunks.by_ref() {
+            let v = u64::from_ne_bytes(c.try_into().unwrap());
+            h = (h.rotate_left(5) ^ v).wrapping_mul(0x517cc1b727220a95);
         }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+        self.0 = h;
     }
     #[inline]
     fn write_u8(&mut self, i: u8) {
@@ -25,6 +32,10 @@ impl Hasher for FastHasher {
     #[inline]
     fn write_u32(&mut self, i: u32) {
         self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
     }
 }
 
@@ -135,18 +146,40 @@ pub fn project_one_into(proj: &dyn TileProjection, f: &Feature, id: u32, out: &m
         }
         Geom::Area(polys) => {
             if proj.faces() == 1 {
-                let mut ps: Vec<(Vec<Pt>, Vec<Vec<Pt>>)> = Vec::with_capacity(polys.len());
-                for (outer, holes) in polys {
+                if polys.len() == 1 {
+                    let (outer, holes) = &polys[0];
                     let parts = proj.project_polygon(outer, holes, TOL);
                     if parts.len() > 1 {
                         across += 1;
                     }
-                    for (_, p) in parts {
-                        ps.extend(p);
+                    if parts.len() == 1 {
+                        let (_, p) = parts.into_iter().next().unwrap();
+                        if !p.is_empty() {
+                            push(0, FaceGeom::Polygons(p));
+                        }
+                    } else if !parts.is_empty() {
+                        let mut ps: Vec<(Vec<Pt>, Vec<Vec<Pt>>)> = Vec::new();
+                        for (_, p) in parts {
+                            ps.extend(p);
+                        }
+                        if !ps.is_empty() {
+                            push(0, FaceGeom::Polygons(ps));
+                        }
                     }
-                }
-                if !ps.is_empty() {
-                    push(0, FaceGeom::Polygons(ps));
+                } else {
+                    let mut ps: Vec<(Vec<Pt>, Vec<Vec<Pt>>)> = Vec::with_capacity(polys.len());
+                    for (outer, holes) in polys {
+                        let parts = proj.project_polygon(outer, holes, TOL);
+                        if parts.len() > 1 {
+                            across += 1;
+                        }
+                        for (_, p) in parts {
+                            ps.extend(p);
+                        }
+                    }
+                    if !ps.is_empty() {
+                        push(0, FaceGeom::Polygons(ps));
+                    }
                 }
             } else {
                 let mut by_face: BTreeMap<u8, Vec<(Vec<Pt>, Vec<Vec<Pt>>)>> = BTreeMap::new();
@@ -351,6 +384,13 @@ pub fn pieces_of_buffered_into(
                 for iy in iy0..=iy1 {
                     for ix in ix0..=ix1 {
                         let r = tile_rect_m(ix, iy, m);
+                        if b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1 {
+                            let q = quantize(simp_buf, ix, iy);
+                            if q.len() >= 2 {
+                                out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Lines(vec![q]) }));
+                            }
+                            continue;
+                        }
                         let mut ls = vec![];
                         for piece in clip_line(simp_buf, &r) {
                             let q = quantize(&piece, ix, iy);
@@ -430,6 +470,57 @@ pub fn pieces_of_buffered_into(
                         continue;
                     }
                 }
+                let tiles = (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
+                if tiles < SUBDIVIDE_FROM {
+                    let own = o_area + hs_area;
+                    for iy in iy0..=iy1 {
+                        for ix in ix0..=ix1 {
+                            let r = tile_rect_m(ix, iy, m);
+                            if o_area > 0.0
+                                && all_holes_neg
+                                && b.x0 > r.x0
+                                && b.x1 < r.x1
+                                && b.y0 > r.y0
+                                && b.y1 < r.y1
+                                && (hs.is_empty() || hs.iter().all(|h| bbox(h).is_some_and(|hb| hb.x0 > r.x0 && hb.x1 < r.x1 && hb.y0 > r.y0 && hb.y1 < r.y1)))
+                            {
+                                let co = quantize_ring(simp_buf, ix, iy);
+                                if !co.is_empty() {
+                                    let mut rings = Vec::with_capacity(1 + hs.len());
+                                    rings.push(co);
+                                    for h in &hs {
+                                        let ch = quantize_ring(h, ix, iy);
+                                        if !ch.is_empty() {
+                                            rings.push(ch);
+                                        }
+                                    }
+                                    out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Polygons(vec![rings]) }));
+                                }
+                                continue;
+                            }
+                            let mut ps = Vec::new();
+                            for (po, phs) in clip_polygon_of_area(simp_buf, &hs, own, &r) {
+                                let co = quantize_ring(&po, ix, iy);
+                                if co.is_empty() {
+                                    continue;
+                                }
+                                let mut rings = Vec::with_capacity(1 + phs.len());
+                                rings.push(co);
+                                for h in &phs {
+                                    let ch = quantize_ring(h, ix, iy);
+                                    if !ch.is_empty() {
+                                        rings.push(ch);
+                                    }
+                                }
+                                ps.push(rings);
+                            }
+                            if !ps.is_empty() {
+                                out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Polygons(ps) }));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
                 cut_area_with_own(k, simp_buf, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
                 for ((ix, iy), ps) in per {
@@ -465,7 +556,7 @@ pub fn group_vec<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> 
     // Properties as written at each Norder (each attribute from its own zoom), one entry per
     // distinct set. Above the zoom where the last attribute starts, the set no longer changes.
     let mut table: Vec<Props> = vec![];
-    let mut ids: HashMap<Props, u32> = HashMap::new();
+    let mut ids: FastMap<Props, u32> = FastMap::default();
     let mut full: FastMap<u32, Props> = FastMap::default();
     let mut at: FastMap<(u32, u8), u32> = FastMap::default();
     for (key, f) in pieces.iter_mut() {
@@ -478,10 +569,14 @@ pub fn group_vec<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P) -> 
         let z = key.0.min(p.last_change());
         let id = *at.entry((orig, z)).or_insert_with(|| {
             let q = p.at(z);
-            *ids.entry(q.clone()).or_insert_with(|| {
+            if let Some(&existing) = ids.get(&q) {
+                existing
+            } else {
+                let id = table.len() as u32;
+                ids.insert(q.clone(), id);
                 table.push(q);
-                (table.len() - 1) as u32
-            })
+                id
+            }
         });
         if z != key.0 {
             at.insert((orig, key.0), id);
@@ -505,28 +600,81 @@ pub fn merge(fs: Vec<TileFeature>) -> Vec<TileFeature> {
     if fs.len() <= 1 {
         return fs;
     }
-    let mut lines: BTreeMap<(u8, u32), Vec<Vec<[i32; 2]>>> = BTreeMap::new();
-    let mut polys: BTreeMap<(u8, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
-    let mut out = vec![];
+    let mut out = Vec::with_capacity(fs.len());
+    let mut lines: Vec<(u8, u32, Vec<Vec<[i32; 2]>>)> = Vec::new();
+    let mut polys: Vec<(u8, u32, Vec<Vec<Vec<[i32; 2]>>>)> = Vec::new();
     for f in fs {
         match f.geom {
-            TileGeom::Lines(ls) => lines.entry((f.layer, f.props)).or_default().extend(ls),
-            TileGeom::Polygons(ps) => polys.entry((f.layer, f.props)).or_default().extend(ps),
+            TileGeom::Lines(ls) => lines.push((f.layer, f.props, ls)),
+            TileGeom::Polygons(ps) => polys.push((f.layer, f.props, ps)),
             TileGeom::Point(_) => out.push(f),
         }
     }
-    for ((layer, props), ls) in lines {
-        out.push(TileFeature { layer, props, geom: TileGeom::Lines(join_lines(ls)) });
+    if !lines.is_empty() {
+        if lines.len() > 1 {
+            lines.sort_by_key(|(layer, props, _)| (*layer, *props));
+        }
+        let mut it = lines.into_iter();
+        let (mut cur_l, mut cur_p, mut cur_ls) = it.next().unwrap();
+        for (l, p, ls) in it {
+            if l == cur_l && p == cur_p {
+                cur_ls.extend(ls);
+            } else {
+                out.push(TileFeature { layer: cur_l, props: cur_p, geom: TileGeom::Lines(join_lines(cur_ls)) });
+                cur_l = l;
+                cur_p = p;
+                cur_ls = ls;
+            }
+        }
+        out.push(TileFeature { layer: cur_l, props: cur_p, geom: TileGeom::Lines(join_lines(cur_ls)) });
     }
-    for ((layer, props), ps) in polys {
-        out.push(TileFeature { layer, props, geom: TileGeom::Polygons(ps) });
+    if !polys.is_empty() {
+        if polys.len() > 1 {
+            polys.sort_by_key(|(layer, props, _)| (*layer, *props));
+        }
+        let mut it = polys.into_iter();
+        let (mut cur_l, mut cur_p, mut cur_ps) = it.next().unwrap();
+        for (l, p, ps) in it {
+            if l == cur_l && p == cur_p {
+                cur_ps.extend(ps);
+            } else {
+                out.push(TileFeature { layer: cur_l, props: cur_p, geom: TileGeom::Polygons(cur_ps) });
+                cur_l = l;
+                cur_p = p;
+                cur_ps = ps;
+            }
+        }
+        out.push(TileFeature { layer: cur_l, props: cur_p, geom: TileGeom::Polygons(cur_ps) });
     }
     out
 }
 
 /// Join lines whose end is another's start (in their own direction), as long as possible.
-pub fn join_lines(ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
+pub fn join_lines(mut ls: Vec<Vec<[i32; 2]>>) -> Vec<Vec<[i32; 2]>> {
     if ls.len() <= 1 {
+        return ls;
+    }
+    if ls.len() == 2 {
+        let a_end = *ls[0].last().unwrap();
+        let b_start = ls[1][0];
+        let b_end = *ls[1].last().unwrap();
+        let a_start = ls[0][0];
+        if a_end == b_start && b_end != a_start {
+            let b = ls.pop().unwrap();
+            ls[0].extend_from_slice(&b[1..]);
+            return ls;
+        }
+        if b_end == a_start && a_end != b_start {
+            let mut b = ls.pop().unwrap();
+            let a = ls.pop().unwrap();
+            b.extend_from_slice(&a[1..]);
+            return vec![b];
+        }
+        if a_end == b_start && b_end == a_start {
+            let b = ls.pop().unwrap();
+            ls[0].extend_from_slice(&b[1..]);
+            return ls;
+        }
         return ls;
     }
     let mut ls: Vec<Option<Vec<[i32; 2]>>> = ls.into_iter().map(Some).collect();
@@ -1093,44 +1241,30 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
     }
     let mut out = vec![];
     let cfg = profile.config();
-    // Single pass to find which layers are present and group feature indices by layer.
     let n_layers = layers.len();
     let mut active_mask = 0u64;
     let use_mask = n_layers <= 64;
+    let mut counts = [0usize; 64];
     if use_mask {
         for f in features {
             let li = f.layer as usize;
             if li < n_layers {
                 active_mask |= 1u64 << li;
+                counts[li] += 1;
             }
         }
         if active_mask == 0 {
             return Ok(vec![]);
         }
     }
-    let mut layer_fs: Vec<&TileFeature> = Vec::new();
     let mut seen_props: Vec<u32> = Vec::new();
-    for (li, name) in layers.iter().enumerate() {
-        if use_mask && (active_mask & (1u64 << li)) == 0 {
-            continue;
-        }
-        layer_fs.clear();
-        for f in features {
-            if f.layer as usize == li {
-                layer_fs.push(f);
-            }
-        }
-        if layer_fs.is_empty() {
-            continue;
-        }
+    // Helper closure to encode one layer's features.
+    let mut encode_one = |name: &str, slice: &[&TileFeature]| -> Result<()> {
         let mut w = LayerWriter::new(name, EXTENT as u32)?;
-        // A column for each key some feature of the layer has, in the order of props::KEYS, typed
-        // by the first value found. Stack arrays avoid per-layer heap allocations.
         let mut kinds: [Option<PropKind>; KEYS.len()] = [None; KEYS.len()];
         let mut any_key = false;
         seen_props.clear();
-        for f in &layer_fs {
-            // Skip duplicate property IDs in the schema scan (e.g. hundreds of identical buildings).
+        for f in slice {
             if seen_props.len() <= 64 {
                 if seen_props.contains(&f.props) {
                     continue;
@@ -1161,7 +1295,7 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
                 }
             }
         }
-        for f in &layer_fs {
+        for f in slice {
             let p = props.props_ref(f.props);
             let gt = match &f.geom {
                 TileGeom::Point(_) => GeometryType::Point,
@@ -1194,7 +1328,6 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
                 for a in &p.attrs {
                     let idx = key_id(a.key) as usize;
                     let (Some(col), Some(kind)) = (cols[idx], kinds[idx]) else { continue };
-                    // A value of another type than the column's is left out.
                     match (&a.val, kind) {
                         (Val::Str(v), PropKind::Str) => {
                             fw.property(col, &**v)?;
@@ -1215,6 +1348,64 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
             fw.finish()?;
         }
         out.extend(w.encode(cfg)?);
+        Ok(())
+    };
+
+    if use_mask {
+        let n_active = active_mask.count_ones();
+        if n_active == 1 {
+            let li = active_mask.trailing_zeros() as usize;
+            let mut layer_fs: Vec<&TileFeature> = Vec::with_capacity(counts[li]);
+            for f in features {
+                if f.layer as usize == li {
+                    layer_fs.push(f);
+                }
+            }
+            encode_one(layers[li], &layer_fs)?;
+            return Ok(out);
+        }
+        // Single-pass bucket scatter into a flat slice using prefix sums (avoids n_active scans).
+        let mut offsets = [0usize; 65];
+        let mut total = 0usize;
+        let mut m = active_mask;
+        while m != 0 {
+            let li = m.trailing_zeros() as usize;
+            m &= m - 1;
+            offsets[li] = total;
+            total += counts[li];
+        }
+        let mut cursors = offsets;
+        let mut flat: Vec<&TileFeature> = vec![&features[0]; total];
+        for f in features {
+            let li = f.layer as usize;
+            if li < n_layers {
+                let pos = cursors[li];
+                flat[pos] = f;
+                cursors[li] = pos + 1;
+            }
+        }
+        let mut m = active_mask;
+        while m != 0 {
+            let li = m.trailing_zeros() as usize;
+            m &= m - 1;
+            let start = offsets[li];
+            let end = start + counts[li];
+            encode_one(layers[li], &flat[start..end])?;
+        }
+        return Ok(out);
+    }
+
+    let mut layer_fs: Vec<&TileFeature> = Vec::new();
+    for (li, name) in layers.iter().enumerate() {
+        layer_fs.clear();
+        for f in features {
+            if f.layer as usize == li {
+                layer_fs.push(f);
+            }
+        }
+        if !layer_fs.is_empty() {
+            encode_one(name, &layer_fs)?;
+        }
     }
     Ok(out)
 }
