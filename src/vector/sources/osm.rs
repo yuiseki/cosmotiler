@@ -1323,11 +1323,11 @@ pub fn read_schema_with_ocean(
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();
         let spilled_before = stats.timings.late_spill;
-        let chunks: Vec<&[Feature]> = coast_feats.chunks(8).collect();
-        // Overlap `cut_features` with `intern_and_spill` on a dedicated spill thread so large
-        // land/ocean sets (US/Planet) do not stall all workers between batches.
+        let chunks: Vec<&[Feature]> = coast_feats.chunks(4).collect();
+        // Overlap `cut_features` with `intern_and_spill` on a dedicated spill thread with a tight
+        // channel bound (1 batch of `n_threads * 4` features) so land/ocean pieces stay in RAM cap.
         interner = std::thread::scope(|sc| -> Result<PropsInterner> {
-            let (ctx, crx) = sync_channel::<Vec<BlockOut>>(2);
+            let (ctx, crx) = sync_channel::<Vec<BlockOut>>(1);
             let spill_to = &mut *out;
             let mut interner = interner;
             let spill_h = sc.spawn(move || -> Result<PropsInterner> {
@@ -1340,7 +1340,7 @@ pub fn read_schema_with_ocean(
             });
             let mut ctx = Some(ctx);
             let mut spill_h = Some(spill_h);
-            for batch in chunks.chunks(rayon::current_num_threads().max(1) * 2) {
+            for batch in chunks.chunks(rayon::current_num_threads().max(1)) {
                 let outs: Vec<BlockOut> = batch
                     .par_iter()
                     .map(|fs| {
