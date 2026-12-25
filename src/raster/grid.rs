@@ -479,6 +479,51 @@ impl ImagerySource for ImageryMosaic {
     }
 }
 
+/// Multi-tile imagery mosaic backed by arbitrary boxed [`ImagerySource`]s (in-memory or on-demand tiled).
+pub struct BoxedImageryMosaic {
+    sources: Vec<(LonLatBounds, Box<dyn ImagerySource>)>,
+    bounds: LonLatBounds,
+}
+
+impl BoxedImageryMosaic {
+    pub fn new(sources: Vec<Box<dyn ImagerySource>>) -> anyhow::Result<Self> {
+        let with_bounds: Vec<_> = sources.into_iter().map(|s| (s.bounds(), s)).collect();
+        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b))
+            .ok_or_else(|| anyhow::anyhow!("imagery mosaic requires at least one source"))?;
+        Ok(Self { sources: with_bounds, bounds })
+    }
+}
+
+impl ImagerySource for BoxedImageryMosaic {
+    fn bounds(&self) -> LonLatBounds {
+        self.bounds
+    }
+
+    fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]> {
+        for (b, s) in &self.sources {
+            if b.contains(lon, lat) {
+                if let Some(p) = s.sample(lon, lat, mode) {
+                    if p[3] > 0 {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
+        for (_b, s) in &self.sources {
+            if let Some(p) = s.sample_mercator(fx, fy, mode) {
+                if p[3] > 0 {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Multi-tile DEM mosaic backed by a list of [`DemGrid`]s.
 pub struct DemMosaic {
     grids: Vec<(LonLatBounds, DemGrid)>,

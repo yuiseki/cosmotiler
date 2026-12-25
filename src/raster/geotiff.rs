@@ -1,9 +1,11 @@
 //! Pure-Rust GeoTIFF reader for geographic and projected Equirectangular Imagery and DEM rasters
 //! on any [`ReferenceBody`](crate::core::body::ReferenceBody).
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use tiff::ColorType;
@@ -11,7 +13,11 @@ use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
 use crate::core::body::{self, CustomBody, ReferenceBody};
-use crate::raster::grid::{DemGrid, GeoTransform, GridCrs, RgbaGrid};
+use crate::core::projection::{TileProjection, WebMercator};
+use crate::raster::grid::{
+    DemGrid, GeoTransform, GridCrs, ImagerySource, LonLatBounds, Resampling, RgbaGrid,
+    WEB_MERCATOR_HALF_WORLD, lon_lat_to_mercator_m, mercator_m_to_lon_lat,
+};
 
 /// Read raw affine transform in the file's native CRS units (degrees or metres).
 fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Result<GeoTransform> {
@@ -222,26 +228,27 @@ pub fn read_imagery_geotiff(path: &Path) -> Result<RgbaGrid> {
     read_imagery_geotiff_on(path, body::default_body())
 }
 
-/// Read a geographic or projected Equirectangular GeoTIFF as an RGBA8 imagery grid, using
-/// `fallback_body` if projected GeoKeys do not embed an ellipsoid.
-pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Result<RgbaGrid> {
-    let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
-    let (w, h) = dec.dimensions()?;
-    let (transform, crs) = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
-    let nodata_f32 = read_nodata(&mut dec);
-    let nodata_u8 = nodata_f32.and_then(|v| {
-        if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
-            Some(v as u8)
-        } else {
-            None
-        }
-    });
-    let color = dec.colortype()?;
-    let img = dec.read_image()?;
-    let n = (w as usize) * (h as usize);
-    let mut rgba = Vec::with_capacity(n * 4);
+/// Inspect a GeoTIFF's dimensions `(width, height)` without decoding pixel data.
+/// Returns `None` for non-GeoTIFF files or unreadable headers.
+pub fn geotiff_dimensions(path: &Path) -> Option<(usize, usize)> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "tif" | "tiff") {
+        return None;
+    }
+    let mut dec = Decoder::new(BufReader::new(File::open(path).ok()?)).ok()?;
+    let (w, h) = dec.dimensions().ok()?;
+    Some((w as usize, h as usize))
+}
 
+/// Convert a decoded TIFF buffer (`n` pixels) into RGBA8 bytes, applying optional nodata masking.
+fn decoding_result_to_rgba(
+    color: ColorType,
+    img: DecodingResult,
+    n: usize,
+    nodata_u8: Option<u8>,
+    nodata_f32: Option<f32>,
+) -> Result<Vec<u8>> {
+    let mut rgba = Vec::with_capacity(n * 4);
     let is_f32_nodata = |x: f32| -> bool {
         !x.is_finite() || nodata_f32.is_some_and(|nd| (x - nd).abs() <= nd.abs().max(1.0) * 1e-5)
     };
@@ -255,7 +262,6 @@ pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -
         if max_v <= 2.0 { 255.0 } else { 1.0 }
     };
     let f32_to_u8 = |x: f32, scale: f32| -> u8 { (x * scale).clamp(0.0, 255.0).round() as u8 };
-
     let to_u8 = |v: u16| (v >> 8) as u8;
     match (color, img) {
         (ColorType::RGBA(8), DecodingResult::U8(v)) => rgba = v,
@@ -348,9 +354,292 @@ pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -
         (ct, _) => bail!("unsupported imagery GeoTIFF color type: {ct:?}"),
     }
     if rgba.len() != n * 4 {
-        bail!("imagery GeoTIFF pixel count mismatch: got {} bytes for {w}x{h} RGBA", rgba.len());
+        bail!("imagery GeoTIFF pixel count mismatch: got {} bytes for {n} RGBA pixels", rgba.len());
     }
+    Ok(rgba)
+}
+
+/// Read a geographic or projected Equirectangular GeoTIFF as an RGBA8 imagery grid, using
+/// `fallback_body` if projected GeoKeys do not embed an ellipsoid.
+pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Result<RgbaGrid> {
+    let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
+    let (w, h) = dec.dimensions()?;
+    let (transform, crs) = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
+    let nodata_f32 = read_nodata(&mut dec);
+    let nodata_u8 = nodata_f32.and_then(|v| {
+        if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
+            Some(v as u8)
+        } else {
+            None
+        }
+    });
+    let color = dec.colortype()?;
+    let img = dec.read_image()?;
+    let n = (w as usize) * (h as usize);
+    let rgba = decoding_result_to_rgba(color, img, n, nodata_u8, nodata_f32)?;
     Ok(RgbaGrid::new_with_crs(w as usize, h as usize, transform, crs, rgba))
+}
+
+struct CachedChunk {
+    width: usize,
+    data: Arc<[u8]>,
+}
+
+struct ChunkLru {
+    entries: HashMap<u32, (u64, Arc<CachedChunk>)>,
+    order: BTreeMap<u64, u32>,
+    tick: u64,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl ChunkLru {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+            tick: 0,
+            bytes: 0,
+            max_bytes: max_bytes.max(1 << 20),
+        }
+    }
+
+    fn get(&mut self, idx: u32) -> Option<Arc<CachedChunk>> {
+        let (old_tick, chunk) = self.entries.get_mut(&idx)?;
+        self.order.remove(old_tick);
+        self.tick += 1;
+        *old_tick = self.tick;
+        self.order.insert(self.tick, idx);
+        Some(Arc::clone(chunk))
+    }
+
+    fn insert(&mut self, idx: u32, chunk: Arc<CachedChunk>) {
+        if let Some((old_tick, old)) = self.entries.remove(&idx) {
+            self.order.remove(&old_tick);
+            self.bytes = self.bytes.saturating_sub(old.data.len());
+        }
+        let sz = chunk.data.len();
+        while self.bytes + sz > self.max_bytes && !self.order.is_empty() {
+            if let Some((&oldest_tick, &oldest_idx)) = self.order.iter().next() {
+                self.order.remove(&oldest_tick);
+                if let Some((_, evicted)) = self.entries.remove(&oldest_idx) {
+                    self.bytes = self.bytes.saturating_sub(evicted.data.len());
+                }
+            }
+        }
+        self.tick += 1;
+        self.bytes += sz;
+        self.order.insert(self.tick, idx);
+        self.entries.insert(idx, (self.tick, chunk));
+    }
+}
+
+/// On-demand, bounded-memory GeoTIFF imagery source reading tiles/strips through an LRU cache.
+pub struct TiledGeoTiff {
+    path: PathBuf,
+    pub width: usize,
+    pub height: usize,
+    chunk_w: usize,
+    chunk_h: usize,
+    chunks_x: usize,
+    pub transform: GeoTransform,
+    pub crs: GridCrs,
+    color: ColorType,
+    nodata_u8: Option<u8>,
+    nodata_f32: Option<f32>,
+    cache: Mutex<ChunkLru>,
+    decoders: Mutex<Vec<Decoder<BufReader<File>>>>,
+}
+
+impl TiledGeoTiff {
+    /// Open a GeoTIFF for on-demand chunk decoding with an LRU cache capped at `cache_bytes`.
+    pub fn open_on(path: &Path, fallback_body: &dyn ReferenceBody, cache_bytes: usize) -> Result<Self> {
+        let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
+        let (w, h) = dec.dimensions()?;
+        let (transform, crs) = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
+        let nodata_f32 = read_nodata(&mut dec);
+        let nodata_u8 = nodata_f32.and_then(|v| {
+            if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
+                Some(v as u8)
+            } else {
+                None
+            }
+        });
+        let color = dec.colortype()?;
+        let (cw, ch) = dec.chunk_dimensions();
+        let chunk_w = (cw as usize).max(1);
+        let chunk_h = (ch as usize).max(1);
+        let chunks_x = (w as usize).div_ceil(chunk_w);
+        Ok(Self {
+            path: path.to_path_buf(),
+            width: w as usize,
+            height: h as usize,
+            chunk_w,
+            chunk_h,
+            chunks_x,
+            transform,
+            crs,
+            color,
+            nodata_u8,
+            nodata_f32,
+            cache: Mutex::new(ChunkLru::new(cache_bytes)),
+            decoders: Mutex::new(vec![dec]),
+        })
+    }
+
+    fn get_chunk(&self, chunk_idx: u32) -> Option<Arc<CachedChunk>> {
+        if let Some(hit) = self.cache.lock().unwrap().get(chunk_idx) {
+            return Some(hit);
+        }
+        let mut dec = match self.decoders.lock().unwrap().pop() {
+            Some(d) => d,
+            None => {
+                let f = File::open(&self.path).ok()?;
+                Decoder::new(BufReader::new(f)).ok()?.with_limits(Limits::unlimited())
+            }
+        };
+        let (dw, dh) = dec.chunk_data_dimensions(chunk_idx);
+        let decoded = dec.read_chunk(chunk_idx).ok()?;
+        self.decoders.lock().unwrap().push(dec);
+        let n = (dw as usize) * (dh as usize);
+        let rgba = decoding_result_to_rgba(self.color, decoded, n, self.nodata_u8, self.nodata_f32).ok()?;
+        let chunk = Arc::new(CachedChunk {
+            width: dw as usize,
+            data: Arc::from(rgba),
+        });
+        self.cache.lock().unwrap().insert(chunk_idx, Arc::clone(&chunk));
+        Some(chunk)
+    }
+
+    fn pixel(&self, c: isize, r: isize, wrap_x: bool) -> Option<[u8; 4]> {
+        if r < 0 || r >= self.height as isize {
+            return None;
+        }
+        let col = if wrap_x {
+            c.rem_euclid(self.width as isize) as usize
+        } else if c < 0 || c >= self.width as isize {
+            return None;
+        } else {
+            c as usize
+        };
+        let row = r as usize;
+        let cx = col / self.chunk_w;
+        let cy = row / self.chunk_h;
+        let chunk_idx = (cy * self.chunks_x + cx) as u32;
+        let chunk = self.get_chunk(chunk_idx)?;
+        let lx = col - cx * self.chunk_w;
+        let ly = row - cy * self.chunk_h;
+        let idx = (ly * chunk.width + lx) * 4;
+        if idx + 4 > chunk.data.len() {
+            return None;
+        }
+        Some([chunk.data[idx], chunk.data[idx + 1], chunk.data[idx + 2], chunk.data[idx + 3]])
+    }
+
+    fn sample_pixel(&self, col: f64, row: f64, wrap_x: bool, mode: Resampling) -> Option<[u8; 4]> {
+        match mode {
+            Resampling::Nearest => self.pixel(col.round() as isize, row.round() as isize, wrap_x),
+            Resampling::Bilinear => {
+                let c0 = col.floor() as isize;
+                let r0 = row.floor() as isize;
+                let fx = col - c0 as f64;
+                let fy = row - r0 as f64;
+                let samples = [
+                    (self.pixel(c0, r0, wrap_x), (1.0 - fx) * (1.0 - fy)),
+                    (self.pixel(c0 + 1, r0, wrap_x), fx * (1.0 - fy)),
+                    (self.pixel(c0, r0 + 1, wrap_x), (1.0 - fx) * fy),
+                    (self.pixel(c0 + 1, r0 + 1, wrap_x), fx * fy),
+                ];
+                let (mut r_acc, mut g_acc, mut b_acc, mut a_acc, mut w_rgb, mut w_all) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                for (px, w) in samples {
+                    let Some(p) = px else { continue };
+                    let a = p[3] as f64 / 255.0;
+                    w_all += w;
+                    a_acc += w * a;
+                    let wa = w * a;
+                    w_rgb += wa;
+                    r_acc += wa * p[0] as f64;
+                    g_acc += wa * p[1] as f64;
+                    b_acc += wa * p[2] as f64;
+                }
+                if w_all == 0.0 {
+                    return None;
+                }
+                if w_rgb == 0.0 {
+                    return Some([0, 0, 0, 0]);
+                }
+                Some([
+                    (r_acc / w_rgb).round().clamp(0.0, 255.0) as u8,
+                    (g_acc / w_rgb).round().clamp(0.0, 255.0) as u8,
+                    (b_acc / w_rgb).round().clamp(0.0, 255.0) as u8,
+                    ((a_acc / w_all) * 255.0).round().clamp(0.0, 255.0) as u8,
+                ])
+            }
+        }
+    }
+}
+
+impl ImagerySource for TiledGeoTiff {
+    fn bounds(&self) -> LonLatBounds {
+        let raw = self.transform.bounds(self.width, self.height);
+        match self.crs {
+            GridCrs::Geographic => raw,
+            GridCrs::WebMercator3857 => {
+                let (west, south) = mercator_m_to_lon_lat(raw.west, raw.south);
+                let (east, north) = mercator_m_to_lon_lat(raw.east, raw.north);
+                LonLatBounds { west, south, east, north }
+            }
+        }
+    }
+
+    fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]> {
+        match self.crs {
+            GridCrs::Geographic => {
+                let b = self.transform.bounds(self.width, self.height);
+                let wrap_x = b.is_global_lon();
+                let lon = if wrap_x {
+                    let mut l = lon;
+                    while l < b.west {
+                        l += 360.0;
+                    }
+                    while l >= b.east {
+                        l -= 360.0;
+                    }
+                    l
+                } else {
+                    lon
+                };
+                let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
+                self.sample_pixel(col, row, wrap_x, mode)
+            }
+            GridCrs::WebMercator3857 => {
+                let (mx, my) = lon_lat_to_mercator_m(lon, lat);
+                let raw = self.transform.bounds(self.width, self.height);
+                let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                self.sample_pixel(col, row, wrap_x, mode)
+            }
+        }
+    }
+
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
+        match self.crs {
+            GridCrs::Geographic => {
+                let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+                self.sample(lon, lat, mode)
+            }
+            GridCrs::WebMercator3857 => {
+                let mx = (fx * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                let raw = self.transform.bounds(self.width, self.height);
+                let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                self.sample_pixel(col, row, wrap_x, mode)
+            }
+        }
+    }
 }
 
 /// Read a single-band geographic or projected Equirectangular GeoTIFF as an f32 DEM elevation grid (meters).

@@ -16,8 +16,8 @@ use anyhow::{Context, Result, bail};
 use cosmotiler::core::body::{self, ReferenceBody};
 use cosmotiler::core::bundle::{self, DemEncoding, DemFormat, ImageFormat};
 use cosmotiler::core::projection::{Healpix, HealpixAuthalic, TileProjection, WebMercator};
-use cosmotiler::raster::geotiff::{read_dem_geotiff_on, read_imagery_file_on};
-use cosmotiler::raster::grid::{DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
+use cosmotiler::raster::geotiff::{TiledGeoTiff, geotiff_dimensions, read_dem_geotiff_on, read_imagery_file_on};
+use cosmotiler::raster::grid::{BoxedImageryMosaic, DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
 use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_with};
 use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::{self as schemas, Schema, TileProps};
@@ -787,6 +787,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
     let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
     let mut ref_body: &'static dyn ReferenceBody = body::default_body();
+    let mut spill_memory: Option<usize> = None;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -819,13 +820,14 @@ fn run_imagery(args: &[String]) -> Result<()> {
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
             "--center" => { opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
+            "--spill-memory" => { spill_memory = Some(cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 512M)")?)?); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--quality 85] [--lossless] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--quality 85] [--lossless] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--spill-memory SIZE] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
@@ -843,37 +845,89 @@ fn run_imagery(args: &[String]) -> Result<()> {
         format!("{first_name} + {} files (cosmotiler {})", inputs.len() - 1, env!("CARGO_PKG_VERSION"))
     };
     let t = Instant::now();
-    let grids = inputs
-        .par_iter()
-        .map(|p| read_imagery_file_on(p, ref_body))
-        .collect::<Result<Vec<_>>>()?;
-    let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
-    eprintln!(
-        "read {} imagery file(s) ({:.1} Mpx) in {:.2?} {}",
-        grids.len(),
-        total_px as f64 / 1e6,
-        t.elapsed(),
-        cosmotiler::mem()
-    );
+    // Auto-switch to bounded-memory on-demand GeoTIFF chunk decoding when uncompressed RGBA exceeds
+    // the memory budget (default 2 GiB) or when `--spill-memory` is explicitly provided.
+    const DEFAULT_IMAGERY_RAM_BUDGET: usize = 2 << 30;
+    let budget = spill_memory.unwrap_or(DEFAULT_IMAGERY_RAM_BUDGET);
+    let est_rgba_bytes: u64 = inputs
+        .iter()
+        .filter_map(|p| geotiff_dimensions(p))
+        .map(|(w, h)| (w as u64).saturating_mul(h as u64).saturating_mul(4))
+        .sum();
+    let use_streaming = spill_memory.is_some() || est_rgba_bytes > budget as u64;
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), maps_earth(ref_body, &inputs))?;
-    let t2 = Instant::now();
-    let st = if grids.len() == 1 {
-        let src: &dyn ImagerySource = &grids[0];
-        build_imagery_with(proj, mercator, src, format, &opts, &out, &cache)?
+    let st = if use_streaming {
+        let per_file_cache = (budget / inputs.len().max(1)).max(4 << 20);
+        let sources: Vec<Box<dyn ImagerySource>> = inputs
+            .par_iter()
+            .map(|p| -> Result<Box<dyn ImagerySource>> {
+                if geotiff_dimensions(p).is_some() {
+                    Ok(Box::new(TiledGeoTiff::open_on(p, ref_body, per_file_cache)?))
+                } else {
+                    Ok(Box::new(read_imagery_file_on(p, ref_body)?))
+                }
+            })
+            .collect::<Result<_>>()?;
+        eprintln!(
+            "opened {} imagery file(s) in bounded-memory mode ({:.1} Mpx, {} MiB cache) in {:.2?} {}",
+            sources.len(),
+            est_rgba_bytes as f64 / 4e6,
+            budget >> 20,
+            t.elapsed(),
+            cosmotiler::mem()
+        );
+        let t2 = Instant::now();
+        let st = if sources.len() == 1 {
+            build_imagery_with(proj, mercator, sources[0].as_ref(), format, &opts, &out, &cache)?
+        } else {
+            let mosaic = BoxedImageryMosaic::new(sources)?;
+            build_imagery_with(proj, mercator, &mosaic, format, &opts, &out, &cache)?
+        };
+        eprintln!(
+            "imagery ({}, {}): {} faces, {} tiles, {} bytes in {:.2?} {}",
+            format.as_str(),
+            if mercator { "mercator" } else { "healpix" },
+            st.faces.len(),
+            st.tiles,
+            st.bytes,
+            t2.elapsed(),
+            cosmotiler::mem()
+        );
+        st
     } else {
-        let mosaic = ImageryMosaic::new(grids)?;
-        build_imagery_with(proj, mercator, &mosaic, format, &opts, &out, &cache)?
+        let grids = inputs
+            .par_iter()
+            .map(|p| read_imagery_file_on(p, ref_body))
+            .collect::<Result<Vec<_>>>()?;
+        let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
+        eprintln!(
+            "read {} imagery file(s) ({:.1} Mpx) in {:.2?} {}",
+            grids.len(),
+            total_px as f64 / 1e6,
+            t.elapsed(),
+            cosmotiler::mem()
+        );
+        let t2 = Instant::now();
+        let st = if grids.len() == 1 {
+            let src: &dyn ImagerySource = &grids[0];
+            build_imagery_with(proj, mercator, src, format, &opts, &out, &cache)?
+        } else {
+            let mosaic = ImageryMosaic::new(grids)?;
+            build_imagery_with(proj, mercator, &mosaic, format, &opts, &out, &cache)?
+        };
+        eprintln!(
+            "imagery ({}, {}): {} faces, {} tiles, {} bytes in {:.2?} {}",
+            format.as_str(),
+            if mercator { "mercator" } else { "healpix" },
+            st.faces.len(),
+            st.tiles,
+            st.bytes,
+            t2.elapsed(),
+            cosmotiler::mem()
+        );
+        st
     };
-    eprintln!(
-        "imagery ({}, {}): {} faces, {} tiles, {} bytes in {:.2?} {}",
-        format.as_str(),
-        if mercator { "mercator" } else { "healpix" },
-        st.faces.len(),
-        st.tiles,
-        st.bytes,
-        t2.elapsed(),
-        cosmotiler::mem()
-    );
+    let _ = st;
     Ok(())
 }
 

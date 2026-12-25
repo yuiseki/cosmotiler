@@ -497,3 +497,61 @@ fn epsg3857_geotiff_with_alpha_builds_aligned_mercator_pmtiles_and_skips_transpa
     assert!(archive.exists());
     assert!(st.tiles >= 7, "expected tiles across z0..=6, got {}", st.tiles);
 }
+
+#[test]
+fn tiled_geotiff_streaming_matches_in_memory_exact_output() {
+    use cosmotiler::core::body::Wgs84;
+    use cosmotiler::core::projection::WebMercator;
+    use cosmotiler::raster::geotiff::{TiledGeoTiff, read_imagery_geotiff};
+    use cosmotiler::raster::tiler::build_imagery_with;
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGB8;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("striped_global.tif");
+    let (w, h) = (64u32, 32u32);
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(f).unwrap();
+        let mut img = enc.new_image::<RGB8>(w, h).unwrap();
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[360.0 / w as f64, 180.0 / h as f64, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, -180.0, 90.0, 0.0][..]).unwrap();
+        let mut pixels = Vec::with_capacity((w * h * 3) as usize);
+        for r in 0..h {
+            for c in 0..w {
+                pixels.push(((c * 4) & 0xff) as u8);
+                pixels.push(((r * 8) & 0xff) as u8);
+                pixels.push((((r + c) * 3) & 0xff) as u8);
+            }
+        }
+        img.write_data(&pixels).unwrap();
+    }
+
+    let in_mem = read_imagery_geotiff(&path).unwrap();
+    // Tiny cache budget forces LRU evictions while tiling across z0..=5 (multi-level quadtree recursion).
+    let tiled = TiledGeoTiff::open_on(&path, &Wgs84, 1 << 10).unwrap();
+
+    let out_a = tempfile::tempdir().unwrap();
+    let out_b = tempfile::tempdir().unwrap();
+    let cache_a = tempfile::tempdir().unwrap();
+    let cache_b = tempfile::tempdir().unwrap();
+    let p_mem = out_a.path().join("same.pmtiles");
+    let p_tiled = out_b.path().join("same.pmtiles");
+    let opts = RasterOptions {
+        min_order: 0,
+        max_order: 5,
+        tile_size: 16,
+        resampling: Resampling::Bilinear,
+        lossless: true,
+        ..Default::default()
+    };
+
+    let st_mem = build_imagery_with(&WebMercator, true, &in_mem, ImageFormat::Png, &opts, &p_mem, cache_a.path()).unwrap();
+    let st_tiled = build_imagery_with(&WebMercator, true, &tiled, ImageFormat::Png, &opts, &p_tiled, cache_b.path()).unwrap();
+    // z0..=5 global = 1 + 4 + 16 + 64 + 256 + 1024 = 1365 tiles.
+    assert_eq!(st_mem.tiles, 1365);
+    assert_eq!(st_tiled.tiles, 1365);
+    assert_eq!(st_mem.bytes, st_tiled.bytes);
+    assert_eq!(std::fs::read(&p_mem).unwrap(), std::fs::read(&p_tiled).unwrap());
+}
