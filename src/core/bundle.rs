@@ -135,6 +135,9 @@ pub struct BundleSpec {
     pub attribution: String,
     /// Optional geographic bounds `[min_lon, min_lat, max_lon, max_lat]` written to XYZ PMTiles headers.
     pub bounds: Option<[f64; 4]>,
+    /// Optional explicit `(lon, lat, optional_zoom)` written to XYZ PMTiles headers instead of the
+    /// bounds midpoint.
+    pub center: Option<(f64, f64, Option<u8>)>,
     /// For EqualTiles A, the ellipsoid of the authalic latitude tiles are cut by; none for
     /// EqualTiles G (geodetic latitude), which writes nothing about it.
     pub authalic: Option<Ellipsoid>,
@@ -178,6 +181,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
@@ -190,6 +194,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
@@ -202,12 +207,18 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
 
     pub fn with_bounds(mut self, bounds: [f64; 4]) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    pub fn with_center(mut self, lon: f64, lat: f64, zoom: Option<u8>) -> Self {
+        self.center = Some((lon, lat, zoom));
         self
     }
 
@@ -544,17 +555,23 @@ impl FaceWriters {
             .max_zoom(max)
             .metadata(self.metadata(face).to_string());
         if self.xyz.is_some() {
+            let mut default_cz = min;
             if let Some([min_lon, min_lat, max_lon, max_lat]) = self.spec.bounds {
                 let min_lon = min_lon.clamp(-180.0, 180.0);
                 let max_lon = max_lon.clamp(-180.0, 180.0);
                 let min_lat = min_lat.clamp(-85.05112878, 85.05112878);
                 let max_lat = max_lat.clamp(-85.05112878, 85.05112878);
                 let span = (max_lon - min_lon).abs().max((max_lat - min_lat).abs()).max(1e-6);
-                let cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
+                default_cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
                 writer = writer
                     .bounds(min_lon, min_lat, max_lon, max_lat)
                     .center((min_lon + max_lon) * 0.5, (min_lat + max_lat) * 0.5)
-                    .center_zoom(cz);
+                    .center_zoom(default_cz);
+            }
+            if let Some((lon, lat, cz)) = self.spec.center {
+                writer = writer
+                    .center(lon.clamp(-180.0, 180.0), lat.clamp(-85.05112878, 85.05112878))
+                    .center_zoom(cz.unwrap_or(default_cz).clamp(min, max));
             }
         }
         if self.spec.kind.compression() != Compression::None {

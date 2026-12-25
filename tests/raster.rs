@@ -83,6 +83,7 @@ fn build_global_imagery_bundle_covers_all_12_faces_and_pyramid() {
         resampling: Resampling::Bilinear,
         attribution: "Test Imagery".into(),
         source: "synthetic-imagery".into(),
+        ..Default::default()
     };
     let st = build_imagery(&grid, ImageFormat::Webp, &opts, out.path(), cache.path()).unwrap();
     assert_eq!(st.faces.len(), 12);
@@ -115,6 +116,7 @@ fn build_regional_dem_bundle_prunes_empty_faces_and_writes_terrarium() {
         resampling: Resampling::Bilinear,
         attribution: "Test DEM".into(),
         source: "synthetic-dem".into(),
+        ..Default::default()
     };
     let st = build_dem(&grid, DemEncoding::Terrarium, &opts, out.path(), cache.path()).unwrap();
     // Regional DEM around Japan should only touch 1-2 faces (face 1), not all 12.
@@ -229,6 +231,7 @@ fn build_imagery_with_web_mercator_writes_single_xyz_pmtiles() {
         resampling: Resampling::Bilinear,
         attribution: "NASA LRO".into(),
         source: "moon".into(),
+        ..Default::default()
     };
     let st = build_imagery_with(&WebMercator, true, &grid, ImageFormat::Webp, &opts, &archive_path, cache.path()).unwrap();
     // Web Mercator z=0 (1 tile) + z=1 (4 tiles) = 5 tiles in 1 archive.
@@ -319,4 +322,67 @@ fn read_imagery_geotiff_reads_float32_rgb_with_nodata() {
     assert_eq!((grid.width, grid.height), (2, 1));
     assert_eq!(grid.sample(-90.0, 0.0, Resampling::Nearest), Some([0, 0, 0, 0]));
     assert_eq!(grid.sample(90.0, 0.0, Resampling::Nearest), Some([204, 102, 51, 255]));
+}
+
+/// Read `(center_lon, center_lat, center_zoom)` from a PMTiles v3 file header (bytes 118..127).
+fn read_pmtiles_center(path: &std::path::Path) -> (f64, f64, u8) {
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.len() >= 127 && &bytes[0..7] == b"PMTiles");
+    let cz = bytes[118];
+    let clon = i32::from_le_bytes(bytes[119..123].try_into().unwrap()) as f64 / 1e7;
+    let clat = i32::from_le_bytes(bytes[123..127].try_into().unwrap()) as f64 / 1e7;
+    (clon, clat, cz)
+}
+
+#[test]
+fn imagery_pmtiles_header_center_default_and_explicit_override() {
+    use cosmotiler::core::projection::WebMercator;
+    use cosmotiler::raster::tiler::build_imagery_with;
+
+    // Tokyo + Ogasawara-like bounds whose midpoint lies in open ocean (~146.45E, 28N).
+    let tf = GeoTransform { origin_lon: 138.9, origin_lat: 35.9, pixel_lon: 1.51, pixel_lat: -1.58 };
+    let grid = RgbaGrid::new(10, 10, tf, vec![50, 100, 150, 255].repeat(100));
+    let out = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+
+    // Default center = midpoint of bounds.
+    let default_path = out.path().join("default.pmtiles");
+    let opts_default = RasterOptions {
+        min_order: 0,
+        max_order: 2,
+        tile_size: 32,
+        resampling: Resampling::Nearest,
+        ..Default::default()
+    };
+    build_imagery_with(&WebMercator, true, &grid, ImageFormat::Png, &opts_default, &default_path, cache.path()).unwrap();
+    let (dlon, dlat, _dz) = read_pmtiles_center(&default_path);
+    assert!((dlon - 146.45).abs() < 1e-4, "expected default midpoint ~146.45, got {dlon}");
+    assert!((dlat - 28.0).abs() < 1e-4, "expected default midpoint ~28.0, got {dlat}");
+
+    // Explicit center override (lon, lat, zoom).
+    let custom_path = out.path().join("custom.pmtiles");
+    let opts_custom = RasterOptions {
+        min_order: 0,
+        max_order: 12,
+        tile_size: 16,
+        resampling: Resampling::Nearest,
+        center: Some((139.69, 35.69, Some(11))),
+        ..Default::default()
+    };
+    // Build only z0..2 with center zoom clamped or z0..11? Keep test fast with z0..2 and center zoom 2,
+    // plus test unclamped zoom <= max_order.
+    let opts_fast = RasterOptions {
+        min_order: 0,
+        max_order: 2,
+        tile_size: 16,
+        resampling: Resampling::Nearest,
+        center: Some((139.69, 35.69, Some(2))),
+        ..Default::default()
+    };
+    let _ = opts_custom;
+    build_imagery_with(&WebMercator, true, &grid, ImageFormat::Png, &opts_fast, &custom_path, cache.path()).unwrap();
+    let (clon, clat, cz) = read_pmtiles_center(&custom_path);
+    assert!((clon - 139.69).abs() < 1e-5, "clon={clon}");
+    assert!((clat - 35.69).abs() < 1e-5, "clat={clat}");
+    assert_eq!(cz, 2);
 }

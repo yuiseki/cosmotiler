@@ -21,6 +21,8 @@ pub struct RasterOptions {
     pub resampling: Resampling,
     pub attribution: String,
     pub source: String,
+    /// Optional explicit `(lon, lat, optional_zoom)` override for XYZ PMTiles headers.
+    pub center: Option<(f64, f64, Option<u8>)>,
 }
 
 impl Default for RasterOptions {
@@ -32,6 +34,7 @@ impl Default for RasterOptions {
             resampling: Resampling::Bilinear,
             attribution: String::new(),
             source: String::new(),
+            center: None,
         }
     }
 }
@@ -150,6 +153,9 @@ pub fn build_imagery_with(
     let mut spec = BundleSpec::imagery(format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj);
     if xyz {
         spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
+        if let Some((lon, lat, cz)) = opts.center {
+            spec = spec.with_center(lon, lat, cz);
+        }
     }
     let mut writers = if xyz {
         FaceWriters::xyz(out, cache_dir, spec.clone())?
@@ -302,6 +308,9 @@ pub fn build_dem_with(
     let mut spec = BundleSpec::dem(encoding, format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj);
     if xyz {
         spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
+        if let Some((lon, lat, cz)) = opts.center {
+            spec = spec.with_center(lon, lat, cz);
+        }
     }
     let mut writers = if xyz {
         FaceWriters::xyz(out, cache_dir, spec.clone())?

@@ -137,6 +137,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut mercator = true;
     let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
+    let mut center: Option<(f64, f64, Option<u8>)> = None;
     let mut mlt_profile = tiler::MltProfile::default();
     let mut schema_opt: Option<&'static dyn Schema> = None;
     let mut spill_memory = 0usize;
@@ -178,6 +179,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--spill-memory" => { spill_memory = cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
             "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
             "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
+            "--center" => { center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
             "--projection" => {
                 mercator = match args.get(i + 1).context("--projection mercator|healpix")?.as_str() {
                     "healpix" | "equaltiles" => false,
@@ -349,6 +351,11 @@ fn run_vector(args: &[String]) -> Result<()> {
         if let Some(cb) = clip_bounds {
             spec = spec.with_bounds(cb);
         }
+        if let Some((lon, lat, cz)) = center {
+            spec = spec.with_center(lon, lat, cz);
+        }
+    } else if center.is_some() {
+        bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
     }
     let writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
     let d_writers_create = t.elapsed();
@@ -669,6 +676,31 @@ fn run_vector(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn parse_center(s: &str) -> Result<(f64, f64, Option<u8>)> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        bail!("invalid --center {s:?} (expected lon,lat or lon,lat,zoom)");
+    }
+    let lon: f64 = parts[0].trim().parse().with_context(|| format!("invalid longitude in --center {s:?}"))?;
+    let lat: f64 = parts[1].trim().parse().with_context(|| format!("invalid latitude in --center {s:?}"))?;
+    if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
+        bail!("longitude {lon} in --center {s:?} is out of range [-180, 180]");
+    }
+    if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+        bail!("latitude {lat} in --center {s:?} is out of range [-90, 90]");
+    }
+    let zoom = if parts.len() == 3 {
+        let z: u8 = parts[2].trim().parse().with_context(|| format!("invalid zoom in --center {s:?}"))?;
+        if z > 30 {
+            bail!("zoom {z} in --center {s:?} is out of range [0, 30]");
+        }
+        Some(z)
+    } else {
+        None
+    };
+    Ok((lon, lat, zoom))
+}
+
 fn parse_resampling(s: &str) -> Result<Resampling> {
     match s {
         "bilinear" => Ok(Resampling::Bilinear),
@@ -777,16 +809,20 @@ fn run_imagery(args: &[String]) -> Result<()> {
             "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
+            "--center" => { opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
+    }
+    if !mercator && opts.center.is_some() {
+        bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
     }
     let out = PathBuf::from(pos.pop().unwrap());
     let inputs: Vec<PathBuf> = pos.into_iter().map(PathBuf::from).collect();
@@ -871,16 +907,20 @@ fn run_dem(args: &[String]) -> Result<()> {
             "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
+            "--center" => { opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
+    }
+    if !mercator && opts.center.is_some() {
+        bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
     }
     let out = PathBuf::from(pos.pop().unwrap());
     let inputs: Vec<PathBuf> = pos.into_iter().map(PathBuf::from).collect();
