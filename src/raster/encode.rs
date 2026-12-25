@@ -7,25 +7,75 @@ use image::{ColorType, ImageEncoder, codecs::jpeg::JpegEncoder, codecs::png::Png
 
 use crate::core::bundle::{DemEncoding, DemFormat, ImageFormat};
 
-/// Encode an RGBA8 tile (`size * size * 4` bytes) into PNG, JPEG, or WebP.
+/// Encoding options for imagery tiles (WebP / JPEG quality and WebP lossless switch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageryEncodeOptions {
+    /// Quality 1..=100 for lossy WebP and JPEG.
+    pub quality: u8,
+    /// When true, encode WebP losslessly; otherwise use lossy WebP at `quality`.
+    pub lossless: bool,
+}
+
+impl Default for ImageryEncodeOptions {
+    fn default() -> Self {
+        Self { quality: 85, lossless: false }
+    }
+}
+
+/// Encode an RGBA8 tile (`size * size * 4` bytes) into PNG, JPEG, or WebP using default options.
 pub fn encode_imagery(rgba: &[u8], size: u32, format: ImageFormat) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity((size * size) as usize);
+    encode_imagery_with(rgba, size, format, ImageryEncodeOptions::default())
+}
+
+/// Encode an RGBA8 tile (`size * size * 4` bytes) into PNG, JPEG, or WebP.
+/// Fully opaque tiles (`alpha == 255` everywhere) are encoded as RGB8 to reduce size and CPU cost.
+pub fn encode_imagery_with(rgba: &[u8], size: u32, format: ImageFormat, opts: ImageryEncodeOptions) -> Result<Vec<u8>> {
+    let quality = opts.quality.clamp(1, 100);
+    let opaque = rgba.chunks_exact(4).all(|p| p[3] == 255);
+    let to_rgb = || -> Vec<u8> {
+        let mut rgb = Vec::with_capacity((size * size * 3) as usize);
+        for p in rgba.chunks_exact(4) {
+            rgb.extend_from_slice(&p[..3]);
+        }
+        rgb
+    };
     match format {
         ImageFormat::Png => {
-            PngEncoder::new(&mut out).write_image(rgba, size, size, ColorType::Rgba8.into())?;
+            let mut out = Vec::with_capacity((size * size) as usize);
+            if opaque {
+                let rgb = to_rgb();
+                PngEncoder::new(&mut out).write_image(&rgb, size, size, ColorType::Rgb8.into())?;
+            } else {
+                PngEncoder::new(&mut out).write_image(rgba, size, size, ColorType::Rgba8.into())?;
+            }
+            Ok(out)
         }
         ImageFormat::Webp => {
-            WebPEncoder::new_lossless(&mut out).write_image(rgba, size, size, ColorType::Rgba8.into())?;
+            if opts.lossless {
+                let mut out = Vec::with_capacity((size * size) as usize);
+                if opaque {
+                    let rgb = to_rgb();
+                    WebPEncoder::new_lossless(&mut out).write_image(&rgb, size, size, ColorType::Rgb8.into())?;
+                } else {
+                    WebPEncoder::new_lossless(&mut out).write_image(rgba, size, size, ColorType::Rgba8.into())?;
+                }
+                Ok(out)
+            } else if opaque {
+                let rgb = to_rgb();
+                let mem = webp::Encoder::from_rgb(&rgb, size, size).encode(quality as f32);
+                Ok(mem.to_vec())
+            } else {
+                let mem = webp::Encoder::from_rgba(rgba, size, size).encode(quality as f32);
+                Ok(mem.to_vec())
+            }
         }
         ImageFormat::Jpeg => {
-            let mut rgb = Vec::with_capacity((size * size * 3) as usize);
-            for p in rgba.chunks_exact(4) {
-                rgb.extend_from_slice(&p[..3]);
-            }
-            JpegEncoder::new_with_quality(Cursor::new(&mut out), 85).write_image(&rgb, size, size, ColorType::Rgb8.into())?;
+            let mut out = Vec::with_capacity((size * size) as usize);
+            let rgb = to_rgb();
+            JpegEncoder::new_with_quality(Cursor::new(&mut out), quality).write_image(&rgb, size, size, ColorType::Rgb8.into())?;
+            Ok(out)
         }
     }
-    Ok(out)
 }
 
 /// Encode an elevation in meters into RGB using Terrarium or Mapbox Terrain-RGB.

@@ -386,3 +386,42 @@ fn imagery_pmtiles_header_center_default_and_explicit_override() {
     assert!((clat - 35.69).abs() < 1e-5, "clat={clat}");
     assert_eq!(cz, 2);
 }
+
+#[test]
+fn imagery_lossy_webp_and_jpeg_quality_options() {
+    use cosmotiler::raster::encode::{ImageryEncodeOptions, encode_imagery_with};
+
+    // Noisy gradient 64x64 tile where lossy compression is meaningfully smaller than lossless.
+    let size = 64u32;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for r in 0..size {
+        for c in 0..size {
+            let idx = ((r * size + c) * 4) as usize;
+            let hash = (r.wrapping_mul(73856093) ^ c.wrapping_mul(19349663)) & 0x1f;
+            rgba[idx] = ((c * 4 + hash) & 0xff) as u8;
+            rgba[idx + 1] = ((r * 4 + (hash >> 1)) & 0xff) as u8;
+            rgba[idx + 2] = (((r + c) * 2 + hash) & 0xff) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+
+    let lossy = encode_imagery_with(&rgba, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: false }).unwrap();
+    let lossless = encode_imagery_with(&rgba, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: true }).unwrap();
+    assert_eq!(&lossy[..4], b"RIFF");
+    assert_eq!(&lossy[8..12], b"WEBP");
+    assert!(lossy.len() < lossless.len(), "expected lossy ({}) < lossless ({})", lossy.len(), lossless.len());
+    let dec = image::load_from_memory(&lossy).unwrap().to_rgba8();
+    assert_eq!(dec.dimensions(), (size, size));
+
+    // Transparent tile in lossy WebP preserves alpha=0 corner.
+    let mut rgba_alpha = rgba.clone();
+    rgba_alpha[3] = 0;
+    let lossy_a = encode_imagery_with(&rgba_alpha, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: false }).unwrap();
+    let dec_a = image::load_from_memory(&lossy_a).unwrap().to_rgba8();
+    assert_eq!(dec_a.get_pixel(0, 0).0[3], 0);
+
+    // JPEG quality affects encoded size.
+    let jpg_hi = encode_imagery_with(&rgba, size, ImageFormat::Jpeg, ImageryEncodeOptions { quality: 95, lossless: false }).unwrap();
+    let jpg_lo = encode_imagery_with(&rgba, size, ImageFormat::Jpeg, ImageryEncodeOptions { quality: 30, lossless: false }).unwrap();
+    assert!(jpg_lo.len() < jpg_hi.len(), "expected jpg q30 ({}) < q95 ({})", jpg_lo.len(), jpg_hi.len());
+}

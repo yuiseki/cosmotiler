@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use crate::core::bundle::{BundleSpec, DemEncoding, DemFormat, FaceSummary, FaceWriters, ImageFormat};
 use crate::core::projection::{Healpix, TileProjection};
-use crate::raster::encode::{encode_dem_with_format, encode_imagery};
+use crate::raster::encode::{ImageryEncodeOptions, encode_dem_with_format, encode_imagery_with};
 use crate::raster::grid::{DemSource, ImagerySource, LonLatBounds, Resampling};
 
 /// Options for raster tiling (shared between Imagery and DEM).
@@ -23,6 +23,10 @@ pub struct RasterOptions {
     pub source: String,
     /// Optional explicit `(lon, lat, optional_zoom)` override for XYZ PMTiles headers.
     pub center: Option<(f64, f64, Option<u8>)>,
+    /// Quality 1..=100 for lossy WebP and JPEG imagery tiles.
+    pub quality: u8,
+    /// When true, encode WebP imagery tiles losslessly (DEM tiles are always lossless).
+    pub lossless: bool,
 }
 
 impl Default for RasterOptions {
@@ -35,6 +39,8 @@ impl Default for RasterOptions {
             attribution: String::new(),
             source: String::new(),
             center: None,
+            quality: 85,
+            lossless: false,
         }
     }
 }
@@ -178,10 +184,11 @@ pub fn build_imagery_with(
     let mut level: BTreeMap<(u8, u32, u32), Vec<u8>> = rendered.into_iter().collect();
     let mut total_tiles = 0u64;
 
+    let enc_opts = ImageryEncodeOptions { quality: opts.quality, lossless: opts.lossless };
     for z in (min_z..=max_z).rev() {
         let encoded: Vec<((u8, u32, u32), Vec<u8>)> = level
             .par_iter()
-            .map(|(&k, rgba)| Ok((k, encode_imagery(rgba, size, format)?)))
+            .map(|(&k, rgba)| Ok((k, encode_imagery_with(rgba, size, format, enc_opts)?)))
             .collect::<Result<_>>()?;
         let y_max = (1u32 << z) - 1;
         for ((face, ix, iy), bytes) in encoded {
