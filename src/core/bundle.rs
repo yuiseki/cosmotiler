@@ -627,12 +627,38 @@ impl FaceWriters {
                 drop(map);
                 std::fs::remove_file(&path)?;
                 let file = self.file_name(face);
-                let bytes = std::fs::metadata(self.dir.join(&file))?.len();
+                let out_path = self.dir.join(&file);
+                patch_empty_leaf_offset(&out_path)?;
+                let bytes = std::fs::metadata(&out_path)?.len();
                 Ok(FaceSummary { face, file, tiles: s.tile_count, bytes })
             })
             .collect::<Result<_>>()?;
         Ok(out)
     }
+}
+
+/// Work around `pmtiles 0.28` leaving `leaf_directories_offset = 0` when there are no leaf
+/// directories (`leaf_directories_length == 0`), which fails strict `go-pmtiles verify`.
+fn patch_empty_leaf_offset(path: &Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut hdr = [0u8; 72];
+    if f.read_exact(&mut hdr).is_err() || &hdr[0..7] != b"PMTiles" || hdr[7] != 3 {
+        return Ok(());
+    }
+    let meta_off = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
+    let meta_len = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
+    let leaf_off = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+    let leaf_len = u64::from_le_bytes(hdr[48..56].try_into().unwrap());
+    let data_off = u64::from_le_bytes(hdr[56..64].try_into().unwrap());
+    let data_len = u64::from_le_bytes(hdr[64..72].try_into().unwrap());
+    if leaf_len == 0 && leaf_off == 0 {
+        let patched = (meta_off + meta_len).max(data_off + data_len).max(127);
+        f.seek(SeekFrom::Start(40))?;
+        f.write_all(&patched.to_le_bytes())?;
+        f.flush()?;
+    }
+    Ok(())
 }
 
 impl Drop for FaceWriters {

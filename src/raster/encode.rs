@@ -7,18 +7,20 @@ use image::{ColorType, ImageEncoder, codecs::jpeg::JpegEncoder, codecs::png::Png
 
 use crate::core::bundle::{DemEncoding, DemFormat, ImageFormat};
 
-/// Encoding options for imagery tiles (WebP / JPEG quality and WebP lossless switch).
+/// Encoding options for imagery tiles (WebP / JPEG quality, WebP method, and WebP lossless switch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageryEncodeOptions {
     /// Quality 1..=100 for lossy WebP and JPEG.
     pub quality: u8,
     /// When true, encode WebP losslessly; otherwise use lossy WebP at `quality`.
     pub lossless: bool,
+    /// libwebp compression method `0..=6` (0 = fastest, 4 = default, 6 = slowest/smallest).
+    pub webp_method: u8,
 }
 
 impl Default for ImageryEncodeOptions {
     fn default() -> Self {
-        Self { quality: 85, lossless: false }
+        Self { quality: 85, lossless: false, webp_method: 4 }
     }
 }
 
@@ -31,6 +33,7 @@ pub fn encode_imagery(rgba: &[u8], size: u32, format: ImageFormat) -> Result<Vec
 /// Fully opaque tiles (`alpha == 255` everywhere) are encoded as RGB8 to reduce size and CPU cost.
 pub fn encode_imagery_with(rgba: &[u8], size: u32, format: ImageFormat, opts: ImageryEncodeOptions) -> Result<Vec<u8>> {
     let quality = opts.quality.clamp(1, 100);
+    let method = opts.webp_method.min(6) as i32;
     let opaque = rgba.chunks_exact(4).all(|p| p[3] == 255);
     let to_rgb = || -> Vec<u8> {
         let mut rgb = Vec::with_capacity((size * size * 3) as usize);
@@ -60,12 +63,17 @@ pub fn encode_imagery_with(rgba: &[u8], size: u32, format: ImageFormat, opts: Im
                     WebPEncoder::new_lossless(&mut out).write_image(rgba, size, size, ColorType::Rgba8.into())?;
                 }
                 Ok(out)
-            } else if opaque {
-                let rgb = to_rgb();
-                let mem = webp::Encoder::from_rgb(&rgb, size, size).encode(quality as f32);
-                Ok(mem.to_vec())
             } else {
-                let mem = webp::Encoder::from_rgba(rgba, size, size).encode(quality as f32);
+                let mut cfg = webp::WebPConfig::new().map_err(|_| anyhow::anyhow!("failed to initialize WebPConfig"))?;
+                cfg.quality = quality as f32;
+                cfg.method = method;
+                let mem = if opaque {
+                    let rgb = to_rgb();
+                    webp::Encoder::from_rgb(&rgb, size, size).encode_advanced(&cfg)
+                } else {
+                    webp::Encoder::from_rgba(rgba, size, size).encode_advanced(&cfg)
+                }
+                .map_err(|e| anyhow::anyhow!("WebP encode error: {e:?}"))?;
                 Ok(mem.to_vec())
             }
         }

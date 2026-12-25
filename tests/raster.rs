@@ -405,24 +405,33 @@ fn imagery_lossy_webp_and_jpeg_quality_options() {
         }
     }
 
-    let lossy = encode_imagery_with(&rgba, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: false }).unwrap();
-    let lossless = encode_imagery_with(&rgba, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: true }).unwrap();
+    let lossy = encode_imagery_with(&rgba, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: false, webp_method: 4 }).unwrap();
+    let lossless = encode_imagery_with(&rgba, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: true, webp_method: 4 }).unwrap();
     assert_eq!(&lossy[..4], b"RIFF");
     assert_eq!(&lossy[8..12], b"WEBP");
     assert!(lossy.len() < lossless.len(), "expected lossy ({}) < lossless ({})", lossy.len(), lossless.len());
     let dec = image::load_from_memory(&lossy).unwrap().to_rgba8();
     assert_eq!(dec.dimensions(), (size, size));
 
+    // Lossy WebP across methods 0, 2, 4, 6 produces valid WebP images.
+    for m in [0u8, 2, 4, 6] {
+        let encoded = encode_imagery_with(&rgba, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: false, webp_method: m }).unwrap();
+        assert_eq!(&encoded[..4], b"RIFF");
+        assert_eq!(&encoded[8..12], b"WEBP");
+        let d = image::load_from_memory(&encoded).unwrap().to_rgba8();
+        assert_eq!(d.dimensions(), (size, size));
+    }
+
     // Transparent tile in lossy WebP preserves alpha=0 corner.
     let mut rgba_alpha = rgba.clone();
     rgba_alpha[3] = 0;
-    let lossy_a = encode_imagery_with(&rgba_alpha, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: false }).unwrap();
+    let lossy_a = encode_imagery_with(&rgba_alpha, size, ImageFormat::Webp, ImageryEncodeOptions { quality: 82, lossless: false, webp_method: 2 }).unwrap();
     let dec_a = image::load_from_memory(&lossy_a).unwrap().to_rgba8();
     assert_eq!(dec_a.get_pixel(0, 0).0[3], 0);
 
     // JPEG quality affects encoded size.
-    let jpg_hi = encode_imagery_with(&rgba, size, ImageFormat::Jpeg, ImageryEncodeOptions { quality: 95, lossless: false }).unwrap();
-    let jpg_lo = encode_imagery_with(&rgba, size, ImageFormat::Jpeg, ImageryEncodeOptions { quality: 30, lossless: false }).unwrap();
+    let jpg_hi = encode_imagery_with(&rgba, size, ImageFormat::Jpeg, ImageryEncodeOptions { quality: 95, lossless: false, webp_method: 4 }).unwrap();
+    let jpg_lo = encode_imagery_with(&rgba, size, ImageFormat::Jpeg, ImageryEncodeOptions { quality: 30, lossless: false, webp_method: 4 }).unwrap();
     assert!(jpg_lo.len() < jpg_hi.len(), "expected jpg q30 ({}) < q95 ({})", jpg_lo.len(), jpg_hi.len());
 }
 
@@ -554,4 +563,15 @@ fn tiled_geotiff_streaming_matches_in_memory_exact_output() {
     assert_eq!(st_tiled.tiles, 1365);
     assert_eq!(st_mem.bytes, st_tiled.bytes);
     assert_eq!(std::fs::read(&p_mem).unwrap(), std::fs::read(&p_tiled).unwrap());
+
+    // Issue #11: even with no leaf directories, header leaf_directories_offset must be non-zero
+    // and pass go-pmtiles `pmtiles verify` when installed.
+    let hdr = std::fs::read(&p_mem).unwrap();
+    let leaf_off = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+    let leaf_len = u64::from_le_bytes(hdr[48..56].try_into().unwrap());
+    assert_eq!(leaf_len, 0);
+    assert!(leaf_off >= 127, "leaf_directories_offset must not be 0 (got {leaf_off})");
+    if let Ok(status) = std::process::Command::new("pmtiles").args(["verify", p_mem.to_str().unwrap()]).status() {
+        assert!(status.success(), "go-pmtiles verify failed with {status}");
+    }
 }

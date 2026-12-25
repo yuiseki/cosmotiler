@@ -27,6 +27,8 @@ pub struct RasterOptions {
     pub quality: u8,
     /// When true, encode WebP imagery tiles losslessly (DEM tiles are always lossless).
     pub lossless: bool,
+    /// libwebp compression method `0..=6` for lossy WebP imagery tiles (default `4`).
+    pub webp_method: u8,
 }
 
 impl Default for RasterOptions {
@@ -41,6 +43,7 @@ impl Default for RasterOptions {
             center: None,
             quality: 85,
             lossless: false,
+            webp_method: 4,
         }
     }
 }
@@ -171,7 +174,7 @@ pub fn build_imagery_with(
     let size = opts.tile_size;
     let max_z = opts.max_order;
     let min_z = opts.min_order;
-    let enc_opts = ImageryEncodeOptions { quality: opts.quality, lossless: opts.lossless };
+    let enc_opts = ImageryEncodeOptions { quality: opts.quality, lossless: opts.lossless, webp_method: opts.webp_method };
     let global = b.is_global_lon() && b.south <= -85.0 && b.north >= 85.0;
 
     let mut total_tiles = 0u64;

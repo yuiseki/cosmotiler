@@ -812,6 +812,14 @@ fn run_imagery(args: &[String]) -> Result<()> {
                 opts.quality = q;
                 i += 1;
             }
+            "--webp-method" => {
+                let m: u8 = args.get(i + 1).context("--webp-method 0..6")?.parse()?;
+                if m > 6 {
+                    bail!("--webp-method {m} is out of range [0, 6]");
+                }
+                opts.webp_method = m;
+                i += 1;
+            }
             "--lossless" => { opts.lossless = true; }
             "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
             "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
@@ -827,7 +835,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--quality 85] [--lossless] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--spill-memory SIZE] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--quality 85] [--webp-method 4] [--lossless] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--spill-memory SIZE] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
