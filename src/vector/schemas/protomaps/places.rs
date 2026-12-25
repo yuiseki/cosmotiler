@@ -52,10 +52,10 @@ fn sort_key(min_zoom: i64, kind_rank: i64, population: i64, name: &str) -> i64 {
 }
 
 pub fn make(t: &[(&str, &str)], s: Shape, out: &mut Made) {
-    let (Some(place), Some(name)) = (v(t, "place"), v(t, "name")) else { return };
     if !s.point {
         return;
     }
+    let (Some(place), Some(name)) = (v(t, "place"), v(t, "name")) else { return };
     let country = s.at.and_then(|p| Countries::shipped().code(p));
     let mut kind = None;
     let mut detail = "";

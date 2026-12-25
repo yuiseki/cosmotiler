@@ -115,15 +115,19 @@ pub const MAX_LAT: f64 = 85.051_128_779_806_59;
 
 impl WebMercator {
     /// x (not wrapped) and y of a point.
+    #[inline]
     fn xy(lon: f64, lat: f64) -> (f64, f64) {
-        let x = (lon + 180.0) / 360.0;
+        let x = (lon + 180.0) * (1.0 / 360.0);
         if lat >= MAX_LAT {
             return (x, 1.0);
         }
         if lat <= -MAX_LAT {
             return (x, 0.0);
         }
-        let y = 0.5 + lat.to_radians().tan().asinh() / (2.0 * std::f64::consts::PI);
+        // asinh(tan(phi)) == 0.5 * ln((1 + sin(phi)) / (1 - sin(phi)));
+        // sin + ln is noticeably faster than tan + asinh on glibc/libm.
+        let s = (lat * (std::f64::consts::PI / 180.0)).sin();
+        let y = 0.5 + ((1.0 + s) / (1.0 - s)).ln() * (0.25 * std::f64::consts::FRAC_1_PI);
         (x, y.clamp(0.0, 1.0))
     }
 }
@@ -250,6 +254,16 @@ impl WebMercator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_mercator_xy_matches_tan_asinh() {
+        for deg in -85..=85 {
+            let lat = deg as f64 + 0.123456;
+            let (_, y) = WebMercator::xy(139.7, lat);
+            let ref_y = (0.5 + lat.to_radians().tan().asinh() / (2.0 * std::f64::consts::PI)).clamp(0.0, 1.0);
+            assert!((y - ref_y).abs() < 1e-14, "lat={lat}: y={y}, ref={ref_y}");
+        }
+    }
 
     #[test]
     fn web_mercator_project_polygon_matches_generic() {

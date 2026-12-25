@@ -1,13 +1,15 @@
 //! Clustered .equat v0.1 output from the existing, precompressed face scratch files.
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use pmtiles::{TileCoord, TileId};
 use rayon::prelude::*;
 use serde_json::json;
 
-use super::{FaceSummary, FaceWriters, TileKind, catalog, gzip};
+use super::{FaceSummary, FaceWriters, TILE_LEN_MASK, TileEntry, TileKind, catalog, gzip};
 
 const HEADER_LEN: usize = 144;
 const ROOT_LIMIT: usize = 16_384 - HEADER_LEN;
@@ -42,14 +44,18 @@ impl FaceWriters {
             {
                 reusable.insert((face, off), None);
             }
-            for (id, order, x, y, _, _) in &mut scratch.tiles {
-                *id = tile_id(face, *order, *x, *y);
-            }
-            scratch.tiles.par_sort_unstable_by_key(|tile| tile.0);
+            scratch.chunks.par_iter_mut().try_for_each(|chunk| -> Result<()> {
+                for entry in chunk.iter_mut() {
+                    let tile = TileCoord::from(TileId::new(entry.id)?);
+                    entry.id = tile_id(face, tile.z(), tile.x(), tile.y());
+                }
+                chunk.sort_unstable_by_key(|entry| entry.id);
+                Ok(())
+            })?;
             summaries.push(FaceSummary {
                 face,
                 file: String::new(),
-                tiles: scratch.tiles.len() as u64,
+                tiles: scratch.tile_count,
                 bytes: scratch.len,
             });
         }
@@ -65,34 +71,35 @@ impl FaceWriters {
         let mut mask = 0u16;
         for order in self.spec.min_order..=self.spec.max_order {
             for (&face, scratch) in &mut self.open {
-                let first = scratch.tiles.partition_point(|tile| tile.1 < order);
-                let end = scratch.tiles.partition_point(|tile| tile.1 <= order);
-                for (id, _, _, _, offset, len) in &mut scratch.tiles[first..end] {
+                let mut merge = Merge::new(&scratch.chunks, face, order);
+                while let Some((chunk, i)) = merge.next(&scratch.chunks) {
+                    let tile = &mut scratch.chunks[chunk][i];
+                    let (id, offset, len) = (tile.id, tile.off() as u64, tile.len() as u32);
                     ensure!(
-                        previous.is_none_or(|last| *id > last),
+                        previous.is_none_or(|last| id > last),
                         "duplicate .equat tile {id}"
                     );
-                    previous = Some(*id);
+                    previous = Some(id);
                     min_order.get_or_insert(order);
                     max_order = order;
                     mask |= 1 << face;
                     tile_count += 1;
 
-                    let slot = reusable.get_mut(&(face, *offset));
+                    let slot = reusable.get_mut(&(face, offset));
                     let data_offset = slot.as_ref().and_then(|slot| **slot);
                     let entry = Entry {
-                        id: *id,
+                        id,
                         offset: data_offset.unwrap_or(data_len),
-                        len: *len,
+                        len,
                         run: 1,
                     };
                     if data_offset.is_some() {
-                        *len = 0; // This record refers to payload already written by an earlier tile.
+                        tile.off_len &= !TILE_LEN_MASK; // Length 0: this record refers to payload already written by an earlier tile.
                     } else {
                         if let Some(slot) = slot {
                             *slot = Some(data_len);
                         }
-                        data_len += u64::from(*len);
+                        data_len += u64::from(len);
                         content_count += 1;
                     }
 
@@ -200,19 +207,20 @@ impl FaceWriters {
             let mut payload = Vec::new();
             for order in min_order..=max_order {
                 for (face, scratch) in &self.open {
-                    let first = scratch.tiles.partition_point(|tile| tile.1 < order);
-                    let end = scratch.tiles.partition_point(|tile| tile.1 <= order);
+                    let mut merge = Merge::new(&scratch.chunks, *face, order);
                     let (reader, position) =
                         readers.get_mut(face).expect("scratch reader for each face");
-                    for &(_, _, _, _, offset, len) in &scratch.tiles[first..end] {
+                    while let Some((chunk, i)) = merge.next(&scratch.chunks) {
+                        let tile = scratch.chunks[chunk][i];
+                        let (offset, len) = (tile.off() as u64, tile.len());
                         if len > 0 {
                             reader.seek_relative(
                                 i64::try_from(offset)? - i64::try_from(*position)?,
                             )?;
-                            payload.resize(len as usize, 0);
+                            payload.resize(len, 0);
                             reader.read_exact(&mut payload)?;
                             out.write_all(&payload)?;
-                            *position = offset + u64::from(len);
+                            *position = offset + len as u64;
                         }
                     }
                 }
@@ -241,6 +249,48 @@ fn tile_id(face: u8, order: u8, x: u32, y: u32) -> u64 {
     }
     let area = 1u64 << (2 * order);
     4 * (area - 1) + u64::from(face) * area + (spread(x) | (spread(y) << 1))
+}
+
+/// The tiles of one face and order in tile ID order, from chunks that are each sorted by ID.
+struct Merge {
+    /// The next and the last (exclusive) index in each chunk.
+    ranges: Vec<(usize, usize)>,
+    heap: BinaryHeap<Reverse<(u64, usize)>>,
+}
+
+impl Merge {
+    fn new(chunks: &[Vec<TileEntry>], face: u8, order: u8) -> Self {
+        let first = tile_id(face, order, 0, 0);
+        let end = first + (1u64 << (2 * order));
+        let ranges: Vec<_> = chunks
+            .iter()
+            .map(|chunk| {
+                (
+                    chunk.partition_point(|entry| entry.id < first),
+                    chunk.partition_point(|entry| entry.id < end),
+                )
+            })
+            .collect();
+        let heap = ranges
+            .iter()
+            .enumerate()
+            .filter(|(_, (next, end))| next < end)
+            .map(|(chunk, (next, _))| Reverse((chunks[chunk][*next].id, chunk)))
+            .collect();
+        Self { ranges, heap }
+    }
+
+    /// The chunk and the index in it of the next tile.
+    fn next(&mut self, chunks: &[Vec<TileEntry>]) -> Option<(usize, usize)> {
+        let Reverse((_, chunk)) = self.heap.pop()?;
+        let (next, end) = &mut self.ranges[chunk];
+        let i = *next;
+        *next += 1;
+        if *next < *end {
+            self.heap.push(Reverse((chunks[chunk][*next].id, chunk)));
+        }
+        Some((chunk, i))
+    }
 }
 
 struct Directory {
@@ -355,7 +405,7 @@ mod tests {
 
     use flate2::read::GzDecoder;
 
-    use super::{FaceWriters, HEADER_LEN, gzip, tile_id};
+    use super::{FaceWriters, HEADER_LEN, Merge, TileEntry, gzip, tile_id};
 
     #[test]
     fn uses_global_morton_tile_ids() {
@@ -365,6 +415,21 @@ mod tests {
         assert_eq!(tile_id(11, 1, 1, 1), 59);
         assert_eq!(tile_id(0, 2, 0, 0), 60);
     }
+
+    #[test]
+    fn merges_sorted_chunks_of_one_face_and_order() -> anyhow::Result<()> {
+        let chunk = |ids: &[u64]| ids.iter().map(|&id| TileEntry::new(id, id, 1)).collect::<anyhow::Result<Vec<_>>>();
+        // Face 1 of order 1 has the IDs 16 to 19.
+        let chunks = [chunk(&[12, 16, 19])?, vec![], chunk(&[17, 18, 20, 60])?, chunk(&[1])?];
+        let mut merge = Merge::new(&chunks, 1, 1);
+        let mut ids = vec![];
+        while let Some((chunk, i)) = merge.next(&chunks) {
+            ids.push(chunks[chunk][i].id);
+        }
+        assert_eq!(ids, [16, 17, 18, 19]);
+        Ok(())
+    }
+
     #[test]
     fn writes_clustered_payloads_and_reuses_duplicates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

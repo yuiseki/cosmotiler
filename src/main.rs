@@ -397,10 +397,13 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
             Ok((writers, tiles, features, d_add))
         });
-        let made = list.par_iter().try_for_each_with(tx, |tx, b| -> Result<()> {
-            let t0 = Instant::now();
-            let mut raw = b.read()?;
-            ns_bread.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        // Process huge buckets one at a time on the outer loop with a 1-bucket read-ahead thread
+        // so all Rayon workers collaborate on their inner `group_vec` + `tiles.into_par_iter()`
+        // while keeping peak RSS bounded on large extracts (US/Planet). Scale the threshold with
+        // thread count so concurrent smaller buckets stay within ~128 MB raw (~0.6-1 GB expanded).
+        let big_threshold = ((128usize << 20) / rayon::current_num_threads().max(1)).clamp(8 << 20, 32 << 20) as u64;
+        let (big, small): (Vec<_>, Vec<_>) = list.iter().copied().partition(|b| b.bytes() >= big_threshold);
+        let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, mut raw: Vec<tiler::Piece>| -> Result<()> {
             if mercator {
                 if let Some(cb) = clip_bounds {
                     raw.retain(|(key, _)| WebMercator::tile_in_bounds(*key, cb));
@@ -513,7 +516,36 @@ fn run_vector(args: &[String]) -> Result<()> {
             tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))?;
             ns_send.fetch_add(ts0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Ok(())
-        });
+        };
+        let ns_bread_ref = &ns_bread;
+        let made = (|| -> Result<()> {
+            if !big.is_empty() {
+                std::thread::scope(|bsc| -> Result<()> {
+                    let (btx, brx) = std::sync::mpsc::sync_channel::<Result<Vec<tiler::Piece>>>(1);
+                    let reader = bsc.spawn(move || {
+                        for b in big {
+                            let t0 = Instant::now();
+                            let r = b.read();
+                            ns_bread_ref.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            if btx.send(r).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    for raw in brx {
+                        process_raw(&tx, raw?)?;
+                    }
+                    let _ = reader.join();
+                    Ok(())
+                })?;
+            }
+            small.par_iter().with_max_len(1).try_for_each_with(tx, |tx, b| {
+                let t0 = Instant::now();
+                let raw = b.read()?;
+                ns_bread_ref.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                process_raw(tx, raw)
+            })
+        })();
         let written = writer.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
         // The writer's own error explains a send that failed.
         let written = written?;
@@ -522,12 +554,15 @@ fn run_vector(args: &[String]) -> Result<()> {
     })?;
     let d_par_stage = t_par.elapsed();
     let scratch_dedup_hits = writers.scratch_dedup_hits();
-    eprintln!("tiles encoded {}", cosmotiler::mem());
-    let t_bf = Instant::now();
     let n_buckets = list.len();
+    let t_bf = Instant::now();
+    // Free props and spill buckets before `writers.finish()` so sorting and archiving tiles
+    // have maximum headroom on large extracts (US/Planet).
     drop(list);
     drop(buckets);
+    drop(props);
     let d_buckets_free = t_bf.elapsed();
+    eprintln!("tiles encoded {}", cosmotiler::mem());
     let t_wf = Instant::now();
     let source = format!("{} (cosmotiler {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     let (summary, output_bytes) = if equat {

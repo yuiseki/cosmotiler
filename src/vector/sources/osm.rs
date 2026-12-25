@@ -23,7 +23,7 @@ use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
 use crate::schema::{Draw, Drawn, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
 use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
-use crate::tiler::{Piece, pieces_of_buffered_by, project_one_with};
+use crate::tiler::Piece;
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -640,11 +640,51 @@ struct BlockOut {
     missing: u64,
 }
 
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in chunks.by_ref() {
+            let v = u64::from_ne_bytes(c.try_into().unwrap());
+            h = (h.rotate_left(5) ^ v).wrapping_mul(0x517cc1b727220a95);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+        self.0 = h;
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+
 /// Features to tile pieces, with properties deduplicated locally to the batch of features.
 /// Each layer is cut with the schema's buffer around its tiles.
 fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
-    let mut seen: HashMap<&Props, u32> = HashMap::new();
-    let mut few_of: HashMap<u32, Option<(usize, u8, u8, fn(u8) -> f64, u32)>> = HashMap::new();
+    let mut seen: FastMap<&Props, u32> = FastMap::with_capacity_and_hasher(features.len().min(4096), Default::default());
+    let mut few_of: FastMap<u32, Option<(usize, u8, u8, fn(u8) -> f64, u32)>> = FastMap::default();
+    let mut ffs = Vec::with_capacity(2);
+    let mut simp_buf = Vec::with_capacity(64);
+    let buffers = proj.buffers_tiles();
     for f in features {
         let id = match seen.get(&f.class.props) {
             Some(&id) => id,
@@ -655,9 +695,7 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
                 id
             }
         };
-        let (ffs, across) = project_one_with(proj, f, id);
-        o.across_faces += across;
-        let buffers = proj.buffers_tiles();
+        o.across_faces += crate::tiler::project_one_into(proj, f, id, &mut ffs);
         // Where the schema tells polygons of few points apart: the properties their pieces carry.
         let few = match f.geom {
             Geom::Area(_) => *few_of.entry(id).or_insert_with(|| {
@@ -675,7 +713,7 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
                 crate::tiler::FaceGeom::Lines(_) => Drawn::Line,
                 crate::tiler::FaceGeom::Polygons(_) => Drawn::Polygon,
             };
-            o.pieces.extend(pieces_of_buffered_by(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }));
+            crate::tiler::pieces_of_buffered_into(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }, &mut simp_buf, &mut o.pieces);
         }
         if let Some((below, lo, hi, tolerance_px, few_id)) = few
             && o.pieces.len() > from
@@ -1293,7 +1331,7 @@ pub fn read_schema_with_ocean(
         };
         let any_coast = any_coast || !water.is_empty();
         if let Some(class) = schema.land() {
-            for poly in land {
+            for poly in crate::coast::split_on_tiles(land, &b, OCEAN_PIECE_POINTS) {
                 fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
             }
         }
@@ -1322,25 +1360,53 @@ pub fn read_schema_with_ocean(
     if !coast_feats.is_empty() {
         let t_lc = Instant::now();
         let spilled_before = stats.timings.late_spill;
-        let chunks: Vec<&[Feature]> = coast_feats.chunks(32).collect();
-        // A few chunks at a time, spilled before the next: the ocean of the planet has hundreds of
-        // millions of tile pieces.
-        for batch in chunks.chunks(rayon::current_num_threads().max(1)) {
-            let outs: Vec<BlockOut> = batch
-                .par_iter()
-                .map(|fs| {
-                    let mut o = BlockOut::default();
-                    cut_features(schema, proj, fs, min, max, &mut o);
-                    o
-                })
-                .collect();
-            let t_ls = Instant::now();
-            for o in outs {
-                stats.across_faces += o.across_faces;
-                intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+        let chunks: Vec<&[Feature]> = coast_feats.chunks(4).collect();
+        // Overlap `cut_features` with `intern_and_spill` on a dedicated spill thread with a tight
+        // channel bound (1 batch of `n_threads * 4` features) so land/ocean pieces stay in RAM cap.
+        interner = std::thread::scope(|sc| -> Result<PropsInterner> {
+            let (ctx, crx) = sync_channel::<Vec<BlockOut>>(1);
+            let spill_to = &mut *out;
+            let mut interner = interner;
+            let spill_h = sc.spawn(move || -> Result<PropsInterner> {
+                for outs in crx {
+                    for o in outs {
+                        intern_and_spill(&mut interner, o.pieces, o.props, spill_to)?;
+                    }
+                }
+                Ok(interner)
+            });
+            let mut ctx = Some(ctx);
+            let mut spill_h = Some(spill_h);
+            for batch in chunks.chunks(rayon::current_num_threads().max(1)) {
+                let outs: Vec<BlockOut> = batch
+                    .par_iter()
+                    .map(|fs| {
+                        let mut o = BlockOut::default();
+                        cut_features(schema, proj, fs, min, max, &mut o);
+                        o
+                    })
+                    .collect();
+                let t_ls = Instant::now();
+                for o in &outs {
+                    stats.across_faces += o.across_faces;
+                }
+                if ctx.as_ref().unwrap().send(outs).is_err() {
+                    return Err(match joined(spill_h.take().unwrap()) {
+                        Err(e) => e,
+                        Ok(_) => anyhow::anyhow!("the coast spill thread stopped"),
+                    });
+                }
+                stats.timings.late_spill += t_ls.elapsed();
             }
+            let t_ls = Instant::now();
+            drop(ctx.take());
+            let interner = match spill_h.take() {
+                Some(h) => joined(h),
+                None => Err(anyhow::anyhow!("the coast spill thread stopped")),
+            };
             stats.timings.late_spill += t_ls.elapsed();
-        }
+            interner
+        })?;
         stats.timings.late_cut += t_lc.elapsed().saturating_sub(stats.timings.late_spill - spilled_before);
     }
     let t_pt = Instant::now();

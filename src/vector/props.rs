@@ -1,8 +1,6 @@
 //! Properties of features: a list of attributes, each a key, a value and the zoom from which it is
 //! written, kept deduplicated and packed in one buffer.
 
-use std::sync::OnceLock;
-
 /// Every attribute key a schema may write, in the order the columns go into a tile.
 pub const KEYS: &[&str] = &[
     "kind",
@@ -234,26 +232,6 @@ pub const KEYS: &[&str] = &[
     "_few_points",
 ];
 
-/// Fast non-cryptographic hasher for static attribute key names.
-#[derive(Default)]
-struct KeyHasher(u64);
-
-impl std::hash::Hasher for KeyHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        let mut h = 0xcbf29ce484222325u64;
-        for &b in bytes {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-        self.0 = h;
-    }
-}
-
 /// The position of a key in [`KEYS`].
 #[inline]
 pub fn key_id(key: &str) -> u8 {
@@ -283,12 +261,206 @@ pub fn key_id(key: &str) -> u8 {
         "tracktype" => 22,
         "surface" => 23,
         "service" => 24,
-        _ => {
-            type FastMap = std::collections::HashMap<&'static str, u8, std::hash::BuildHasherDefault<KeyHasher>>;
-            static IDS: OnceLock<FastMap> = OnceLock::new();
-            let ids = IDS.get_or_init(|| KEYS.iter().enumerate().map(|(i, k)| (*k, i as u8)).collect());
-            *ids.get(key).unwrap_or_else(|| panic!("attribute key {key:?} is not in props::KEYS"))
-        }
+        "bicycle" => 25,
+        "horse" => 26,
+        "iata" => 27,
+        "housename" => 28,
+        "housenumber" => 29,
+        "amenity" => 30,
+        "leisure" => 31,
+        "tourism" => 32,
+        "shop" => 33,
+        "man_made" => 34,
+        "historic" => 35,
+        "emergency" => 36,
+        "highway" => 37,
+        "office" => 38,
+        "cuisine" => 39,
+        "sport" => 40,
+        "vending" => 41,
+        "information" => 42,
+        "tower:type" => 43,
+        "religion" => 44,
+        "denomination" => 45,
+        "recycling:glass_bottles" => 46,
+        "recycling:paper" => 47,
+        "recycling:clothes" => 48,
+        "recycling:scrap_metal" => 49,
+        "atm" => 50,
+        "class" => 51,
+        "subclass" => 52,
+        "icao" => 53,
+        "ele" => 54,
+        "ele_ft" => 55,
+        "render_height" => 56,
+        "render_min_height" => 57,
+        "colour" => 58,
+        "hide_3d" => 59,
+        "name:latin" => 60,
+        "name:nonlatin" => 61,
+        "name_int" => 62,
+        "rank" => 63,
+        "intermittent" => 64,
+        "brunnel" => 65,
+        "level" => 66,
+        "indoor" => 67,
+        "capital" => 68,
+        "iso_a2" => 69,
+        "claimed_by" => 70,
+        "disputed_name" => 71,
+        "network" => 72,
+        "expressway" => 73,
+        "foot" => 74,
+        "mtb_scale" => 75,
+        "official" => 76,
+        "access" => 77,
+        "toll" => 78,
+        "ramp" => 79,
+        "customary_ft" => 80,
+        "ref_length" => 81,
+        "route_1_network" => 82,
+        "route_1_ref" => 83,
+        "route_1_name" => 84,
+        "route_1_colour" => 85,
+        "route_2_network" => 86,
+        "route_2_ref" => 87,
+        "route_2_name" => 88,
+        "route_2_colour" => 89,
+        "route_3_network" => 90,
+        "route_3_ref" => 91,
+        "route_3_name" => 92,
+        "route_3_colour" => 93,
+        "route_4_network" => 94,
+        "route_4_ref" => 95,
+        "route_4_name" => 96,
+        "route_4_colour" => 97,
+        "route_5_network" => 98,
+        "route_5_ref" => 99,
+        "route_5_name" => 100,
+        "route_5_colour" => 101,
+        "route_6_network" => 102,
+        "route_6_ref" => 103,
+        "route_6_name" => 104,
+        "route_6_colour" => 105,
+        "name:af" => 106,
+        "name:am" => 107,
+        "name:ar" => 108,
+        "name:az" => 109,
+        "name:be" => 110,
+        "name:bg" => 111,
+        "name:bn" => 112,
+        "name:br" => 113,
+        "name:bs" => 114,
+        "name:ca" => 115,
+        "name:co" => 116,
+        "name:cs" => 117,
+        "name:cy" => 118,
+        "name:da" => 119,
+        "name:de" => 120,
+        "name:el" => 121,
+        "name:en" => 122,
+        "name:eo" => 123,
+        "name:es" => 124,
+        "name:et" => 125,
+        "name:eu" => 126,
+        "name:fa" => 127,
+        "name:fi" => 128,
+        "name:fr" => 129,
+        "name:fy" => 130,
+        "name:ga" => 131,
+        "name:gd" => 132,
+        "name:he" => 133,
+        "name:hi" => 134,
+        "name:hr" => 135,
+        "name:hu" => 136,
+        "name:hy" => 137,
+        "name:id" => 138,
+        "name:is" => 139,
+        "name:it" => 140,
+        "name:ja" => 141,
+        "name:ja_kana" => 142,
+        "name:ja_rm" => 143,
+        "name:ja-Latn" => 144,
+        "name:ja-Hira" => 145,
+        "name:ka" => 146,
+        "name:kk" => 147,
+        "name:kn" => 148,
+        "name:ko" => 149,
+        "name:ko-Latn" => 150,
+        "name:ku" => 151,
+        "name:la" => 152,
+        "name:lb" => 153,
+        "name:lt" => 154,
+        "name:lv" => 155,
+        "name:mk" => 156,
+        "name:mt" => 157,
+        "name:ml" => 158,
+        "name:nl" => 159,
+        "name:no" => 160,
+        "name:oc" => 161,
+        "name:pa" => 162,
+        "name:pnb" => 163,
+        "name:pl" => 164,
+        "name:pt" => 165,
+        "name:rm" => 166,
+        "name:ro" => 167,
+        "name:ru" => 168,
+        "name:sk" => 169,
+        "name:sl" => 170,
+        "name:sq" => 171,
+        "name:sr" => 172,
+        "name:sr-Latn" => 173,
+        "name:sv" => 174,
+        "name:ta" => 175,
+        "name:te" => 176,
+        "name:th" => 177,
+        "name:tok" => 178,
+        "name:tr" => 179,
+        "name:uk" => 180,
+        "name:ur" => 181,
+        "name:vi" => 182,
+        "name:zh" => 183,
+        "name:zh-Hant" => 184,
+        "name:zh-Hans" => 185,
+        "min_zoom" => 186,
+        "sort_rank" => 187,
+        "name2" => 188,
+        "name3" => 189,
+        "script" => 190,
+        "script2" => 191,
+        "script3" => 192,
+        "network_1" => 193,
+        "network_2" => 194,
+        "network_3" => 195,
+        "network_4" => 196,
+        "network_5" => 197,
+        "network_6" => 198,
+        "shield_text" => 199,
+        "shield_text_1" => 200,
+        "shield_text_2" => 201,
+        "shield_text_3" => 202,
+        "shield_text_4" => 203,
+        "shield_text_5" => 204,
+        "shield_text_6" => 205,
+        "is_link" => 206,
+        "route" => 207,
+        "elevation" => 208,
+        "population_rank" => 209,
+        "wikidata" => 210,
+        "sort_key" => 211,
+        "addr_housenumber" => 212,
+        "height" => 213,
+        "min_height" => 214,
+        "brk_a3" => 215,
+        "name:ne" => 216,
+        "name:mr" => 217,
+        "_partition" => 218,
+        "_has_name" => 219,
+        "_sort" => 220,
+        "_grid" => 221,
+        "_highway" => 222,
+        "_few_points" => 223,
+        _ => panic!("attribute key {key:?} is not in props::KEYS"),
     }
 }
 
@@ -578,9 +750,13 @@ const EMPTY_SLOT: u32 = u32::MAX;
 
 fn hash(bytes: &[u8]) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+    let mut chunks = bytes.chunks_exact(8);
+    for c in chunks.by_ref() {
+        let v = u64::from_ne_bytes(c.try_into().unwrap());
+        h = (h ^ v).wrapping_mul(0x517cc1b727220a95);
+    }
+    for &b in chunks.remainder() {
+        h = (h ^ b as u64).wrapping_mul(0x517cc1b727220a95);
     }
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51afd7ed558ccd);
@@ -605,7 +781,11 @@ impl PropsInterner {
         self.table.is_empty()
     }
 
-    pub fn into_table(self) -> PropsTable {
+    pub fn into_table(mut self) -> PropsTable {
+        drop(self.slots);
+        drop(self.scratch);
+        self.table.bytes.shrink_to_fit();
+        self.table.starts.shrink_to_fit();
         self.table
     }
 
@@ -696,5 +876,17 @@ impl PropsRef for Vec<Props> {
 impl PropsRef for TileProps<'_> {
     fn props_ref(&self, id: u32) -> &Props {
         self.get(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_id_matches_keys_index() {
+        for (i, &k) in KEYS.iter().enumerate() {
+            assert_eq!(key_id(k) as usize, i, "key_id({k:?}) mismatch");
+        }
     }
 }
