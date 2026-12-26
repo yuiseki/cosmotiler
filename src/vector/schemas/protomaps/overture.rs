@@ -1,6 +1,5 @@
 //! What the Protomaps basemap draws from Overture Maps, from the `processOverture` of its
-//! layers: 8 of the 10, as its profile makes no `boundaries` (but Natural Earth's below zoom 6)
-//! nor `transit` of it.
+//! layers: 9 of the 10, `transit` not being there.
 //!
 //! The profile calls this experimental and leaves out things a map needs. What it has for
 //! OpenStreetMap is done here for Overture Maps too, by the same rules:
@@ -8,6 +7,8 @@
 //!   and localities of no class; names split by script and in other languages;
 //! - `roads`: names from the zoom their class has them, and levels from 12 with bridges and tunnels,
 //!   so that a road is whole at low zooms and not in pieces too short to be kept;
+//! - `boundaries` from zoom 6: of countries, regions and counties, on land (Overture Maps has
+//!   those of municipalities as areas only);
 //! - `buildings`: heights, from the floors where there is none, and parts as `building_part`.
 //!
 //! And the detail of a ferry, for which the profile writes the word it has for "undefined"
@@ -21,7 +22,7 @@ use crate::vector::schema::Draw;
 use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, items};
 
 /// The types the layers read.
-pub const TYPES: [&str; 10] = ["building", "building_part", "land", "land_use", "land_cover", "water", "infrastructure", "segment", "place", "division"];
+pub const TYPES: [&str; 11] = ["building", "building_part", "land", "land_use", "land_cover", "water", "infrastructure", "segment", "place", "division", "division_boundary"];
 
 /// The name an object has, whatever its language.
 fn name<'a>(r: &'a Record<'_>) -> Option<&'a str> {
@@ -68,9 +69,31 @@ pub fn make(r: &Record<'_>, cx: &super::Ctx<'_>) -> Vec<Part> {
         }
         "segment" if r.draw == Draw::Line => segment(r),
         "place" if r.draw == Draw::Point => pois::overture(r, name(r), cx).into_iter().collect(),
+        "division_boundary" if r.draw == Draw::Line => boundary(r).into_iter().collect(),
         "division" if r.draw == Draw::Point => name(r).and_then(|n| places::overture(r, n)).into_iter().collect(),
         _ => vec![],
     }
+}
+
+/// `kind_detail` is the level OpenStreetMap has for such a boundary, which styles go by; Overture
+/// Maps numbers its levels within each country.
+fn boundary(r: &Record<'_>) -> Option<Part> {
+    let is = |name: &str| matches!(r.get(name), Some(Field::Bool(true)));
+    if r.str("class") == Some("maritime") {
+        return None;
+    }
+    let (level, min) = match r.str("subtype")? {
+        "country" => (2, 6),
+        "region" => (4, 6),
+        "county" => (6, 8),
+        _ => return None,
+    };
+    let disputed = is("is_disputed");
+    let mut p = Props::new().with("kind", r.str("subtype")?).with("kind_detail", level as i64).with("sort_rank", 289 - i64::from(disputed));
+    if disputed {
+        p.set("disputed", true, 0);
+    }
+    Some((class("boundaries", p, min, 15, &ANY_SIZE), None))
 }
 
 /// Heights are measured, to many digits: a tenth of a metre is enough, and lets features share

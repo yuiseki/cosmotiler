@@ -50,6 +50,11 @@ COPY (SELECT id, subtype, class, country, population::INTEGER AS population, wik
   ('m', 'county', NULL, 'FR', NULL, NULL, 'County', NULL)
 ) v(id, subtype, class, country, population, wikidata, n, common)) TO 'theme=divisions/type=division/part.parquet' (FORMAT parquet);
 
+COPY (SELECT id, subtype, admin_level::INTEGER AS admin_level, class, is_land, NOT is_land AS is_territorial, is_disputed, ST_GeomFromText('LINESTRING(7 ' || y || ', 7.5 ' || y || ', 8 ' || y || ')') AS geometry FROM (VALUES
+  ('a', 'country', 1, 'land', true, false, 43.76), ('b', 'country', 1, 'land', true, true, 43.77), ('c', 'country', 1, 'maritime', false, false, 43.78),
+  ('d', 'region', 1, 'land', true, false, 43.79), ('e', 'county', 2, 'land', true, false, 43.80)
+) v(id, subtype, admin_level, class, is_land, is_disputed, y)) TO 'theme=divisions/type=division_boundary/part.parquet' (FORMAT parquet);
+
 COPY (SELECT id, height, num_floors::INTEGER AS num_floors, level::INTEGER AS level, box(7.41 + 0.002 * row_number() OVER (), 43.74, 0.001) AS geometry FROM (VALUES
   ('a', 12.3456::DOUBLE, 9, NULL), ('b', NULL, 4, -1), ('c', NULL, NULL, NULL)
 ) v(id, height, num_floors, level)) TO 'theme=buildings/type=building/part.parquet' (FORMAT parquet);

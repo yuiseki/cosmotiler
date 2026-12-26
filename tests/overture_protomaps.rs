@@ -188,6 +188,21 @@ fn countries_regions_and_villages_are_places_too() {
 }
 
 #[test]
+fn boundaries_on_land_by_their_division() {
+    let d = draw();
+    let mut at_15: Vec<_> = d.iter().filter(|f| f.layer == "boundaries" && f.zoom == 15).map(|f| (f.props.str("kind").unwrap(), f.props.int("kind_detail"), f.props.get("disputed").is_some(), f.props.int("sort_rank"))).collect();
+    at_15.sort();
+    at_15.dedup();
+    assert_eq!(at_15, [("country", Some(2), false, Some(289)), ("country", Some(2), true, Some(288)), ("county", Some(6), false, Some(289)), ("region", Some(4), false, Some(289))]);
+    // Below 6, Natural Earth's.
+    for (kind, min) in [("country", 6), ("region", 6), ("county", 8)] {
+        assert_eq!(zooms(&d, "boundaries", "kind", kind), (min, 15), "{kind}");
+    }
+    // One of country and one disputed: the maritime one is not drawn.
+    assert_eq!(d.iter().filter(|f| f.layer == "boundaries" && f.zoom == 6 && f.props.str("kind") == Some("country")).count(), 2);
+}
+
+#[test]
 fn buildings_have_heights_and_parts_are_told_apart() {
     let d = draw();
     let mut at_15: Vec<_> = d.iter().filter(|f| f.layer == "buildings" && f.zoom == 15).map(|f| (f.props.str("kind").unwrap(), f.props.float("height"), f.props.float("min_height"), f.props.int("layer"))).collect();
