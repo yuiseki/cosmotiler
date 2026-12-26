@@ -73,7 +73,8 @@ fn roads_by_class() {
             let p = &f.props;
             assert_eq!((p.str("kind"), p.str("kind_detail"), p.int("min_zoom"), p.str("oneway")), (Some(kind), Some(detail), Some(min_zoom), oneway), "{name}");
         }
-        assert_eq!(zooms(&d, "roads", "name", name), (min_zoom as u8 - 1, 15), "{name}");
+        let first = d.iter().filter(|f| f.layer == "roads" && f.props.str("kind") == Some(kind) && f.props.str("kind_detail") == Some(detail)).map(|f| f.zoom).min();
+        assert_eq!(first, Some(min_zoom as u8 - 1), "{name}");
     }
     let link = &at_15(&d, "roads", "kind_detail", "link")[0].props;
     assert_eq!((link.str("kind"), link.int("min_zoom"), link.get("is_link").is_some()), (Some("major_road"), Some(7), true));
@@ -105,6 +106,25 @@ fn a_road_is_split_where_its_properties_change() {
     for (k, want) in [((false, None, false), 25.0), ((true, Some(1), false), 25.0), ((false, None, true), 50.0)] {
         assert!((share(k) - want).abs() <= 1.0, "{by:?} of {whole}");
     }
+}
+
+/// Names and levels part a road into pieces, too short to be kept at low zooms: they come later,
+/// as with OpenStreetMap.
+#[test]
+fn roads_are_whole_at_low_zooms() {
+    let d = draw();
+    let roads = |zoom: u8, kind: &str| -> Vec<&Drawn> { d.iter().filter(|f| f.layer == "roads" && f.zoom == zoom && f.props.str("kind") == Some(kind)).collect() };
+    for zoom in 3..=10 {
+        assert!(roads(zoom, "highway").iter().all(|f| f.props.get("name").is_none()), "zoom {zoom}");
+    }
+    assert!(roads(11, "highway").iter().all(|f| f.props.str("name") == Some("Nimitz Freeway")));
+    // The street of three parts, from 7 to 8 degrees east, is one line in each of its three tiles
+    // (their edges are at 7.03 and 7.73).
+    let split: Vec<_> = roads(9, "major_road").into_iter().filter(|f| f.props.str("kind_detail") == Some("primary")).collect();
+    assert!(!split.is_empty() && split.iter().all(|f| f.props.get("level").is_none() && f.props.get("name").is_none()), "{:?}", split.iter().map(|f| &f.props).collect::<Vec<_>>());
+    assert_eq!(split.len(), 3);
+    let named = |name: &str| zooms(&d, "roads", "name", name).0;
+    assert_eq!((named("Split Street"), named("Forward Street"), named("Main Line"), named("Harbour Ferry")), (12, 14, 12, 12));
 }
 
 #[test]

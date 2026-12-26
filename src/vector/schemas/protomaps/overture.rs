@@ -6,6 +6,8 @@
 //! OpenStreetMap is done here for Overture Maps too, by the same rules:
 //! - `places`: countries and dependencies, regions (of the same six countries), villages, hamlets
 //!   and localities of no class; names split by script and in other languages;
+//! - `roads`: names from the zoom their class has them, and levels from 12 with bridges and tunnels,
+//!   so that a road is whole at low zooms and not in pieces too short to be kept;
 //! - `buildings`: heights, from the floors where there is none, and parts as `building_part`.
 //!
 //! And the detail of a ferry, for which the profile writes the word it has for "undefined"
@@ -62,7 +64,7 @@ pub fn make(r: &Record<'_>, cx: &super::Ctx<'_>) -> Vec<Part> {
                 Some("taxiway" | "taxilane") => ("taxiway", 10),
                 _ => return vec![],
             };
-            vec![(class("roads", road("aeroway", Some(detail), name(r), min), min as u8, 15, &ANY_SIZE), None)]
+            vec![(class("roads", road("aeroway", Some(detail), name(r), 12, min), min as u8, 15, &ANY_SIZE), None)]
         }
         "segment" if r.draw == Draw::Line => segment(r),
         "place" if r.draw == Draw::Point => pois::overture(r, name(r), cx).into_iter().collect(),
@@ -110,15 +112,28 @@ fn land(r: &Record<'_>) -> Vec<Part> {
     out
 }
 
-fn road(kind: &str, detail: Option<&str>, name: Option<&str>, min: i64) -> Props {
+fn road(kind: &str, detail: Option<&str>, name: Option<&str>, name_min: u8, min: i64) -> Props {
     let mut p = Props::new().with("kind", kind).with("min_zoom", min + 1).with("sort_rank", 400i64);
     if let Some(d) = detail {
         p.set("kind_detail", d, 0);
     }
     if let Some(n) = name {
-        p.set("name", n, 0);
+        p.set("name", n, name_min);
     }
     p
+}
+
+/// The zoom a segment's name is written from.
+fn name_zoom(subtype: &str, class: Option<&str>, link: bool) -> u8 {
+    match (subtype, class.unwrap_or("")) {
+        ("rail" | "water", _) => 12,
+        (_, "motorway") => 11,
+        (_, "trunk") => 12,
+        (_, "primary") => if link { 13 } else { 12 },
+        (_, "secondary") => if link { 14 } else { 12 },
+        (_, "tertiary") => if link { 14 } else { 13 },
+        _ => 14,
+    }
 }
 
 /// (kind, detail, zoom) of a segment, from its subtype, class and subclass.
@@ -174,7 +189,8 @@ fn segment(r: &Record<'_>) -> Vec<Part> {
     ends.extend([0.0, 1.0]);
     ends.sort_by(f64::total_cmp);
     ends.dedup();
-    let base = road(kind, detail, name(r), min);
+    let name_min = name_zoom(r.str("subtype").unwrap_or(""), r.str("class"), r.str("subclass") == Some("link"));
+    let base = road(kind, detail, name(r), name_min, min);
     ends.windows(2)
         .map(|w| {
             let holds = |rule: &Field| between(rule).is_none_or(|[a, b]| w[1] > a && w[0] < b);
@@ -198,7 +214,7 @@ fn segment(r: &Record<'_>) -> Vec<Part> {
                 p.set("is_tunnel", true, 12);
             }
             if let Some(level) = rules("level_rules").iter().rfind(|x| holds(x) && child(x, "value").is_some()).and_then(|x| child(x, "value")).and_then(as_f64) {
-                p.set("level", level as i64, 0);
+                p.set("level", level as i64, 12);
             }
             (class("roads", p, min as u8, 15, &ANY_SIZE), (!whole).then_some([w[0], w[1]]))
         })
