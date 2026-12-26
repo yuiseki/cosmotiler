@@ -302,7 +302,6 @@ dependencies = [
  "anyhow",
  "cdshealpix",
  "flate2",
- "geo-types",
  "i_overlay",
  "image",
  "libdeflater",

@@ -167,7 +167,7 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 | Schema | Module | Layers | Reference / Tested against |
 |---|---|---|---|
 | `shortbread` (default) | `src/vector/schemas/shortbread.rs` | 26 | Planetiler's `shortbread.spec.yml` (67 examples) |
-| `openmaptiles` | `src/vector/schemas/openmaptiles/` | 16 | Planetiler's tiles of the same extract (`examples/layer_stats.rs`) |
+| `openmaptiles` | `src/vector/schemas/openmaptiles/` | 16 | Planetiler's tiles of the same extract (vt-optimizer's `layer-stats`) |
 | `protomaps` | `src/vector/schemas/protomaps/` | 10 | Protomaps 4.15.2 test cases (`tests/protomaps.rs`) and Planetiler profile output |
 | `equaltiles` | `src/vector/schemas/equaltiles.rs` | 5 | Unit tests (`earth`, `landuse`, `water`, `roads`, `places`) |
 
@@ -176,7 +176,7 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 
 - **OpenMapTiles**: Draws zooms 0-5 from Natural Earth (`--natural-earth DIR` with the 22 `ne_*.zip` files, read directly in pure Rust; `--natural-earth none` skips it) and ranks countries, states, and cities. Only records overlapping the PBF header bounds are read. Lines and polygons are merged as in Planetiler's profile (`postProcess` of each layer), `water_name` follows lake centerlines with `--lake-centerlines`, and motorway junctions are in `transportation_name`. Close to Planetiler's OpenMapTiles output, not identical: rivers are not yet merged by their relations at zooms 6-8 (see the benchmark note above).
 - **Protomaps**: Port of `protomaps/basemaps` 4.15.2 (BSD-3-Clause). Reads `--natural-earth natural_earth_vector.gpkg[.zip]`, `--landcover daylight-landcover.gpkg`, and `--qrank qrank.csv.gz` via Cosmotiler's pure-Rust GeoPackage reader (`src/vector/sources/gpkg.rs`); pass `none` to omit any source. With `--water-polygons`, the sea is the planet's and the land is what it leaves of the extract's box (`coast::land_from_water`). Post-processing includes `LoopLineMerger` (`linemerge.rs`), `LinkSimplify` (drops off-ramps below z12), and `mergeNearbyPolygons` via `i_overlay` (`polymerge.rs`). Every layer is within 0.997-1.016x of the parts of Planetiler's Protomaps output on Japan (see the benchmark note above; Overture Maps, Devanagari `pgf:` encodings, and `ref:*` place attributes are not implemented).
-- **Inspection tool**: `cargo run --release --example layer_stats -- <a.pmtiles> <b.pmtiles> [--parts|--length|--area] [--keys kind]` compares MLT and MVT archives by layer, zoom, and attribute value: parts, line length, or polygon area inside the tile.
+- **Inspection tool**: [vt-optimizer](https://github.com/unvt/vt-optimizer-rs) 0.7.0 or newer: `vt-optimizer layer-stats <a.pmtiles> <b.pmtiles> [--parts|--length|--area] [--keys kind]` compares MLT and MVT archives by layer, zoom, and attribute value: parts, line length, or polygon area inside the tile.
 
 </details>
 

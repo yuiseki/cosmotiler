@@ -4,7 +4,7 @@
 //! Written in Rust from the Protomaps basemap's Planetiler profile (`tiles/src/main/java`,
 //! BSD-3-Clause, Copyright 2019-2023 Protomaps LLC, Kelso Cartography; its tile schema adapted
 //! from Tilezen, MIT, Copyright (c) 2015-2018 Mapzen, (c) 2019 Linux Foundation), and measured
-//! against the tiles that profile makes of the same extract (`examples/layer_stats.rs`). One
+//! against the tiles that profile makes of the same extract (vt-optimizer's `layer-stats`). One
 //! module per layer.
 //!
 //! Sources besides OpenStreetMap: Natural Earth below zoom 6, Daylight land cover below zoom 8,
