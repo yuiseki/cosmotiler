@@ -27,7 +27,7 @@ use crate::vector::geom::Rect;
 
 const STAC: &str = "https://stac.overturemaps.org";
 /// How many row groups of a file are asked for at a time.
-const AT_ONCE: usize = 8;
+const AT_ONCE: usize = 32;
 /// How an input names a release.
 const PREFIX: &str = "overture:";
 

@@ -269,7 +269,8 @@ pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProject
         eprintln!("warning: columns Cosmotiler does not know are left out: {}", unknown.into_iter().collect::<Vec<_>>().join(", "));
     }
     let mut stats = Stats { files: sources.len(), ..Default::default() };
-    let mut interner = PropsInterner::default();
+    // Most features have properties of their own: more than fits in memory, for a country.
+    let mut interner = PropsInterner::on_disk(out.dir()).context("making the table of properties")?;
     // Tiles of other projections are not left out by a box.
     let tiles = within.filter(|_| proj.faces() == 1).map(|r| [r.x0, r.y0, r.x1, r.y1]);
     let cut = |fs: &[Feature]| -> Vec<BlockOut> {

@@ -148,6 +148,11 @@ impl Spill {
         })
     }
 
+    /// The folder of its files, which goes with them.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Pieces kept in memory up to `budget` bytes (in their compact form); over it, they go to
     /// disk under `cache` as with [`Spill::create`].
     pub fn in_memory(cache: &Path, budget: usize) -> Result<Spill> {

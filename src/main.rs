@@ -491,15 +491,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         // thread count so concurrent smaller buckets stay within ~128 MB raw (~0.6-1 GB expanded).
         let big_threshold = ((128usize << 20) / rayon::current_num_threads().max(1)).clamp(8 << 20, 32 << 20) as u64;
         let (big, small): (Vec<_>, Vec<_>) = list.iter().copied().partition(|b| b.bytes() >= big_threshold);
-        let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, mut raw: Vec<tiler::Piece>| -> Result<()> {
-            if mercator {
-                if let Some(cb) = clip_bounds {
-                    raw.retain(|(key, _)| WebMercator::tile_in_bounds(*key, cb));
-                    if raw.is_empty() {
-                        return Ok(());
-                    }
-                }
-            }
+        let process_run = |tx: &std::sync::mpsc::SyncSender<_>, raw: Vec<tiler::Piece>| -> Result<()> {
             let t1 = Instant::now();
             let (tiles, tprops) = tiler::group_vec(raw, &props);
             ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -604,6 +596,31 @@ fn run_vector(args: &[String]) -> Result<()> {
             tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))?;
             ns_send.fetch_add(ts0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Ok(())
+        };
+        // The features of Overture Maps have long properties, each its own: those of a dense bucket
+        // would take many gigabytes at a time. Tiles are independent: some of them after others.
+        const RUN: usize = 50_000;
+        let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, mut raw: Vec<tiler::Piece>| -> Result<()> {
+            if mercator {
+                if let Some(cb) = clip_bounds {
+                    raw.retain(|(key, _)| WebMercator::tile_in_bounds(*key, cb));
+                    if raw.is_empty() {
+                        return Ok(());
+                    }
+                }
+            }
+            if !is_overture || raw.len() <= RUN {
+                return process_run(tx, raw);
+            }
+            raw.par_sort_by_key(|(key, _)| *key);
+            let mut run: Vec<tiler::Piece> = Vec::with_capacity(RUN);
+            for piece in raw {
+                if run.len() >= RUN && run.last().is_some_and(|l| l.0 != piece.0) {
+                    process_run(tx, std::mem::replace(&mut run, Vec::with_capacity(RUN)))?;
+                }
+                run.push(piece);
+            }
+            process_run(tx, run)
         };
         let ns_bread_ref = &ns_bread;
         let made = (|| -> Result<()> {

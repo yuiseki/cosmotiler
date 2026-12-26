@@ -847,12 +847,34 @@ pub fn decode(b: &[u8]) -> Props {
     Props { attrs }
 }
 
-/// Deduplicated [`Props`], packed as bytes one after another in a single buffer.
+/// Deduplicated [`Props`], packed as bytes one after another in a single buffer, or in a file of
+/// which the last page only is in `bytes` ([`PropsInterner::on_disk`]).
 #[derive(Default)]
 pub struct PropsTable {
     bytes: Vec<u8>,
-    /// Start of each entry in `bytes`; the entry ends where the next starts.
+    /// Start of each entry in `bytes`; the entry ends where the next starts. On disk, no entry
+    /// goes over the end of a page.
     starts: Vec<u64>,
+    disk: Option<Disk>,
+}
+
+/// The pages of a [`PropsTable`] that are full. What of them is in memory, the kernel can take back.
+struct Disk {
+    file: std::fs::File,
+    page: usize,
+    full: Vec<memmap2::Mmap>,
+}
+
+impl Disk {
+    /// Writes a page, which takes its place in the file whatever its length.
+    fn add(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let at = (self.full.len() * self.page) as u64;
+        self.file.write_all_at(bytes, at)?;
+        // Safety: a file of our own without a name, whose written pages are not changed again.
+        self.full.push(unsafe { memmap2::MmapOptions::new().offset(at).len(bytes.len()).map(&self.file)? });
+        Ok(())
+    }
 }
 
 impl PropsTable {
@@ -864,8 +886,14 @@ impl PropsTable {
         self.starts.is_empty()
     }
 
+    /// The bytes of an entry, on disk with what follows it in its page: entries say themselves
+    /// where they end.
     fn entry(&self, id: u32) -> &[u8] {
         let s = self.starts[id as usize] as usize;
+        if let Some(d) = &self.disk {
+            let page: &[u8] = d.full.get(s / d.page).map_or(&self.bytes, |m| m);
+            return &page[s % d.page..];
+        }
         let e = self.starts.get(id as usize + 1).map_or(self.bytes.len(), |&e| e as usize);
         &self.bytes[s..e]
     }
@@ -926,9 +954,61 @@ pub struct PropsInterner {
     table: PropsTable,
     slots: Vec<u32>,
     scratch: Vec<u8>,
+    /// The low half of each entry's hash, when the table is on disk: so as to read there only what
+    /// is likely the same.
+    hashes: Vec<u32>,
 }
 
+/// How much of a table on disk is in memory before it is written, and at least the length of an
+/// entry.
+const PAGE: usize = 64 << 20;
+
 impl PropsInterner {
+    /// One whose table goes to a file in `dir`: for features by the million that each have
+    /// properties of their own, as those of Overture Maps have.
+    pub fn on_disk(dir: &std::path::Path) -> std::io::Result<PropsInterner> {
+        Self::on_disk_by(dir, PAGE)
+    }
+
+    fn on_disk_by(dir: &std::path::Path, page: usize) -> std::io::Result<PropsInterner> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join("props");
+        let file = std::fs::File::options().create_new(true).read(true).write(true).open(&path)?;
+        // Without a name it goes with the process, however that ends.
+        std::fs::remove_file(&path)?;
+        let table = PropsTable { disk: Some(Disk { file, page, full: vec![] }), ..Default::default() };
+        Ok(PropsInterner { table, ..Default::default() })
+    }
+
+    fn intern_on_disk(&mut self, scratch: &[u8]) -> u32 {
+        let h = hash(scratch);
+        let mask = self.slots.len() - 1;
+        let mut pos = h as usize & mask;
+        loop {
+            let cur = self.slots[pos];
+            if cur == EMPTY_SLOT {
+                break;
+            }
+            // An encoding is never the beginning of another.
+            if self.hashes[cur as usize] == h as u32 && self.table.entry(cur).starts_with(scratch) {
+                return cur;
+            }
+            pos = (pos + 1) & mask;
+        }
+        let id = self.table.len() as u32;
+        let PropsTable { bytes, starts, disk: Some(disk) } = &mut self.table else { unreachable!("a table on disk") };
+        assert!(scratch.len() <= disk.page, "properties of {} bytes", scratch.len());
+        if bytes.len() + scratch.len() > disk.page {
+            disk.add(bytes).expect("writing properties to the cache directory");
+            bytes.clear();
+        }
+        starts.push((disk.full.len() * disk.page + bytes.len()) as u64);
+        bytes.extend_from_slice(scratch);
+        self.hashes.push(h as u32);
+        self.slots[pos] = id;
+        id
+    }
+
     pub fn len(&self) -> usize {
         self.table.len()
     }
@@ -950,7 +1030,11 @@ impl PropsInterner {
         let mask = cap - 1;
         let mut slots = vec![EMPTY_SLOT; cap];
         for id in 0..self.table.len() as u32 {
-            let mut pos = hash(self.table.entry(id)) as usize & mask;
+            let h = match self.hashes.get(id as usize) {
+                Some(&h) => h as usize,
+                None => hash(self.table.entry(id)) as usize,
+            };
+            let mut pos = h & mask;
             while slots[pos] != EMPTY_SLOT {
                 pos = (pos + 1) & mask;
             }
@@ -966,6 +1050,11 @@ impl PropsInterner {
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
         encode(p, &mut scratch);
+        if self.table.disk.is_some() {
+            let id = self.intern_on_disk(&scratch);
+            self.scratch = scratch;
+            return id;
+        }
         let mask = self.slots.len() - 1;
         let mut pos = hash(&scratch) as usize & mask;
         let id = loop {
@@ -1038,6 +1127,26 @@ impl PropsRef for TileProps<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_on_disk_is_the_one_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        // Pages of 200 bytes, for a few entries each.
+        let mut disk = PropsInterner::on_disk_by(dir.path(), 200).unwrap();
+        let mut memory = PropsInterner::default();
+        // Each twice, far apart, and one the beginning of the other.
+        let all: Vec<Props> = (0..6000i64).map(|i| i % 3000).map(|i| Props::new().with("name", "x".repeat(i as usize % 90)).with_from("rank", i / 90, 3)).collect();
+        for p in &all {
+            assert_eq!(disk.intern(p), memory.intern(p));
+        }
+        let (disk, memory) = (disk.into_table(), memory.into_table());
+        assert_eq!((disk.len(), memory.len()), (3000, 3000));
+        assert!(disk.disk.as_ref().unwrap().full.len() > 500 && disk.bytes.len() <= 200);
+        for (id, p) in all[..3000].iter().enumerate() {
+            assert_eq!(&disk.get(id as u32), p);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn key_id_matches_keys_index() {
