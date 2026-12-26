@@ -86,15 +86,49 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 > Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.997-1.016x of the parts and 1.000-1.002x of the line length, and both archives hold the same tiles.
 > Not implemented: `pgf:` encodings of Devanagari names, `ref:*` attributes of places.
 
-### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
+### Raster (Web Mercator): Imagery Benchmarks
 
-| Body / Dataset | Resolution | Projection / Zoom | Tiles | Output | Time | Peak RSS |
+Web Mercator (`--projection mercator`, single `.pmtiles` XYZ archive, verified with `go-pmtiles verify`).
+
+#### Cosmotiler vs [Planetarble](https://github.com/yuiseki/planetarble) (BMNG 2 km, z0-6, 512×512 lossy WebP q=82, 4 CPUs / 8 GB cap)
+
+Measured in Planetarble ([e21da39](https://github.com/yuiseki/planetarble/commit/e21da39), [f777fad](https://github.com/yuiseki/planetarble/commit/f777fad), [cc1e24d](https://github.com/yuiseki/planetarble/commit/cc1e24d)) on the same BMNG 2 km COG (5,461 tiles of 512×512 WebP, quality 82, 4 CPUs):
+
+| Tiler | Time | Peak RSS | Notes |
+|---|---|---|---|
+| Planetarble (GDAL, before optimization) | 420.9 s | — | via MBTiles |
+| Planetarble (GDAL + Pillow parallel, WebP method 2) | 53.1 s | — | via MBTiles |
+| `cosmotiler imagery` (`--webp-method 4`, at `4837645`) | 72.7 s | 271 MB | direct PMTiles |
+| `cosmotiler imagery` (`--webp-method 2`, at `4837645`) | **49.6 s** | **211 MB** | direct PMTiles (`pmtiles verify` PASS) |
+
+#### Multi-panel Mosaics & Planetary Datasets (Web Mercator z0-6, bilinear)
+
+| Body / Dataset | Resolution | Tile Format / Size | Threads / Cap | Tiles | Output | Time | Peak RSS |
+|---|---|---|---|---|---|---|---|
+| **Moon**: NASA LRO LROC WAC 400m (8 GeoTIFFs, in-memory) | 291 Mpx (8 × 6,841 × 5,321) | Lossy WebP q=82 m=2, 512×512 | 4t / 8 GB | 3,109 | 88.5 MB | **15.6 s** (CPU 54.6 s) | 1.54 GiB |
+| **Moon**: NASA LRO LROC WAC 400m (8 GeoTIFFs, `--spill-memory 256M`) | 291 Mpx (8 × 6,841 × 5,321) | Lossy WebP q=82 m=2, 512×512 | 4t / 8 GB | 3,109 | 88.5 MB | **24.8 s** (CPU 89.8 s) | **448 MiB** |
+| **Earth**: NASA Blue Marble 500m (8 GeoTIFFs) | 3.73 Gpx (86,400 × 43,200) | Lossless WebP, 256×256 | 16t | 5,461 | 282 MB | **34.5 s** (30.8 s decode, 2.5 s tile) | 20.5 GB |
+| **Moon**: NASA LRO LROC WAC 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | Lossless WebP, 256×256 | 16t | 3,109 | 275 MB | **1.77 s** (0.30 s decode, 1.46 s tile) | 2.4 GB |
+| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | Lossless WebP, 256×256 | 16t | 5,461 | 130 MB | **2.97 s** (0.79 s decode, 2.18 s tile) | 1.7 GB |
+
+<details>
+<summary>Raster Web Mercator notes (CRS support, local COG overviews, bounded-memory streaming & optimizations)</summary>
+
+- **8-panel Moon WAC (4t / 8 GB cap, at `78d76a7`)**: Per-tile mosaic candidate pruning, precomputed column/row Web Mercator transforms, lock-free per-tile chunk fetching, single-flight chunk decoding, uniform tile caching, and opaque 2×2 pyramid fast path cut 8-panel in-memory time from **63.4 s → 15.6 s (4.07x faster)** and streaming (`--spill-memory 256M`) from **> 240 s → 24.8 s (> 10x faster, 448 MiB peak RSS)**.
+- **Earth BMNG 500m (16t)** row was measured before the bounded-memory streaming mode (`#8`) and local COG overview selection (`#12`); rasters whose uncompressed RGBA exceeds 2 GiB (or any run with `--spill-memory SIZE`) now automatically stream chunks through an LRU cache and depth-first quadtree pyramid.
+- **Supported inputs**: Geographic (`EPSG:4326`), Projected Equirectangular (`CT_Equirectangular = 17` on Earth, Moon, Mars, or custom GeoKey ellipsoids), and Projected Web Mercator (`EPSG:3857` / `CT_Mercator = 7`, sampled directly without `3857 -> lon/lat -> 3857` round-trips). Internal local COG overview IFDs are automatically selected for `--max-zoom` without resolution loss.
+- **Encoding & headers**: Lossy WebP (`--format webp --quality 1..100 --webp-method 0..6`, default quality 85 / method 4), `--lossless` WebP, PNG, JPEG, opaque RGB8 fast path, `--center lon,lat[,zoom]` header override, and `go-pmtiles verify`-compliant headers.
+
+</details>
+
+### Raster (HEALPix / EqualTiles): Planetary Benchmarks
+
+EqualTiles (`--projection healpix`, 12 equal-area HEALPix faces, `face0.pmtiles`–`face11.pmtiles` + `index.json`, 16 threads, 256×256 lossless WebP, bilinear):
+
+| Body / Dataset | Resolution | Level (Norder) | Faces / Tiles | Output | Time | Peak RSS |
 |---|---|---|---|---|---|---|
-| **Earth**: NASA Blue Marble 500m (8 GeoTIFFs) | 3.73 Gpx (86,400 × 43,200) | Web Mercator z0-6 | 5,461 | 282 MB | **34.5 s** (30.8 s decode, 2.5 s tile) | 20.5 GB |
-| **Moon**: NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | Web Mercator z0-6 | 3,109 | 275 MB | **1.77 s** (0.30 s decode, 1.46 s tile) | 2.4 GB |
-| **Moon**: NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | HEALPix Norder 0-5 | 15,612 | 1.12 GB | **7.98 s** (0.29 s decode, 7.59 s tile) | 5.0 GB |
-| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | Web Mercator z0-6 | 5,461 | 130 MB | **2.97 s** (0.79 s decode, 2.18 s tile) | 1.7 GB |
-| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | HEALPix Norder 0-5 | 16,380 | 390 MB | **7.50 s** (0.78 s decode, 6.70 s tile) | 4.1 GB |
+| **Moon**: NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | Norder 0-5 | 12 faces / 15,612 tiles | 1.12 GB | **7.98 s** (0.29 s decode, 7.59 s tile) | 5.0 GB |
+| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | Norder 0-5 | 12 faces / 16,380 tiles | 390 MB | **7.50 s** (0.78 s decode, 6.70 s tile) | 4.1 GB |
 
 <details>
 <summary>More vector benchmarks (Monaco, Kentucky, Superior, Kanto, US, HEALPix Planet)</summary>
@@ -225,9 +259,9 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 4. **Encode & archive**: Buckets are read back biggest-first in parallel, schema post-processing runs per tile, features are encoded to MLT with [mlt-core](https://crates.io/crates/mlt-core) (`FastEncoding`), gzipped with [libdeflate](https://crates.io/crates/libdeflater), and written to clustered PMTiles via [pmtiles](https://crates.io/crates/pmtiles).
 
 ### Raster pipeline (Imagery / DEM)
-1. Read one or more GeoTIFFs in parallel (geographic or projected `CT_Equirectangular` with planetary `ReferenceBody`, `[180..360]` eastern-hemisphere normalization, U8/U16/Float32 RGB, and `GDAL_NODATA` alpha handling).
-2. Prune tiles top-down from zoom 0 to `max-zoom` in the chosen `TileProjection`, inverse-project each pixel via `to_lon_lat`, and sample in parallel (bilinear or nearest, nodata-safe).
-3. Downsample 2×2 pyramids from `max-zoom - 1` to `min-zoom` (alpha-weighted for imagery, valid-only mean for DEM), encode (PNG/WebP/JPEG or Mapterhorn 512×512 Terrarium lossless WebP), and write clustered PMTiles.
+1. **GeoTIFF / COG ingest**: Reads one or more GeoTIFFs in parallel — geographic (`EPSG:4326`), projected Equirectangular (`CT_Equirectangular` with planetary `ReferenceBody` and `[180..360]` eastern-hemisphere normalization), or projected Web Mercator (`EPSG:3857`), with U8/U16/Float32 RGB(A), `GDAL_NODATA` alpha handling, and automatic local COG internal overview IFD selection for `--max-zoom`. Large imagery inputs (> 2 GiB uncompressed RGBA or `--spill-memory SIZE`) automatically switch to bounded-memory on-demand chunk decoding (`TiledGeoTiff`) with single-flight deduplication and an LRU cache.
+2. **Warp & bounded-memory quadtree pyramid**: Prunes tiles top-down in the chosen `TileProjection`, selects overlapping mosaic panels once per tile, precomputes per-column/per-row Web Mercator transforms, fetches GeoTIFF chunks once per tile without per-pixel locking, and renders imagery depth-first in bounded quadtree subtrees (alpha-weighted 2×2 box filter with a shift-only fast path for opaque tiles; valid-only mean for DEM).
+3. **Encode & archive**: Detects uniform imagery tiles before encoding (`Arc<[u8]>` cache + scratch dedup), encodes opaque tiles as compact RGB8 (lossy WebP with `--quality` / `--webp-method`, `--lossless` WebP, PNG, JPEG, or Mapterhorn 512×512 Terrarium lossless WebP for DEM), and writes clustered, `go-pmtiles verify`-compliant PMTiles archives (with optional `--center lon,lat[,zoom]`).
 
 </details>
 
@@ -244,7 +278,7 @@ cargo bench --bench pipeline   # micro-benchmarks for projection, clipping, MLT,
 - Label grids that span tiles (labels near tile edges are ranked per tile, within the tile's buffer).
 - An area covering an entire face with no rings passing through that face.
 - Unbounded extracts whose coastlines end inside the data box (extract with `osmium extract --set-bounds` so coastlines are clipped cleanly).
-- Projected CRS GeoTIFFs other than Equirectangular (e.g. Polar Stereographic, UTM) and out-of-core COG decoding.
+- Projected CRS GeoTIFFs other than Equirectangular and EPSG:3857 (e.g. Polar Stereographic, UTM), remote HTTP range COG reading, and bounded-memory streaming for DEM.
 - Shortbread TODO items also omitted by Planetiler's profile (z-order, disputed boundaries from relations).
 
 </details>
