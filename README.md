@@ -90,16 +90,16 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 
 Web Mercator (`--projection mercator`, single `.pmtiles` XYZ archive, verified with `go-pmtiles verify`).
 
-#### Cosmotiler vs [Planetarble](https://github.com/yuiseki/planetarble) (BMNG 2 km, z0-6, 512×512 lossy WebP q=82, 4 CPUs / 8 GB cap)
+#### Cosmotiler vs GDAL (BMNG 2 km, z0-6, 512×512 lossy WebP q=82, 4 CPUs / 8 GB cap)
 
-Measured in Planetarble ([e21da39](https://github.com/yuiseki/planetarble/commit/e21da39), [f777fad](https://github.com/yuiseki/planetarble/commit/f777fad), [cc1e24d](https://github.com/yuiseki/planetarble/commit/cc1e24d)) on the same BMNG 2 km COG (5,461 tiles of 512×512 WebP, quality 82, 4 CPUs):
+Measured on the same BMNG 2 km COG (5,461 tiles of 512×512 WebP, quality 82, 4 CPUs; benchmarked via [Planetarble](https://github.com/yuiseki/planetarble) [e21da39](https://github.com/yuiseki/planetarble/commit/e21da39) / [f777fad](https://github.com/yuiseki/planetarble/commit/f777fad) / [cc1e24d](https://github.com/yuiseki/planetarble/commit/cc1e24d)):
 
-| Tiler | Time | Peak RSS | Notes |
-|---|---|---|---|
-| Planetarble (GDAL, before optimization) | 420.9 s | — | via MBTiles |
-| Planetarble (GDAL + Pillow parallel, WebP method 2) | 53.1 s | — | via MBTiles |
-| `cosmotiler imagery` (`--webp-method 4`, at `4837645`) | 72.7 s | 271 MB | direct PMTiles |
-| `cosmotiler imagery` (`--webp-method 2`, at `4837645`) | **49.6 s** | **211 MB** | direct PMTiles (`pmtiles verify` PASS) |
+| Pipeline | Time | Speedup vs GDAL | Peak RSS | Output path |
+|---|---:|---:|---:|---|
+| GDAL (`gdal_translate` / `gdaladdo` MBTiles) | 420.9 s | 1.00x | — | via MBTiles |
+| GDAL + Pillow parallel (WebP method 2) | 53.1 s | 7.93x | — | via MBTiles |
+| `cosmotiler imagery` (`--webp-method 4`, at `4837645`) | 72.7 s | 5.79x | 271 MB | direct PMTiles |
+| `cosmotiler imagery` (`--webp-method 2`, at `4837645`) | **49.6 s** | **8.49x** | **211 MB** | direct PMTiles (`pmtiles verify` PASS) |
 
 #### Multi-panel Mosaics & Planetary Datasets (Web Mercator z0-6, bilinear)
 
