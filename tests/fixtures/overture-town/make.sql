@@ -34,18 +34,26 @@ COPY (SELECT id, basic_category, {'primary': category} AS categories, confidence
   ('h', 'hospital', 'hospital', 0.7, 'Clinic')
 ) v(id, basic_category, category, confidence, n)) TO 'theme=places/type=place/part.parquet' (FORMAT parquet);
 
-COPY (SELECT id, subtype, class, population::INTEGER AS population, wikidata, named(n) AS names, ST_Point(5 + 0.5 * row_number() OVER (), 43.738) AS geometry FROM (VALUES
-  ('a', 'locality', 'city', 700000, NULL, 'Big City'),
-  ('b', 'locality', 'town', NULL, NULL, 'Little Town'),
-  ('c', 'locality', 'village', 300, NULL, 'Village'),
-  ('d', 'macrohood', NULL, NULL, NULL, 'Quarter'),
-  ('e', 'microhood', NULL, NULL, NULL, 'Block'),
-  ('f', 'country', NULL, 38857, 'Q235', 'Country'),
-  ('g', 'locality', 'city', NULL, NULL, NULL)
-) v(id, subtype, class, population, wikidata, n)) TO 'theme=divisions/type=division/part.parquet' (FORMAT parquet);
+COPY (SELECT id, subtype, class, country, population::INTEGER AS population, wikidata, {'primary': n::VARCHAR, 'common': common::MAP(VARCHAR, VARCHAR)} AS names, ST_Point(5 + 0.5 * row_number() OVER (), 43.738) AS geometry FROM (VALUES
+  ('a', 'locality', 'city', 'FR', 700000, NULL, 'Big City', NULL),
+  ('b', 'locality', 'town', 'FR', NULL, NULL, 'Little Town', NULL),
+  ('c', 'locality', 'village', 'FR', 300, NULL, 'Village', NULL),
+  ('d', 'macrohood', NULL, 'FR', NULL, NULL, 'Quarter', NULL),
+  ('e', 'microhood', NULL, 'FR', NULL, NULL, 'Block', NULL),
+  ('f', 'country', NULL, 'JP', 127360000, 'Q17', '日本', MAP {'en': 'Japan', 'ja': '日本', 'zh': '日本国', 'tlh': 'nIpon'}),
+  ('g', 'locality', 'city', 'FR', NULL, NULL, NULL, NULL),
+  ('h', 'dependency', NULL, 'XX', NULL, NULL, 'Dependency', NULL),
+  ('i', 'region', NULL, 'US', 1939033, NULL, 'Some State', NULL),
+  ('j', 'region', NULL, 'JP', 900000, NULL, 'Some Prefecture', NULL),
+  ('k', 'locality', 'hamlet', 'FR', NULL, NULL, 'Hamlet', NULL),
+  ('l', 'locality', NULL, 'FR', NULL, NULL, 'Nowhere', NULL),
+  ('m', 'county', NULL, 'FR', NULL, NULL, 'County', NULL)
+) v(id, subtype, class, country, population, wikidata, n, common)) TO 'theme=divisions/type=division/part.parquet' (FORMAT parquet);
 
-COPY (SELECT id, box(7.41 + 0.002 * row_number() OVER (), 43.74, 0.001) AS geometry FROM (VALUES ('a')) v(id)) TO 'theme=buildings/type=building/part.parquet' (FORMAT parquet);
-COPY (SELECT id, box(7.41, 43.744, 0.001) AS geometry FROM (VALUES ('a')) v(id)) TO 'theme=buildings/type=building_part/part.parquet' (FORMAT parquet);
+COPY (SELECT id, height, num_floors::INTEGER AS num_floors, level::INTEGER AS level, box(7.41 + 0.002 * row_number() OVER (), 43.74, 0.001) AS geometry FROM (VALUES
+  ('a', 12.3456::DOUBLE, 9, NULL), ('b', NULL, 4, -1), ('c', NULL, NULL, NULL)
+) v(id, height, num_floors, level)) TO 'theme=buildings/type=building/part.parquet' (FORMAT parquet);
+COPY (SELECT id, 40.0::DOUBLE AS height, 12.0::DOUBLE AS min_height, box(7.41, 43.744, 0.001) AS geometry FROM (VALUES ('a')) v(id)) TO 'theme=buildings/type=building_part/part.parquet' (FORMAT parquet);
 
 COPY (SELECT id, subtype, class, g AS geometry FROM (VALUES
   ('a', 'land', 'land', box(7.40, 43.72, 0.03)),

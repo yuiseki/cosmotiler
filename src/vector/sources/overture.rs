@@ -82,6 +82,15 @@ pub fn child<'a>(f: &'a Field, name: &str) -> Option<&'a Field> {
     }
 }
 
+/// The keys and values of a map.
+pub fn entries(f: &Field) -> impl Iterator<Item = (&Field, &Field)> {
+    let of = match f {
+        Field::MapInternal(m) => m.entries(),
+        _ => &[],
+    };
+    of.iter().map(|(k, v)| (k, v))
+}
+
 /// The items of a list.
 pub fn items(f: &Field) -> &[Field] {
     match f {

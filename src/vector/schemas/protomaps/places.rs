@@ -10,7 +10,7 @@ use super::names::{set_names, set_refs};
 use super::{ONE_PX, class, layer, v};
 use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Draw, Made, Shape};
-use crate::vector::sources::overture::{Part, Record, as_f64};
+use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, entries};
 use crate::vector::tiler::TileFeature;
 
 const POP_BREAKS: [i64; 18] =
@@ -98,25 +98,28 @@ fn ranked(kind: &str, wd: Option<&str>, population: i64, mut min: i64, mut max: 
     (min, max, rank)
 }
 
-/// A division of Overture Maps: cities, towns and what they are made of. Unlike a node, one
-/// whose population is not known keeps 0.
+/// A division of Overture Maps: countries, regions, localities and what they are made of; not
+/// the levels between, which OpenStreetMap has no places for either. Unlike a node, one whose
+/// population is not known keeps 0.
 pub fn overture(r: &Record<'_>, name: &str) -> Option<Part> {
+    let country = r.str("country");
     let (kind, detail) = match (r.str("subtype")?, r.str("class")) {
-        ("locality", Some("city")) => ("locality", "city"),
-        ("locality", Some("town")) => ("locality", "town"),
+        ("country", _) => ("country", "country"),
+        ("dependency", _) => ("country", "dependency"),
+        ("region", _) if country.is_some_and(|c| REGION_COUNTRIES.contains(&c)) => ("region", "region"),
+        ("locality", class) => ("locality", class.unwrap_or("locality")),
         ("macrohood", _) => ("macrohood", ""),
         ("neighborhood" | "microhood", _) => ("neighbourhood", "neighbourhood"),
         _ => return None,
     };
     let population = r.get("population").and_then(as_f64).map_or(0, |p| p as i64);
-    let (min, max, kind_rank) = zooms(kind, detail, None, population, population <= 0);
+    let (min, max, kind_rank) = zooms(kind, detail, country, population, population <= 0);
     let wd = r.str("wikidata");
     let (min, max, rank) = ranked(kind, wd, population, min, max);
     let key = sort_key(min, kind_rank, population, name);
     let mut p = Props::new()
         .with("kind", kind)
         .with("kind_detail", detail)
-        .with("name", name)
         .with("min_zoom", min + 1)
         .with("population", population)
         .with("population_rank", rank)
@@ -126,6 +129,13 @@ pub fn overture(r: &Record<'_>, name: &str) -> Option<Part> {
     if let Some(w) = wd {
         p.set("wikidata", w, 0);
     }
+    let common: Vec<(String, &str)> = r
+        .get("names")
+        .and_then(|n| child(n, "common"))
+        .map(|c| entries(c).filter_map(|(l, n)| Some((format!("name:{}", as_str(l)?), as_str(n)?))).collect())
+        .unwrap_or_default();
+    let names: Vec<(&str, &str)> = std::iter::once(("name", name)).chain(common.iter().map(|(k, n)| (k.as_str(), *n))).collect();
+    set_names(&mut p, &names, 0);
     Some((class("places", p, min.clamp(0, 15) as u8, max.clamp(0, 15) as u8, &ONE_PX), None))
 }
 

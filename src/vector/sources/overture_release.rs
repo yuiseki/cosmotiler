@@ -14,7 +14,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use parquet::column::writer::ColumnCloseResult;
 use parquet::errors::ParquetError;
-use parquet::file::metadata::ParquetMetaDataReader;
+use parquet::file::metadata::{ParquetMetaDataReader, RowGroupMetaData};
 use parquet::file::properties::WriterProperties;
 use parquet::file::reader::{ChunkReader, FileReader, Length};
 use parquet::file::serialized_reader::SerializedFileReader;
@@ -26,6 +26,8 @@ use crate::download::{self, Remote};
 use crate::vector::geom::Rect;
 
 const STAC: &str = "https://stac.overturemaps.org";
+/// How many row groups of a file are asked for at a time.
+const AT_ONCE: usize = 8;
 /// How an input names a release.
 const PREFIX: &str = "overture:";
 
@@ -140,24 +142,35 @@ pub fn copy_part(url: &str, to: &Path, within: Rect) -> Result<(usize, usize)> {
     let head = meta.file_metadata();
     let props = WriterProperties::builder().set_key_value_metadata(head.key_value_metadata().cloned()).build();
     let mut w = SerializedFileWriter::new(file, head.schema_descr().root_schema_ptr(), Arc::new(props))?;
-    for g in &groups {
-        // A group's columns lie one after another: one request for them all.
-        let ranges: Vec<(u64, u64)> = g.columns().iter().map(|c| c.byte_range()).collect();
-        let (Some(from), Some(end)) = (ranges.iter().map(|r| r.0).min(), ranges.iter().map(|r| r.0 + r.1).max()) else { continue };
-        let slice = Slice { at: from, bytes: remote.range(from, end - from)?.into() };
-        let mut out = w.next_row_group()?;
-        for c in g.columns() {
-            let close = ColumnCloseResult {
-                bytes_written: c.compressed_size() as u64,
-                rows_written: g.num_rows() as u64,
-                metadata: c.clone(),
-                bloom_filter: None,
-                column_index: None,
-                offset_index: None,
-            };
-            out.append_column(&slice, close)?;
+    // A group's columns lie one after another: one request for them all.
+    let get = |g: &RowGroupMetaData| -> Result<Slice> {
+        let ranges = || g.columns().iter().map(|c| c.byte_range());
+        let from = ranges().map(|r| r.0).min().unwrap_or(0);
+        let end = ranges().map(|r| r.0 + r.1).max().unwrap_or(0);
+        Ok(Slice { at: from, bytes: remote.range(from, end - from)?.into() })
+    };
+    // The bucket is far for most, and slow for each connection: several at a time, written in order.
+    for groups in groups.chunks(AT_ONCE) {
+        let slices: Vec<Result<Slice>> = std::thread::scope(|s| {
+            let running: Vec<_> = groups.iter().map(|&g| s.spawn(|| get(g))).collect();
+            running.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a download stopped")))).collect()
+        });
+        for (g, slice) in groups.iter().zip(slices) {
+            let slice = slice?;
+            let mut out = w.next_row_group()?;
+            for c in g.columns() {
+                let close = ColumnCloseResult {
+                    bytes_written: c.compressed_size() as u64,
+                    rows_written: g.num_rows() as u64,
+                    metadata: c.clone(),
+                    bloom_filter: None,
+                    column_index: None,
+                    offset_index: None,
+                };
+                out.append_column(&slice, close)?;
+            }
+            out.close()?;
         }
-        out.close()?;
     }
     w.close()?;
     std::fs::rename(&part, to).with_context(|| format!("naming {}", to.display()))?;

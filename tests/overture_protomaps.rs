@@ -141,7 +141,43 @@ fn places_by_subtype_and_class() {
         assert_eq!((p.str("kind"), p.str("kind_detail"), p.int("min_zoom"), p.int("population_rank")), (Some(kind), Some(detail), Some(min + 1), Some(rank)), "{name}");
         assert_eq!(zooms(&d, "places", "name", name).0, min as u8, "{name}");
     }
-    assert_eq!(d.iter().filter(|f| f.layer == "places" && f.zoom == 15).count(), 4);
+}
+
+/// What the profile leaves out of Overture Maps, by its rules for OpenStreetMap.
+#[test]
+fn countries_regions_and_villages_are_places_too() {
+    let d = draw();
+    let p = |name: &str| d.iter().find(|f| f.layer == "places" && f.props.str("name") == Some(name)).map(|f| &f.props);
+    let japan = p("日本").unwrap();
+    assert_eq!((japan.str("kind"), japan.str("kind_detail"), japan.str("script")), (Some("country"), Some("country"), Some("Han")));
+    // By its Wikidata item, as with OpenStreetMap.
+    assert_eq!(zooms(&d, "places", "name", "日本").0 as i64 + 1, japan.int("min_zoom").unwrap());
+    assert!(zooms(&d, "places", "name", "日本").0 < 5);
+    assert_eq!((japan.str("name:en"), japan.str("name:ja"), japan.str("name:zh-Hans"), japan.str("name:zh-Hant")), (Some("Japan"), Some("日本"), Some("日本国"), Some("日本国")));
+    for (name, kind, detail, zoom) in [
+        ("Dependency", "country", Some("dependency"), (5, 8)),
+        ("Some State", "region", Some("region"), (8, 11)),
+        ("Village", "locality", Some("village"), (10, 15)),
+        ("Hamlet", "locality", Some("hamlet"), (12, 15)),
+        ("Nowhere", "locality", Some("locality"), (12, 15)),
+    ] {
+        let q = p(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!((q.str("kind"), q.str("kind_detail"), zooms(&d, "places", "name", name)), (Some(kind), detail, zoom), "{name}");
+    }
+    assert!(p("Some Prefecture").is_none() && p("County").is_none());
+}
+
+#[test]
+fn buildings_have_heights_and_parts_are_told_apart() {
+    let d = draw();
+    let mut at_15: Vec<_> = d.iter().filter(|f| f.layer == "buildings" && f.zoom == 15).map(|f| (f.props.str("kind").unwrap(), f.props.float("height"), f.props.float("min_height"), f.props.int("layer"))).collect();
+    at_15.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    at_15.dedup();
+    // To a tenth of a metre; from the floors where the height is not known.
+    assert_eq!(at_15, [("building", None, None, None), ("building", Some(12.3), None, None), ("building", Some(14.0), None, Some(-1)), ("building_part", Some(40.0), Some(12.0), None)]);
+    assert_eq!(zooms(&d, "buildings", "kind", "building_part").0, 14);
+    // Rounded below 15, as with OpenStreetMap.
+    assert!(d.iter().any(|f| f.layer == "buildings" && f.zoom == 14 && f.props.float("height") == Some(10.0)));
 }
 
 #[test]

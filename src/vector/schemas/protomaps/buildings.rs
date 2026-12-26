@@ -26,9 +26,14 @@ fn sanitize(s: &str) -> String {
     s.to_string()
 }
 
-/// (height, min_height): `height`, else 3 m a level (at least one) and 2 more.
+/// 3 m a level (at least one) and 2 more.
+pub fn height_of_levels(levels: f64) -> f64 {
+    levels.max(1.0) * 3.0 + 2.0
+}
+
+/// (height, min_height): `height`, else that of the levels.
 pub fn heights(height: Option<&str>, levels: Option<&str>, min_height: Option<&str>) -> (Option<f64>, Option<f64>) {
-    let h = height.and_then(|h| parse_double(Some(&sanitize(h)))).or_else(|| parse_double(levels).map(|l| l.max(1.0) * 3.0 + 2.0));
+    let h = height.and_then(|h| parse_double(Some(&sanitize(h)))).or_else(|| parse_double(levels).map(height_of_levels));
     (h, min_height.and_then(|m| parse_double(Some(&sanitize(m)))))
 }
 

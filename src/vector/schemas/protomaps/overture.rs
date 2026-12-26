@@ -1,13 +1,19 @@
 //! What the Protomaps basemap draws from Overture Maps, from the `processOverture` of its
 //! layers: 8 of the 10, as its profile makes no `boundaries` (but Natural Earth's below zoom 6)
-//! nor `transit` of it, and writes no countries, regions or villages to `places`.
+//! nor `transit` of it.
 //!
-//! One thing is not as the profile has it: the detail of a ferry, for which it writes the word it
-//! has for "undefined" (`pm:undefined`), is left out.
+//! The profile calls this experimental and leaves out things a map needs. What it has for
+//! OpenStreetMap is done here for Overture Maps too, by the same rules:
+//! - `places`: countries and dependencies, regions (of the same six countries), villages, hamlets
+//!   and localities of no class; names split by script and in other languages;
+//! - `buildings`: heights, from the floors where there is none, and parts as `building_part`.
+//!
+//! And the detail of a ferry, for which the profile writes the word it has for "undefined"
+//! (`pm:undefined`), is left out.
 
 use parquet::record::Field;
 
-use super::{ANY_SIZE, ONE_PX, TWO_PX, class, places, pois};
+use super::{ANY_SIZE, ONE_PX, TWO_PX, buildings, class, places, pois};
 use crate::vector::props::Props;
 use crate::vector::schema::Draw;
 use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, items};
@@ -22,10 +28,7 @@ fn name<'a>(r: &'a Record<'_>) -> Option<&'a str> {
 
 pub fn make(r: &Record<'_>, cx: &super::Ctx<'_>) -> Vec<Part> {
     match r.kind {
-        "building" | "building_part" if r.draw == Draw::Polygon => {
-            let p = Props::new().with("kind", "building").with("sort_rank", 400i64);
-            vec![(class("buildings", p, 11, 15, &ONE_PX), None)]
-        }
+        "building" | "building_part" if r.draw == Draw::Polygon => vec![building(r)],
         "land" if r.draw == Draw::Polygon => land(r),
         "land_use" if r.draw == Draw::Polygon => {
             let Some(kind) = r.str("subtype") else { return vec![] };
@@ -66,6 +69,25 @@ pub fn make(r: &Record<'_>, cx: &super::Ctx<'_>) -> Vec<Part> {
         "division" if r.draw == Draw::Point => name(r).and_then(|n| places::overture(r, n)).into_iter().collect(),
         _ => vec![],
     }
+}
+
+/// Heights are measured, to many digits: a tenth of a metre is enough, and lets features share
+/// their properties.
+fn building(r: &Record<'_>) -> Part {
+    let num = |name: &str| r.get(name).and_then(as_f64);
+    let tenth = |h: f64| (h * 10.0).round() / 10.0;
+    let part = r.kind == "building_part";
+    let mut p = Props::new().with("kind", r.kind).with("sort_rank", 400i64);
+    if let Some(l) = num("level") {
+        p.set("layer", l as i64, 13);
+    }
+    if let Some(h) = num("height").or_else(|| num("num_floors").map(buildings::height_of_levels)) {
+        p.set("height", tenth(h), 0);
+    }
+    if part && let Some(h) = num("min_height") {
+        p.set("min_height", tenth(h), 0);
+    }
+    (class("buildings", p, if part { 14 } else { 11 }, 15, &ONE_PX), None)
 }
 
 /// Land is `earth`, but for what covers it, which is `landuse`: by the class, whatever the subtype.
