@@ -26,9 +26,14 @@ fn sanitize(s: &str) -> String {
     s.to_string()
 }
 
-/// (height, min_height): `height`, else 3 m a level (at least one) and 2 more.
+/// 3 m a level (at least one) and 2 more.
+pub fn height_of_levels(levels: f64) -> f64 {
+    levels.max(1.0) * 3.0 + 2.0
+}
+
+/// (height, min_height): `height`, else that of the levels.
 pub fn heights(height: Option<&str>, levels: Option<&str>, min_height: Option<&str>) -> (Option<f64>, Option<f64>) {
-    let h = height.and_then(|h| parse_double(Some(&sanitize(h)))).or_else(|| parse_double(levels).map(|l| l.max(1.0) * 3.0 + 2.0));
+    let h = height.and_then(|h| parse_double(Some(&sanitize(h)))).or_else(|| parse_double(levels).map(height_of_levels));
     (h, min_height.and_then(|m| parse_double(Some(&sanitize(m)))))
 }
 
@@ -91,24 +96,24 @@ pub fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> 
                 continue;
             }
         } else if zoom < 15 {
-            let step = match zoom {
-                ..=12 => 20.0,
-                13 => 10.0,
-                _ => 5.0,
-            };
             let p = props.get(f.props);
-            let mut q = p.clone();
-            let mut changed = false;
-            for key in ["height", "min_height"] {
-                if let Some(h) = p.float(key)
-                    && h > 0.0
-                {
-                    let min = p.min_of(key).unwrap_or(0);
-                    q.set(key, quantize(h, step), min);
-                    changed = true;
+            let h = p.float("height").filter(|&x| x > 0.0);
+            let mh = p.float("min_height").filter(|&x| x > 0.0);
+            if h.is_some() || mh.is_some() {
+                let step = match zoom {
+                    ..=12 => 20.0,
+                    13 => 10.0,
+                    _ => 5.0,
+                };
+                let mut q = p.clone();
+                if let Some(h) = h {
+                    let min = p.min_of("height").unwrap_or(0);
+                    q.set("height", quantize(h, step), min);
                 }
-            }
-            if changed {
+                if let Some(mh) = mh {
+                    let min = p.min_of("min_height").unwrap_or(0);
+                    q.set("min_height", quantize(mh, step), min);
+                }
                 f.props = props.add(q);
             }
         }

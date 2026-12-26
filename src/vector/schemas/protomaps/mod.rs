@@ -4,7 +4,7 @@
 //! Written in Rust from the Protomaps basemap's Planetiler profile (`tiles/src/main/java`,
 //! BSD-3-Clause, Copyright 2019-2023 Protomaps LLC, Kelso Cartography; its tile schema adapted
 //! from Tilezen, MIT, Copyright (c) 2015-2018 Mapzen, (c) 2019 Linux Foundation), and measured
-//! against the tiles that profile makes of the same extract (`examples/layer_stats.rs`). One
+//! against the tiles that profile makes of the same extract (vt-optimizer's `layer-stats`). One
 //! module per layer.
 //!
 //! Sources besides OpenStreetMap: Natural Earth below zoom 6, Daylight land cover below zoom 8,
@@ -16,7 +16,10 @@
 //! Each kind of feature has the profile's buffer around the tile ([`buffer_px`]), and the layers
 //! are post-processed as the profile's `postProcess` does ([`Schema::tile`]).
 //!
-//! Not here: Overture Maps as a source, the `pgf:` encodings of Devanagari names, and the
+//! Overture Maps is read too, in place of OpenStreetMap, land cover and water polygons, by the
+//! rules the profile has for it ([`overture`]).
+//!
+//! Not here: the `pgf:` encodings of Devanagari names, and the
 //! `ref:*` attributes of places (any key that starts with `ref:`, where attribute keys here are
 //! a fixed table; `ref` itself is written).
 
@@ -28,6 +31,7 @@ mod landcover;
 mod landuse;
 pub mod names;
 pub mod natural_earth;
+mod overture;
 mod places;
 mod pois;
 mod roads;
@@ -88,18 +92,127 @@ pub(crate) struct Ctx<'a> {
     pub qrank: Option<&'a QRank>,
 }
 
+/// 1-pass tag bitmask for fast per-layer skipping in [`each`].
+const K_BUILDING: u32 = 1 << 0;
+const K_ADDR_HN: u32 = 1 << 1;
+const K_HIGHWAY: u32 = 1 << 2;
+const K_RAILWAY: u32 = 1 << 3;
+const K_AERIALWAY: u32 = 1 << 4;
+const K_MAN_MADE: u32 = 1 << 5;
+const K_ROUTE: u32 = 1 << 6;
+const K_AEROWAY: u32 = 1 << 7;
+const K_NATURAL: u32 = 1 << 8;
+const K_WATERWAY: u32 = 1 << 9;
+const K_AMENITY: u32 = 1 << 10;
+const K_LEISURE: u32 = 1 << 11;
+const K_LANDUSE: u32 = 1 << 12;
+const K_PLACE: u32 = 1 << 13;
+const K_TOURISM: u32 = 1 << 14;
+const K_SHOP: u32 = 1 << 15;
+const K_HISTORIC: u32 = 1 << 16;
+const K_CRAFT: u32 = 1 << 17;
+const K_ATTRACTION: u32 = 1 << 18;
+const K_BOUNDARY: u32 = 1 << 19;
+const K_AREA_AEROWAY: u32 = 1 << 20;
+const K_NAME: u32 = 1 << 21;
+
+const K_LANDUSE_ANY: u32 = K_AMENITY
+    | K_LANDUSE
+    | K_AEROWAY
+    | K_LEISURE
+    | K_MAN_MADE
+    | K_NATURAL
+    | K_HIGHWAY
+    | K_WATERWAY
+    | K_RAILWAY
+    | K_TOURISM
+    | K_AREA_AEROWAY
+    | K_PLACE
+    | K_BOUNDARY;
+const K_POIS_ANY: u32 = K_AEROWAY
+    | K_AMENITY
+    | K_ATTRACTION
+    | K_BOUNDARY
+    | K_CRAFT
+    | K_HIGHWAY
+    | K_HISTORIC
+    | K_LANDUSE
+    | K_LEISURE
+    | K_NATURAL
+    | K_RAILWAY
+    | K_SHOP
+    | K_TOURISM;
+const K_ROADS_ANY: u32 = K_HIGHWAY | K_RAILWAY | K_AERIALWAY | K_MAN_MADE | K_ROUTE | K_AEROWAY;
+const K_WATER_ANY: u32 = K_NATURAL | K_WATERWAY | K_AMENITY | K_LEISURE | K_LANDUSE | K_PLACE;
+
+#[inline]
+fn tag_mask(t: &[(&str, &str)]) -> u32 {
+    let mut m = 0u32;
+    for &(k, val) in t {
+        if val.is_empty() {
+            continue;
+        }
+        m |= match k {
+            "building" | "building:part" => K_BUILDING,
+            "addr:housenumber" => K_ADDR_HN,
+            "highway" => K_HIGHWAY,
+            "railway" => K_RAILWAY,
+            "aerialway" => K_AERIALWAY,
+            "man_made" => K_MAN_MADE,
+            "route" => K_ROUTE,
+            "aeroway" => K_AEROWAY,
+            "natural" => K_NATURAL,
+            "waterway" => K_WATERWAY,
+            "amenity" => K_AMENITY,
+            "leisure" => K_LEISURE,
+            "landuse" => K_LANDUSE,
+            "place" => K_PLACE,
+            "tourism" => K_TOURISM,
+            "shop" => K_SHOP,
+            "historic" => K_HISTORIC,
+            "craft" => K_CRAFT,
+            "attraction" => K_ATTRACTION,
+            "boundary" => K_BOUNDARY,
+            "area:aeroway" => K_AREA_AEROWAY,
+            "name" => K_NAME,
+            _ => 0,
+        };
+    }
+    m
+}
+
 /// Every layer adds what it makes of an object: once for it, with what it can be (`s.point`,
 /// `s.line`, `s.polygon`: Planetiler's `isPoint`, `canBeLine`, `canBePolygon`; a closed way may be
 /// both of the last two).
 fn each(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], cx: &Ctx<'_>, out: &mut Made) {
-    boundaries::make(t, s, rels, out);
-    buildings::make(t, s, out);
-    landuse::make(t, s, out);
-    places::make(t, s, out);
-    pois::make(t, s, cx, out);
-    roads::make(t, s, rels, out);
-    water::make(t, s, out);
-    earth::make(t, s, out);
+    if s.line && !rels.is_empty() {
+        boundaries::make(t, s, rels, out);
+    }
+    let m = tag_mask(t);
+    if m == 0 {
+        return;
+    }
+    if (s.polygon && (m & K_BUILDING) != 0) || ((s.point || s.polygon) && (m & K_ADDR_HN) != 0) {
+        buildings::make(t, s, out);
+    }
+    if s.polygon && (m & K_LANDUSE_ANY) != 0 {
+        landuse::make(t, s, out);
+    }
+    if s.point && (m & (K_PLACE | K_NAME)) == (K_PLACE | K_NAME) {
+        places::make(t, s, out);
+    }
+    if (s.point || (s.polygon && (m & K_NAME) != 0)) && (m & K_POIS_ANY) != 0 {
+        pois::make(t, s, cx, out);
+    }
+    if s.line && (m & K_ROADS_ANY) != 0 {
+        roads::make(t, s, rels, out);
+    }
+    if (m & K_WATER_ANY) != 0 {
+        water::make(t, s, out);
+    }
+    if (s.line && !s.polygon && (m & K_NATURAL) != 0) || (s.polygon && (m & K_PLACE) != 0) {
+        earth::make(t, s, out);
+    }
 }
 
 /// The Protomaps basemap schema. It keeps QRank, read before the OpenStreetMap data.
@@ -249,6 +362,18 @@ impl Schema for Protomaps {
         }
         out
     }
+    fn reads_overture(&self) -> bool {
+        true
+    }
+    fn overture_types(&self) -> Option<&'static [&'static str]> {
+        Some(&overture::TYPES)
+    }
+    fn overture(&self, r: &crate::vector::sources::overture::Record<'_>) -> Vec<crate::vector::sources::overture::Part> {
+        overture::make(r, &self.cx())
+    }
+    fn natural_earth_as_gpkg(&self) -> bool {
+        true
+    }
     fn natural_earth_tables(&self) -> &'static [&'static str] {
         &natural_earth::TABLES
     }
@@ -276,32 +401,80 @@ impl Schema for Protomaps {
     fn measures_area(&self) -> bool {
         true
     }
+    fn needs_area_for(&self, made: &[(Class, crate::vector::schema::Draw)]) -> bool {
+        use crate::vector::schema::Draw;
+        const L_ROADS: u8 = 6;
+        made.iter().any(|(c, d)| {
+            *d == Draw::PointOnSurface
+                || (c.layer == L_ROADS
+                    && (matches!(c.props.str("kind_detail"), Some("motorway" | "motorway_link" | "trunk" | "trunk_link"))
+                        || c.props.str("network").is_some_and(|n| n.starts_with("US:") || n.starts_with("NL:"))))
+        })
+    }
     fn geojson_layer(&self) -> &'static str {
         "landuse"
     }
     fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
         let _ = max_zoom;
-        let mut fs = roads::tile(zoom, features, props);
-        fs = merge_lines(fs, "water", LineMerge::line_strings(0.5, earth::PIXEL_TOLERANCE));
-        fs = merge_polygons(fs, "water", earth::MIN_AREA, earth::MIN_AREA, 0.5, earth::BUFFER);
-        fs = merge_polygons(fs, "earth", earth::MIN_AREA, earth::MIN_AREA, 0.5, earth::BUFFER);
-        fs = merge_polygons(fs, "landcover", 1.0, 1.0, 0.5, earth::BUFFER);
-        if zoom < 15 {
-            let min = match zoom {
-                ..=5 => 800.0,
-                6 => 600.0,
-                _ => 400.0,
-            } / 256.0;
-            fs = filter_boxes(fs, "landuse", min);
-            if zoom <= 6 {
-                fs = merge_polygons(fs, "landuse", 3.125, 3.125, 0.5, 0.5);
-            }
-            fs = merge_polygons(fs, "buildings", 3.125, 3.125, 0.5, 0.5);
+        if features.is_empty() {
+            return features;
         }
-        fs = merge_lines(fs, "boundaries", LineMerge::line_strings(0.0, if zoom < 6 { 0.2 } else { 0.4 }));
-        fs = buildings::tile(zoom, fs, props);
-        fs = pois::tile(zoom, fs, props);
-        fs = places::tile(zoom, fs, props);
+        let mut mask: u16 = 0;
+        for f in &features {
+            mask |= 1u16 << f.layer;
+        }
+        const L_BOUNDARIES: u16 = 1 << 0;
+        const L_BUILDINGS: u16 = 1 << 1;
+        const L_LANDUSE: u16 = 1 << 2;
+        const L_LANDCOVER: u16 = 1 << 3;
+        const L_PLACES: u16 = 1 << 4;
+        const L_POIS: u16 = 1 << 5;
+        const L_ROADS: u16 = 1 << 6;
+        const L_WATER: u16 = 1 << 8;
+        const L_EARTH: u16 = 1 << 9;
+
+        let mut fs = features;
+        if (mask & L_ROADS) != 0 {
+            fs = roads::tile(zoom, fs, props);
+        }
+        if (mask & L_WATER) != 0 {
+            fs = merge_lines(fs, "water", LineMerge::line_strings(0.5, earth::PIXEL_TOLERANCE));
+            fs = merge_polygons(fs, "water", earth::MIN_AREA, earth::MIN_AREA, 0.5, earth::BUFFER);
+        }
+        if (mask & L_EARTH) != 0 {
+            fs = merge_polygons(fs, "earth", earth::MIN_AREA, earth::MIN_AREA, 0.5, earth::BUFFER);
+        }
+        if (mask & L_LANDCOVER) != 0 {
+            fs = merge_polygons(fs, "landcover", 1.0, 1.0, 0.5, earth::BUFFER);
+        }
+        if zoom < 15 {
+            if (mask & L_LANDUSE) != 0 {
+                let min = match zoom {
+                    ..=5 => 800.0,
+                    6 => 600.0,
+                    _ => 400.0,
+                } / 256.0;
+                fs = filter_boxes(fs, "landuse", min);
+                if zoom <= 6 {
+                    fs = merge_polygons(fs, "landuse", 3.125, 3.125, 0.5, 0.5);
+                }
+            }
+            if (mask & L_BUILDINGS) != 0 {
+                fs = merge_polygons(fs, "buildings", 3.125, 3.125, 0.5, 0.5);
+            }
+        }
+        if (mask & L_BOUNDARIES) != 0 {
+            fs = merge_lines(fs, "boundaries", LineMerge::line_strings(0.0, if zoom < 6 { 0.2 } else { 0.4 }));
+        }
+        if (mask & L_BUILDINGS) != 0 {
+            fs = buildings::tile(zoom, fs, props);
+        }
+        if (mask & L_POIS) != 0 {
+            fs = pois::tile(zoom, fs, props);
+        }
+        if (mask & L_PLACES) != 0 {
+            fs = places::tile(zoom, fs, props);
+        }
         fs
     }
 }

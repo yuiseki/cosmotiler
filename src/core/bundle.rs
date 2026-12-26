@@ -14,6 +14,8 @@ use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
+mod equat;
+
 
 /// Encoded image format for imagery tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +137,9 @@ pub struct BundleSpec {
     pub attribution: String,
     /// Optional geographic bounds `[min_lon, min_lat, max_lon, max_lat]` written to XYZ PMTiles headers.
     pub bounds: Option<[f64; 4]>,
+    /// Optional explicit `(lon, lat, optional_zoom)` written to XYZ PMTiles headers instead of the
+    /// bounds midpoint.
+    pub center: Option<(f64, f64, Option<u8>)>,
     /// For EqualTiles A, the ellipsoid of the authalic latitude tiles are cut by; none for
     /// EqualTiles G (geodetic latitude), which writes nothing about it.
     pub authalic: Option<Ellipsoid>,
@@ -178,6 +183,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
@@ -190,6 +196,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
@@ -202,12 +209,18 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
 
     pub fn with_bounds(mut self, bounds: [f64; 4]) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    pub fn with_center(mut self, lon: f64, lat: f64, zoom: Option<u8>) -> Self {
+        self.center = Some((lon, lat, zoom));
         self
     }
 
@@ -306,15 +319,47 @@ type TileDedupMap = HashMap<Box<[u8]>, (u64, u32), BuildHasherDefault<TileBytesH
 type PtrDedupMap = HashMap<usize, (u64, u32), BuildHasherDefault<TileBytesHasher>>;
 
 /// Maximum compressed tile size (bytes) eligible for scratch-file deduplication.
-const SCRATCH_DEDUP_MAX_BYTES: usize = 1024;
+const SCRATCH_DEDUP_MAX_BYTES: usize = 8192;
 /// Maximum distinct small tiles kept in the scratch deduplication table (~40 MB worst case).
 const SCRATCH_DEDUP_MAX_ENTRIES: usize = 262_144;
+
+/// Compact 16-byte tile index entry: Hilbert tile ID + packed `(offset << 24) | len`.
+/// Supports scratch files up to 1 TiB (`40` bits) and tiles up to 16 MiB (`24` bits).
+#[derive(Clone, Copy)]
+struct TileEntry {
+    id: u64,
+    off_len: u64,
+}
+
+const TILE_LEN_BITS: u32 = 24;
+const TILE_LEN_MASK: u64 = (1u64 << TILE_LEN_BITS) - 1;
+const TILE_CHUNK_CAP: usize = 1 << 20; // 1M entries = 16 MiB per chunk (avoids 3x Vec doubling spikes)
+
+impl TileEntry {
+    #[inline]
+    fn new(id: u64, off: u64, len: u32) -> Result<Self> {
+        let len64 = len as u64;
+        if len64 > TILE_LEN_MASK || off >= (1u64 << (64 - TILE_LEN_BITS)) {
+            anyhow::bail!("tile entry out of packed range: off={off}, len={len}");
+        }
+        Ok(Self { id, off_len: (off << TILE_LEN_BITS) | len64 })
+    }
+    #[inline]
+    fn off(self) -> usize {
+        (self.off_len >> TILE_LEN_BITS) as usize
+    }
+    #[inline]
+    fn len(self) -> usize {
+        (self.off_len & TILE_LEN_MASK) as usize
+    }
+}
 
 struct Scratch {
     out: BufWriter<File>,
     len: u64,
-    /// (tile ID, z, x, y, offset, length)
-    tiles: Vec<(u64, u8, u32, u32, u64, u32)>,
+    /// Chunked tile index entries so growing past 100M+ tiles never triggers a 3x Vec reallocation spike.
+    chunks: Vec<Vec<TileEntry>>,
+    tile_count: u64,
     /// Exact compressed bytes -> (offset, length) in the scratch file, avoiding redundant writes
     /// and mmap page faults for millions of identical ocean/land/water/forest tiles.
     dedup: TileDedupMap,
@@ -322,6 +367,19 @@ struct Scratch {
     /// (avoids re-hashing and memcmp for tens of millions of repeated ocean/land tiles).
     ptr_dedup: PtrDedupMap,
     dedup_hits: u64,
+}
+
+impl Scratch {
+    #[inline]
+    fn push_tile(&mut self, id: u64, off: u64, len: u32) -> Result<()> {
+        let entry = TileEntry::new(id, off, len)?;
+        if self.chunks.last().is_none_or(|c| c.len() >= TILE_CHUNK_CAP) {
+            self.chunks.push(Vec::with_capacity(TILE_CHUNK_CAP.min(1024).max(if self.chunks.is_empty() { 1024 } else { TILE_CHUNK_CAP })));
+        }
+        self.chunks.last_mut().unwrap().push(entry);
+        self.tile_count += 1;
+        Ok(())
+    }
 }
 
 impl FaceWriters {
@@ -440,16 +498,16 @@ impl FaceWriters {
         self.add_inner(face, id, z, x, y, Some(ptr_key), data)
     }
 
-    fn add_inner(&mut self, face: u8, id: u64, z: u8, x: u32, y: u32, ptr_key: Option<usize>, data: &[u8]) -> Result<()> {
+    fn add_inner(&mut self, face: u8, id: u64, _z: u8, _x: u32, _y: u32, ptr_key: Option<usize>, data: &[u8]) -> Result<()> {
         use std::io::Write;
         if !self.open.contains_key(&face) {
             let out = BufWriter::with_capacity(4 << 20, File::create(self.scratch_path(face))?);
-            self.open.insert(face, Scratch { out, len: 0, tiles: vec![], dedup: TileDedupMap::default(), ptr_dedup: PtrDedupMap::default(), dedup_hits: 0 });
+            self.open.insert(face, Scratch { out, len: 0, chunks: vec![], tile_count: 0, dedup: TileDedupMap::default(), ptr_dedup: PtrDedupMap::default(), dedup_hits: 0 });
         }
         let s = self.open.get_mut(&face).unwrap();
         if let Some(pk) = ptr_key {
             if let Some(&(off, len)) = s.ptr_dedup.get(&pk) {
-                s.tiles.push((id, z, x, y, off, len));
+                s.push_tile(id, off, len)?;
                 s.dedup_hits += 1;
                 return Ok(());
             }
@@ -461,14 +519,14 @@ impl FaceWriters {
                         s.ptr_dedup.insert(pk, (off, len));
                     }
                 }
-                s.tiles.push((id, z, x, y, off, len));
+                s.push_tile(id, off, len)?;
                 s.dedup_hits += 1;
                 return Ok(());
             }
             let off = s.len;
             let len = data.len() as u32;
             s.out.write_all(data)?;
-            s.tiles.push((id, z, x, y, off, len));
+            s.push_tile(id, off, len)?;
             s.len += len as u64;
             if s.dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
                 s.dedup.insert(data.into(), (off, len));
@@ -481,7 +539,7 @@ impl FaceWriters {
             return Ok(());
         }
         s.out.write_all(data)?;
-        s.tiles.push((id, z, x, y, s.len, data.len() as u32));
+        s.push_tile(id, s.len, data.len() as u32)?;
         s.len += data.len() as u64;
         Ok(())
     }
@@ -499,17 +557,23 @@ impl FaceWriters {
             .max_zoom(max)
             .metadata(self.metadata(face).to_string());
         if self.xyz.is_some() {
+            let mut default_cz = min;
             if let Some([min_lon, min_lat, max_lon, max_lat]) = self.spec.bounds {
                 let min_lon = min_lon.clamp(-180.0, 180.0);
                 let max_lon = max_lon.clamp(-180.0, 180.0);
                 let min_lat = min_lat.clamp(-85.05112878, 85.05112878);
                 let max_lat = max_lat.clamp(-85.05112878, 85.05112878);
                 let span = (max_lon - min_lon).abs().max((max_lat - min_lat).abs()).max(1e-6);
-                let cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
+                default_cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
                 writer = writer
                     .bounds(min_lon, min_lat, max_lon, max_lat)
                     .center((min_lon + max_lon) * 0.5, (min_lat + max_lat) * 0.5)
-                    .center_zoom(cz);
+                    .center_zoom(default_cz);
+            }
+            if let Some((lon, lat, cz)) = self.spec.center {
+                writer = writer
+                    .center(lon.clamp(-180.0, 180.0), lat.clamp(-85.05112878, 85.05112878))
+                    .center_zoom(cz.unwrap_or(default_cz).clamp(min, max));
             }
         }
         if self.spec.kind.compression() != Compression::None {
@@ -531,21 +595,72 @@ impl FaceWriters {
                 let path = self.scratch_path(face);
                 // Safety: our own scratch file, complete and not changed while mapped.
                 let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
-                s.tiles.par_sort_unstable_by_key(|t| t.0);
+                s.chunks.par_iter_mut().for_each(|c| c.sort_unstable_by_key(|e| e.id));
                 let mut w = self.create(face)?;
-                for &(_, z, x, y, off, len) in &s.tiles {
-                    w.add_tile(TileCoord::new(z, x, y)?, &map[off as usize..off as usize + len as usize])?;
+                if s.chunks.len() == 1 {
+                    for &e in &s.chunks[0] {
+                        let coord = TileCoord::from(TileId::new(e.id)?);
+                        w.add_tile(coord, &map[e.off()..e.off() + e.len()])?;
+                    }
+                } else if s.chunks.len() > 1 {
+                    use std::cmp::Reverse;
+                    use std::collections::BinaryHeap;
+                    let mut pos = vec![0usize; s.chunks.len()];
+                    let mut heap: BinaryHeap<(Reverse<u64>, usize)> = BinaryHeap::with_capacity(s.chunks.len());
+                    for (ci, c) in s.chunks.iter().enumerate() {
+                        if !c.is_empty() {
+                            heap.push((Reverse(c[0].id), ci));
+                        }
+                    }
+                    while let Some((_, ci)) = heap.pop() {
+                        let e = s.chunks[ci][pos[ci]];
+                        pos[ci] += 1;
+                        if pos[ci] < s.chunks[ci].len() {
+                            heap.push((Reverse(s.chunks[ci][pos[ci]].id), ci));
+                        } else {
+                            // Free each chunk as soon as it is drained.
+                            s.chunks[ci] = Vec::new();
+                        }
+                        let coord = TileCoord::from(TileId::new(e.id)?);
+                        w.add_tile(coord, &map[e.off()..e.off() + e.len()])?;
+                    }
                 }
                 w.finalize()?;
                 drop(map);
                 std::fs::remove_file(&path)?;
                 let file = self.file_name(face);
-                let bytes = std::fs::metadata(self.dir.join(&file))?.len();
-                Ok(FaceSummary { face, file, tiles: s.tiles.len() as u64, bytes })
+                let out_path = self.dir.join(&file);
+                patch_empty_leaf_offset(&out_path)?;
+                let bytes = std::fs::metadata(&out_path)?.len();
+                Ok(FaceSummary { face, file, tiles: s.tile_count, bytes })
             })
             .collect::<Result<_>>()?;
         Ok(out)
     }
+}
+
+/// Work around `pmtiles 0.28` leaving `leaf_directories_offset = 0` when there are no leaf
+/// directories (`leaf_directories_length == 0`), which fails strict `go-pmtiles verify`.
+fn patch_empty_leaf_offset(path: &Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut hdr = [0u8; 72];
+    if f.read_exact(&mut hdr).is_err() || &hdr[0..7] != b"PMTiles" || hdr[7] != 3 {
+        return Ok(());
+    }
+    let meta_off = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
+    let meta_len = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
+    let leaf_off = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+    let leaf_len = u64::from_le_bytes(hdr[48..56].try_into().unwrap());
+    let data_off = u64::from_le_bytes(hdr[56..64].try_into().unwrap());
+    let data_len = u64::from_le_bytes(hdr[64..72].try_into().unwrap());
+    if leaf_len == 0 && leaf_off == 0 {
+        let patched = (meta_off + meta_len).max(data_off + data_len).max(127);
+        f.seek(SeekFrom::Start(40))?;
+        f.write_all(&patched.to_le_bytes())?;
+        f.flush()?;
+    }
+    Ok(())
 }
 
 impl Drop for FaceWriters {
@@ -564,12 +679,20 @@ pub fn write_index(dir: &Path, faces: &[FaceSummary], min: u8, max: u8, source: 
 
 /// The catalog next to the archives for any EqualTiles bundle specification.
 pub fn write_index_with_spec(dir: &Path, faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<()> {
+    std::fs::write(dir.join("index.json"), catalog(faces, spec, source)?.to_string())?;
+    Ok(())
+}
+
+fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Value> {
     let made = std::process::Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%S.000Z"]).output()?.stdout;
     let mut index = Map::new();
     index.insert("made".into(), json!(String::from_utf8_lossy(&made).trim()));
     index.insert("source".into(), json!(source));
     index.insert("attribution".into(), json!(spec.attribution));
-    index.insert("kind".into(), json!(spec.kind.kind_str()));
+    // The SPEC knows vector tiles by there being no kind: readers skip a kind they do not know.
+    if !matches!(spec.kind, TileKind::VectorMlt { .. }) {
+        index.insert("kind".into(), json!(spec.kind.kind_str()));
+    }
     index.insert("format".into(), json!(spec.kind.format_str()));
     index.insert("minOrder".into(), json!(spec.min_order));
     index.insert("maxOrder".into(), json!(spec.max_order));
@@ -597,6 +720,5 @@ pub fn write_index_with_spec(dir: &Path, faces: &[FaceSummary], spec: &BundleSpe
     );
     index.insert("tiles".into(), json!(faces.iter().map(|f| f.tiles).sum::<u64>()));
     index.insert("bytes".into(), json!(faces.iter().map(|f| f.bytes).sum::<u64>()));
-    std::fs::write(dir.join("index.json"), Value::Object(index).to_string())?;
-    Ok(())
+    Ok(Value::Object(index))
 }

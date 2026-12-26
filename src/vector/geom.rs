@@ -254,19 +254,62 @@ pub fn simplify(pts: &[Pt], tol: f64) -> Vec<Pt> {
     pts.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
 }
 
-/// Scale `pts` by `s` and run Douglas-Peucker with tolerance `tol`, avoiding an intermediate
-/// heap allocation for small geometries (`pts.len() <= 64`).
-pub fn simplify_scaled(pts: &[Pt], s: f64, tol: f64) -> Vec<Pt> {
+/// Scale `pts` by `s` and run Douglas-Peucker with tolerance `tol`, writing into `out` to avoid
+/// per-zoom heap allocations on the hot tiling path.
+pub fn simplify_scaled_into(pts: &[Pt], s: f64, tol: f64, out: &mut Vec<Pt>) {
+    out.clear();
     let n = pts.len();
+    if n <= 2 {
+        out.extend(pts.iter().map(|p| [p[0] * s, p[1] * s]));
+        return;
+    }
+    let tol2 = tol * tol;
     if n <= 64 {
         let mut buf = [[0.0f64; 2]; 64];
         for i in 0..n {
             buf[i] = [pts[i][0] * s, pts[i][1] * s];
         }
-        return simplify(&buf[..n], tol);
+        let mut keep = [false; 64];
+        keep[0] = true;
+        keep[n - 1] = true;
+        let mut stack = [(0usize, 0usize); 64];
+        stack[0] = (0, n - 1);
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let (i, j) = stack[sp];
+            let (mut best, mut bd) = (0, tol2);
+            for k in i + 1..j {
+                let d = seg_dist2(buf[k], buf[i], buf[j]);
+                if d > bd {
+                    bd = d;
+                    best = k;
+                }
+            }
+            if best != 0 {
+                keep[best] = true;
+                stack[sp] = (i, best);
+                stack[sp + 1] = (best, j);
+                sp += 2;
+            }
+        }
+        for i in 0..n {
+            if keep[i] {
+                out.push(buf[i]);
+            }
+        }
+        return;
     }
     let scaled: Vec<Pt> = pts.iter().map(|p| [p[0] * s, p[1] * s]).collect();
-    simplify(&scaled, tol)
+    out.extend(simplify(&scaled, tol));
+}
+
+/// Scale `pts` by `s` and run Douglas-Peucker with tolerance `tol`, avoiding an intermediate
+/// heap allocation for small geometries (`pts.len() <= 64`).
+pub fn simplify_scaled(pts: &[Pt], s: f64, tol: f64) -> Vec<Pt> {
+    let mut out = Vec::with_capacity(pts.len());
+    simplify_scaled_into(pts, s, tol, &mut out);
+    out
 }
 
 fn seg_dist2(p: Pt, a: Pt, b: Pt) -> f64 {

@@ -7,5 +7,7 @@ pub mod members;
 pub mod natural_earth;
 pub mod nodes;
 pub mod osm;
+pub mod overture;
+pub mod overture_release;
 pub mod qrank;
 pub mod water_polygons;

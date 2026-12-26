@@ -24,7 +24,7 @@ fn record(t: &[(&str, &str)]) -> Option<(i64, bool)> {
 }
 
 pub fn make(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], out: &mut Made) {
-    if !s.line || is(t, "natural", &["coastline"]) || is(t, "maritime", &["yes"]) {
+    if !s.line || rels.is_empty() || is(t, "natural", &["coastline"]) || is(t, "maritime", &["yes"]) {
         return;
     }
     let recs: Vec<(i64, bool)> = rels.iter().filter_map(|r| record(r.tags)).collect();

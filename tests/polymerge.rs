@@ -63,3 +63,49 @@ fn with_no_buffer_overlapping_polygons_are_unioned_and_near_ones_are_not() {
     areas.sort_by(f64::total_cmp);
     assert_eq!(areas, [16.0, 16.0, 24.0]);
 }
+
+#[test]
+fn lone_polygon_filters_small_outer_and_small_holes() {
+    // Single polygon smaller than min_area is dropped.
+    assert!(merge_nearby(vec![sq(10.0, 10.0, 1.0)], 3.125, 3.125, 0.5, 0.5).is_empty());
+
+    // Single polygon with one large hole (9 px²) and one small hole (1 px²).
+    let mut poly = sq(0.0, 0.0, 20.0);
+    let mut large_hole = sq(2.0, 2.0, 3.0).remove(0);
+    large_hole.reverse();
+    let mut small_hole = sq(10.0, 10.0, 1.0).remove(0);
+    small_hole.reverse();
+    poly.push(large_hole.clone());
+    poly.push(small_hole);
+
+    let out = merge_nearby(vec![poly.clone()], 3.125, 3.125, 0.5, 0.5);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].len(), 2); // outer + large hole only
+    assert_eq!(out[0][1], large_hole);
+
+    // When min_hole_area <= 0.0, all holes are kept.
+    let out_keep = merge_nearby(vec![poly], 3.125, 0.0, 0.5, 0.5);
+    assert_eq!(out_keep.len(), 1);
+    assert_eq!(out_keep[0].len(), 3);
+}
+
+#[test]
+fn tiny_nearby_group_under_min_area_is_dropped() {
+    // Two 1x1 px squares touching: combined bbox is 2x1 = 2 px² < 3.125 px².
+    let out = merge_nearby(vec![sq(10.0, 10.0, 1.0), sq(11.0, 10.0, 1.0)], 3.125, 3.125, 0.5, 0.5);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn polygon_inside_hole_of_another_polygon_merges_correctly() {
+    // Outer 20x20 with a 10x10 hole, and a 10x10 square filling that hole.
+    let mut outer = sq(0.0, 0.0, 20.0);
+    let mut hole = sq(5.0, 5.0, 10.0).remove(0);
+    hole.reverse();
+    outer.push(hole);
+    let filler = sq(5.0, 5.0, 10.0);
+    let out = merge_nearby(vec![outer, filler], 3.125, 3.125, 0.5, 0.5);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].len(), 1); // hole is filled
+    assert!((area_px(&out[0][0]) - 400.0).abs() < 2.0, "{}", area_px(&out[0][0]));
+}

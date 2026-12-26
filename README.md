@@ -2,7 +2,7 @@
 
 **Cosmotiler** is a cosmic-scale vector (**[MapLibre Tile (MLT)](https://github.com/maplibre/maplibre-tile-spec)**) and raster map tile builder in Rust, designed for high performance across arbitrary tile projections. Tile projections (`TileProjection`), reference celestial bodies / ellipsoids (`ReferenceBody`), and vector schemas (`Schema`) are all pluggable traits.
 
-- **Vector (MLT)**: OpenStreetMap `.osm.pbf` and GeoJSON / GeoJSONSeq → MLT + gzip PMTiles (`shortbread`, `openmaptiles`, `protomaps`, `equaltiles`)
+- **Vector (MLT)**: OpenStreetMap `.osm.pbf`, Overture Maps GeoParquet, and GeoJSON / GeoJSONSeq → MLT + gzip PMTiles (`shortbread`, `openmaptiles`, `protomaps`, `equaltiles`, `overture`)
 - **Imagery**: Geographic / planetographic and projected Equirectangular GeoTIFFs (single file or mosaic; U8 / U16 / Float32 RGB) on any `ReferenceBody` → PNG / WebP / JPEG PMTiles
 - **DEM**: Single-band GeoTIFFs on any `ReferenceBody` → **[Mapterhorn](https://mapterhorn.com/)-compatible Terrain-RGB lossless WebP (Terrarium, 512×512 default)** PMTiles (PNG and Mapbox Terrain-RGB also supported)
 
@@ -22,21 +22,21 @@ Same input PBF, thread count, memory cap, and water polygons; `--tile-format=mlt
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **18.1 s** | 44.0 s | **2.43x faster** | 230 MB / 241 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 17 s** | 3 min 13 s | **2.50x faster** | 1.38 GB / 1.40 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 07 min 12 s** | 1 h 58 min 26 s | **1.76x faster** | 70.2 GB / 70.2 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **13.8 s** | 44.0 s | **3.18x faster** | 230 MB / 241 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 10 s** | 3 min 13 s | **2.73x faster** | 1.38 GB / 1.40 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **49 min 24 s** | 1 h 58 min 26 s | **2.40x faster** | 70.2 GB / 70.2 GB |
 
 <details>
 <summary>Detailed comparison (CPU time, tile counts & hardware caps)</summary>
 
 | Dataset | Threads / RAM cap | Cosmotiler CPU | Planetiler CPU | CPU Efficiency | Tile counts (Cosmotiler / Planetiler) |
 |---|---|---|---|---|---|
-| **Kanto** | 8t / 8 GB | **1 min 31 s** | 5 min 22 s | **3.54x less CPU** | 1,230,147 / 1,230,153 tiles |
-| **Japan** | 8t / 8 GB | **7 min 16 s** | 24 min 05 s | **3.31x less CPU** | 2,470,228 / 2,470,229 tiles |
-| **Planet** | 16t / 48 GB | **8 h 48 min** | 29 h 10 min | **3.31x less CPU** | 270,061,639 / 270,063,238 tiles |
+| **Kanto** | 8t / 8 GB | **1 min 20 s** | 5 min 22 s | **4.03x less CPU** | 1,230,147 / 1,230,153 tiles |
+| **Japan** | 8t / 8 GB | **7 min 21 s** | 24 min 05 s | **3.27x less CPU** | 2,470,228 / 2,470,229 tiles |
+| **Planet** | 16t / 48 GB | **7 h 03 min** | 29 h 10 min | **4.14x less CPU** | 270,061,638 / 270,063,238 tiles |
 
-- Kanto and Japan at `e39ebd6`: 2.67 GiB and 3.34 GiB peak RSS.
-- Planet at `e39ebd6`: `planet-260831.osm.pbf` read from an HDD, 46.1 GiB peak RSS, 70,200,402,797 bytes; reading and cutting took 44 min 26 s, tiles and the archive 22 min 22 s (Planetiler's archive stage: 38 min 01 s).
+- Kanto, Japan, and Planet at `6d329a4`: 3.32 GiB, 4.54 GiB, and 46.66 GiB peak RSS.
+- Planet (`planet-260831.osm.pbf` read from an HDD): 70,200,354,219 bytes; reading and cutting took 31 min 13 s, tiles and the archive 18 min 09 s (Planetiler's archive stage: 38 min 01 s).
 - On Planet 270,060,950 tiles are in both; Planetiler alone writes 2,288 and Cosmotiler alone 689. (The 426,450 tiles once missing in the Southern Ocean and Antarctica were polygons under 2 by 2 pixels that Cosmotiler left out below the highest zoom; the minimum is now Planetiler's pixel square.)
 
 </details>
@@ -51,13 +51,13 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **25.1 s** | 1 min 41 s | **4.0x faster** | 240 MB / 247 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 44 s** | 7 min 17 s | **4.2x faster** | 1.38 GB / 1.39 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 31 min 38 s** | 3 h 12 min 44 s | **2.10x faster** | 74.6 GB / 75.2 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **17.5 s** | 1 min 41 s | **5.76x faster** | 240 MB / 247 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **1 min 24 s** | 7 min 17 s | **5.18x faster** | 1.38 GB / 1.39 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 09 min 05 s** | 3 h 12 min 44 s | **2.79x faster** | 74.5 GB / 75.2 GB |
 
 > [!NOTE]
-> Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.97-1.03x of the parts and the line layers within 1.00-1.01x of the length, except `waterway` (0.90x of the parts at 1.00x of the length: rivers are not yet merged by their relations at zooms 6-8).
-> On Planet (at `04e22a6`, 45.3 GiB peak RSS), 275,892,616 tiles are in both; Cosmotiler writes 275,898,941 and Planetiler 275,947,507.
+> Close to Planetiler's output, not identical. On Japan (at `6d329a4`, 3.58 GiB Kanto / 5.14 GiB Japan peak RSS), [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.97-1.03x of the parts and the line layers within 1.00-1.01x of the length, except `waterway` (0.90x of the parts at 1.00x of the length: rivers are not yet merged by their relations at zooms 6-8).
+> On Planet (at `6d329a4`, 47.05 GiB peak RSS, 9 h 39 min CPU), Cosmotiler writes 275,898,286 tiles (74.5 GB) vs Planetiler's 275,947,507 tiles (75.2 GB).
 
 ### Vector: Cosmotiler vs Planetiler (Protomaps basemap 4.15.2, MLT, Web Mercator z0-15)
 
@@ -65,34 +65,62 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 
 | Dataset | Cosmotiler | Planetiler | Speedup | Output |
 |---|---|---|---|---|
-| **Kanto** (464 MB PBF, 58M nodes) | **54.7 s** | 4 min 02 s | **4.43x faster** | 369 MB / 369 MB |
-| **Japan** (2.4 GB PBF, 305M nodes) | **3 min 51 s** | 15 min 13 s | **3.96x faster** | 2.22 GB / 2.22 GB |
+| **Kanto** (464 MB PBF, 58M nodes) | **28.1 s** | 4 min 02 s | **8.61x faster** | 364 MB / 369 MB |
+| **Japan** (2.4 GB PBF, 305M nodes) | **2 min 12 s** | 15 min 13 s | **6.89x faster** | 2.19 GB / 2.22 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 58 min 18 s** | 10 h 08 min 48 s | **5.15x faster** | 125.5 GB / 129.2 GB |
 
 <details>
 <summary>Detailed comparison (CPU time, tile counts & hardware caps)</summary>
 
 | Dataset | Threads / RAM cap | Cosmotiler CPU | Planetiler CPU | CPU Efficiency | Tile counts (Cosmotiler / Planetiler) |
 |---|---|---|---|---|---|
-| **Kanto** | 8t / 8 GB | **4 min 39 s** | 17 min 57 s | **3.86x less CPU** | 5,035,148 / 5,035,148 tiles |
-| **Japan** | 8t / 8 GB | **22 min 03 s** | 1 h 29 min 04 s | **4.04x less CPU** | 10,997,053 / 10,997,053 tiles |
+| **Kanto** | 8t / 8 GB | **2 min 43 s** | 17 min 57 s | **6.62x less CPU** | 5,035,148 / 5,035,148 tiles |
+| **Japan** | 8t / 8 GB | **13 min 49 s** | 1 h 29 min 04 s | **6.44x less CPU** | 10,997,053 / 10,997,053 tiles |
+| **Planet** | 16t / 48 GB | **16 h 05 min** | 104 h 36 min | **6.50x less CPU** | 1,431,655,765 / 1,431,655,765 tiles |
 
-- At `e39ebd6`: 1.88 GiB and 3.50 GiB peak RSS. Planet has not been built in this schema.
+- Kanto, Japan, and Planet at `6d329a4`: 3.01 GiB, 3.92 GiB, and 46.74 GiB peak RSS. Planet (`planet-260831.osm.pbf` read from an HDD): 125,457,771,684 bytes vs Planetiler's 129,183,739,537 bytes (both covering the exact same 1,431,655,765 tiles); Cosmotiler spilled 311 GB (vs Planetiler's 419 GB `feature.db`), with reading and cutting in 66 min 00 s, tiles in 35 min 55 s, and archive finalization in 14 min 47 s (Planetiler's archive stage: 6 h 00 min 29 s). US (at `0522b01`, 12 GB PBF, 1.62B nodes, 368.8M tiles, 17.0 GB output, 16t / 16 GB cap): **18 min 01 s** (15.05 GiB peak RSS).
 
 </details>
 
 > [!NOTE]
 > Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.997-1.016x of the parts and 1.000-1.002x of the line length, and both archives hold the same tiles.
-> Not implemented: Overture Maps as a source, `pgf:` encodings of Devanagari names, `ref:*` attributes of places.
+> Not implemented: `pgf:` encodings of Devanagari names, `ref:*` attributes of places.
 
-### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
+### Raster (Web Mercator): Cosmotiler vs GDAL 3.9.2 (WebP q=82, 256×256, z0-6)
 
-| Body / Dataset | Resolution | Projection / Zoom | Tiles | Output | Time | Peak RSS |
-|---|---|---|---|---|---|---|
-| **Earth**: NASA Blue Marble 500m (8 GeoTIFFs) | 3.73 Gpx (86,400 × 43,200) | Web Mercator z0-6 | 5,461 | 282 MB | **34.5 s** (30.8 s decode, 2.5 s tile) | 20.5 GB |
-| **Moon**: NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | Web Mercator z0-6 | 3,109 | 275 MB | **1.77 s** (0.30 s decode, 1.46 s tile) | 2.4 GB |
-| **Moon**: NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | HEALPix Norder 0-5 | 15,612 | 1.12 GB | **7.98 s** (0.29 s decode, 7.59 s tile) | 5.0 GB |
-| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | Web Mercator z0-6 | 5,461 | 130 MB | **2.97 s** (0.79 s decode, 2.18 s tile) | 1.7 GB |
-| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | HEALPix Norder 0-5 | 16,380 | 390 MB | **7.50 s** (0.78 s decode, 6.70 s tile) | 4.1 GB |
+Same inputs, thread count, memory cap, tile size, resampling (`bilinear`), and output format (`256×256` WebP quality 82, verified with `go-pmtiles verify`), reproduced by [`scripts/bench_raster.sh`](scripts/bench_raster.sh). All runs: 8 threads, 8 GB RAM cap (`systemd-run -p MemoryMax=8G -p MemorySwapMax=0 -p CPUQuota=800%`). GDAL pipeline: `gdalbuildvrt` → `gdalwarp -t_srs EPSG:3857 -ts 16384 16384` → `gdal_translate -of MBTILES` → `gdaladdo` → `pmtiles convert`:
+
+| Dataset | Cosmotiler | GDAL 3.9.2 + pmtiles | Speedup | Output |
+|---|---|---|---|---|
+| **Earth**: NASA Blue Marble 2 km (14.6 Mpx, 1 GeoTIFF) | **3.39 s** | 38.2 s | **11.3x faster** | 10.7 MB / 63.7 MB |
+| **Moon**: NASA LRO LROC WAC 400 m (291 Mpx, 8 GeoTIFFs) | **3.20 s** | 22.7 s | **7.1x faster** | 35.7 MB / 51.4 MB |
+| **Mars**: ESA/DLR HRSC Global Color (56.9 Mpx, Float32 RGB) | **9.06 s** | 1 min 01 s | **6.7x faster** | 4.5 MB / 39.7 MB |
+
+<details>
+<summary>Detailed comparison (CPU time, peak RSS, tile counts & bounded-memory mode)</summary>
+
+| Dataset | Threads / RAM cap | Cosmotiler CPU | GDAL CPU | Peak RSS (Cosmotiler / GDAL) | Tile counts (Cosmotiler / GDAL) |
+|---|---|---|---|---|---|
+| **Earth** (BMNG 2 km) | 8t / 8 GB | **22.6 s** | 58.0 s | **188 MiB** / 667 MiB | 5,461 / 5,461 tiles |
+| **Moon** (WAC 400 m, 8 panels) | 8t / 8 GB | **20.1 s** | 46.2 s | 1.98 GiB / 765 MiB | 3,109 / 1,595\* tiles |
+| **Mars** (HRSC Float32 RGB) | 8t / 8 GB | **22.2 s** | 59.3 s | 892 MiB / 686 MiB | 5,461 / 5,461 tiles |
+
+- Measured at `78d76a7` with `cosmotiler imagery ... --projection mercator --min-zoom 0 --max-zoom 6 --tile-size 256 --format webp --quality 82 --webp-method 2 --resampling bilinear`.
+- \*Moon PDS panels span `[180..360]` eastern longitude; Cosmotiler normalizes them into `[-180..0]` automatically (writing all 3,109 global tiles), whereas `gdalwarp` without manual longitude wrapping drops the eastern hemisphere (1,595 tiles).
+- **Bounded-memory mode (`--spill-memory`)**: Inputs whose uncompressed RGBA exceeds 2 GiB (or any run given `--spill-memory SIZE`) stream GeoTIFF chunks through an LRU cache and depth-first quadtree pyramid instead of decoding whole files into RAM (e.g. 8-panel Moon WAC at 512×512 q=82 m=2, 4t / 8 GB cap: **24.8 s** at **448 MiB** peak RSS; in-memory: **15.6 s** at 1.54 GiB).
+- **CRS & COG support**: Geographic (`EPSG:4326`), Projected Equirectangular (`CT_Equirectangular = 17` on Earth, Moon, Mars, or embedded GeoKey ellipsoids), and Projected Web Mercator (`EPSG:3857` / `CT_Mercator = 7`, sampled directly without `3857 -> lon/lat -> 3857` round-trips), with automatic local COG internal overview IFD selection for `--max-zoom`.
+
+</details>
+
+### Raster (HEALPix / EqualTiles): Cosmotiler (WebP q=82, 256×256, Norder 0-5)
+
+Same three datasets, same 8 threads / 8 GB cap, same `256×256` WebP quality 82 and bilinear resampling, written as 12 equal-area HEALPix faces (`face0.pmtiles`–`face11.pmtiles` + `index.json`, reproduced by [`scripts/bench_raster.sh`](scripts/bench_raster.sh)):
+
+| Dataset | Faces / Tiles | Time | CPU | Peak RSS | Output |
+|---|---|---|---|---|---|
+| **Earth**: NASA Blue Marble 2 km (14.6 Mpx, 1 GeoTIFF) | 12 faces / 16,380 tiles | **28.5 s** | 3 min 32 s | 242 MiB | 22.7 MB |
+| **Moon**: NASA LRO LROC WAC 400 m (291 Mpx, 8 GeoTIFFs) | 12 faces / 15,612 tiles | **15.4 s** | 1 min 44 s | 1.73 GiB | 100 MB |
+| **Mars**: ESA/DLR HRSC Global Color (56.9 Mpx, Float32 RGB) | 12 faces / 16,380 tiles | **12.7 s** | 1 min 28 s | 890 MiB | 10.9 MB |
 
 <details>
 <summary>More vector benchmarks (Monaco, Kentucky, Superior, Kanto, US, HEALPix Planet)</summary>
@@ -120,15 +148,24 @@ cargo build --release
 # Vector (default: Web Mercator XYZ .pmtiles, Shortbread schema, MLT + gzip, z4-14)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles [--schema shortbread|openmaptiles|protomaps|equaltiles] [--min-zoom 0] [--max-zoom 14] [--profile]
 
-# Vector with OpenMapTiles or Protomaps external sources
+# Vector with OpenMapTiles or Protomaps external sources: fetched once and kept, or given by hand
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --download --min-zoom 0
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --natural-earth DIR --water-polygons water_polygons.parquet --lake-centerlines lake_centerline.parquet --min-zoom 0
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema protomaps --natural-earth natural_earth_vector.gpkg.zip --landcover daylight-landcover.gpkg --qrank qrank.csv.gz --min-zoom 0 --max-zoom 15
+
+# Overture Maps: a folder of its files as a release lays them out (theme=base/type=water/*.parquet, ...)
+./target/release/cosmotiler vector overture/ out/overture.pmtiles --min-zoom 0
+# ... or what a box needs of a release, downloaded, here as a Protomaps basemap for its styles
+./target/release/cosmotiler vector overture:latest out/monaco.pmtiles --schema protomaps --download --bounds 7.40,43.72,7.45,43.76 --min-zoom 0 --max-zoom 15
 
 # Vector (HEALPix multi-face bundle)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
 
-# Imagery (single or multi-file GeoTIFF mosaic: Earth, Moon, Mars, etc.)
-./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 6] [--format webp]
+# Vector (one .equat archive, with no intermediate face PMTiles)
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.equat --projection healpix [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
+
+# Imagery (single or multi-file GeoTIFF mosaic: Geographic, Equirectangular, or EPSG:3857)
+./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 6] [--format webp|png|jpg] [--quality 85] [--webp-method 4] [--lossless] [--center lon,lat[,zoom]] [--spill-memory 512M]
 ./target/release/cosmotiler imagery WAC_HAPKE_3BAND_*.TIF out/moon.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 ./target/release/cosmotiler imagery hrsc_globalmosaic.rgb.tif out/mars.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 # EqualTiles (experimental): HEALPix cut by authalic latitude on WGS84 (a directory of faces and index.json)
@@ -145,8 +182,13 @@ cargo build --release
 
 - **Zoom range**: Vector tiles default to `4..=14` (up to `--max-zoom 16`). `--min-order` / `--max-order` are aliases for `--min-zoom` / `--max-zoom`.
 - **GeoJSON / GeoJSONSeq**: Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization), `name`/`NAME`, `ref`, `min_order`, and `max_order` map into schema layers (override with `--layer` / `--kind`).
-- **`--geojson-passthrough`**: With `--projection healpix`, bake Feature records from `.geojsonl` or `.ndjson` without applying a named schema. String `properties.layer` sets the tile layer, with `--layer` or `features` as the fallback. Integer `min_order` and `max_order` restrict the feature to the intersection with the requested tile orders, inclusive. The mode keeps scalar properties and distinct input features. Null values are omitted, and unsupported values or conflicting types in a tile layer produce an error. Use a new output directory. The attribute scratch file uses `--cache`.
+- **`--geojson-passthrough`**: With `--projection healpix`, bake Feature records from `.geojsonl` or `.ndjson` without applying a named schema. String `properties.layer` sets the tile layer, with `--layer` or `features` as the fallback. Integer `min_order` and `max_order` restrict the feature to the intersection with the requested tile orders, inclusive. The mode keeps scalar properties and distinct input features. Null values are omitted, and unsupported values or conflicting types in a tile layer produce an error; whole numbers and fractions in one property of a layer are all written as floating-point. A feature that gives `min_order` or `max_order` is in every one of its orders: where it is too small for the grid it becomes a line or square of one unit. One that gives neither is left out below the highest order while under 2x2 pixels. The output is a new directory, or one `.equat` file. The attribute scratch file uses `--cache`.
+- **Overture Maps**: A folder is read as Overture Maps, with the `overture` schema unless `--schema protomaps` is given. Give one theme's folder (`overture/theme=buildings`) for that theme alone. One `.parquet` file with a `type` column, as Protomaps' `download-overture.sh` makes, is read too. `overture:2026-12-16.0` or `overture:latest` is a release to download, with `--download` and `--bounds`.
+- **`--bounds W,S,E,N`**: For Overture Maps, the box of the map in degrees: only rows and records of Natural Earth that meet it are read, and only tiles that meet it are written (Web Mercator; HEALPix tiles are not left out, so features much larger than the box are cut in full). Without it, Natural Earth is drawn for the whole world.
 - **`--cache DIR`**: Scratch directory for disk-backed stores (use a fast SSD; default `$XDG_CACHE_HOME/cosmotiler` or `~/.cache/cosmotiler`).
+- **`--download`**: Fetches what the schema reads beside OpenStreetMap (Natural Earth, water polygons, lake centerlines, land cover, QRank) from the addresses Planetiler's profiles use. A file that is already there is used, however old: delete it to get a new one. An interrupted download resumes. An option given by hand, or `none`, comes first: `--download --water-polygons none` skips that 0.8 GB file.
+- **`--download` of Overture Maps**: Finds the files of the release that meet `--bounds` in its [STAC](https://stac.overturemaps.org) index and copies only their row groups that do, with HTTP range requests, for the types the schema reads. Monaco takes 155 MB of a release of over 600 GB for `--schema protomaps`. They are kept under `overture/<release>/<bounds>` in `--sources` and used again; the index holds the newest releases only.
+- **`--sources DIR`**: Where `--download` keeps the files (default `sources` under `--cache`). The names are Planetiler's, so its own `data/sources` works too.
 - **`--spill-memory SIZE`**: Keeps up to `SIZE` (e.g. `40G`) of compact tile pieces in RAM before spilling to bucket files under `--cache`.
 - **`--water-polygons FILE.parquet|none`**: Takes the sea from water polygons (Planetiler's `water_polygons.parquet`, made from the whole planet's coastlines) instead of from the extract's coastlines, which cannot say where the sea ends: land beyond an extract but within its header's bounds has no coastline in the file and would be filled with sea. Only row groups that meet the bounds are read (0.07 s for Japan, 1.5 s for the planet).
 - **`--lake-centerlines FILE.parquet|none`**: OpenMapTiles only. Labels large lakes and bays along their centerlines (Planetiler's `lake_centerline.parquet`, joined to the waters by their OpenStreetMap id) in `water_name`: a line where the lake is long enough for its name, and the point only below the zoom the line starts at. Without it every water has a point. Only row groups that meet the bounds are read (about 10 ms for Japan).
@@ -163,16 +205,18 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 | Schema | Module | Layers | Reference / Tested against |
 |---|---|---|---|
 | `shortbread` (default) | `src/vector/schemas/shortbread.rs` | 26 | Planetiler's `shortbread.spec.yml` (67 examples) |
-| `openmaptiles` | `src/vector/schemas/openmaptiles/` | 16 | Planetiler's tiles of the same extract (`examples/layer_stats.rs`) |
+| `openmaptiles` | `src/vector/schemas/openmaptiles/` | 16 | Planetiler's tiles of the same extract (vt-optimizer's `layer-stats`) |
 | `protomaps` | `src/vector/schemas/protomaps/` | 10 | Protomaps 4.15.2 test cases (`tests/protomaps.rs`) and Planetiler profile output |
 | `equaltiles` | `src/vector/schemas/equaltiles.rs` | 5 | Unit tests (`earth`, `landuse`, `water`, `roads`, `places`) |
+| `overture` | `src/vector/schemas/overture.rs` | 15 | Overture's own Planetiler profiles ([overture-tiles](https://github.com/OvertureMaps/overture-tiles)) |
 
 <details>
 <summary>Schema details (OpenMapTiles & Protomaps sources and post-processing)</summary>
 
 - **OpenMapTiles**: Draws zooms 0-5 from Natural Earth (`--natural-earth DIR` with the 22 `ne_*.zip` files, read directly in pure Rust; `--natural-earth none` skips it) and ranks countries, states, and cities. Only records overlapping the PBF header bounds are read. Lines and polygons are merged as in Planetiler's profile (`postProcess` of each layer), `water_name` follows lake centerlines with `--lake-centerlines`, and motorway junctions are in `transportation_name`. Close to Planetiler's OpenMapTiles output, not identical: rivers are not yet merged by their relations at zooms 6-8 (see the benchmark note above).
-- **Protomaps**: Port of `protomaps/basemaps` 4.15.2 (BSD-3-Clause). Reads `--natural-earth natural_earth_vector.gpkg[.zip]`, `--landcover daylight-landcover.gpkg`, and `--qrank qrank.csv.gz` via Cosmotiler's pure-Rust GeoPackage reader (`src/vector/sources/gpkg.rs`); pass `none` to omit any source. With `--water-polygons`, the sea is the planet's and the land is what it leaves of the extract's box (`coast::land_from_water`). Post-processing includes `LoopLineMerger` (`linemerge.rs`), `LinkSimplify` (drops off-ramps below z12), and `mergeNearbyPolygons` via `i_overlay` (`polymerge.rs`). Every layer is within 0.997-1.016x of the parts of Planetiler's Protomaps output on Japan (see the benchmark note above; Overture Maps, Devanagari `pgf:` encodings, and `ref:*` place attributes are not implemented).
-- **Inspection tool**: `cargo run --release --example layer_stats -- <a.pmtiles> <b.pmtiles> [--parts|--length|--area] [--keys kind]` compares MLT and MVT archives by layer, zoom, and attribute value: parts, line length, or polygon area inside the tile.
+- **Protomaps**: Port of `protomaps/basemaps` 4.15.2 (BSD-3-Clause). Reads `--natural-earth natural_earth_vector.gpkg[.zip]`, `--landcover daylight-landcover.gpkg`, and `--qrank qrank.csv.gz` via Cosmotiler's pure-Rust GeoPackage reader (`src/vector/sources/gpkg.rs`); pass `none` to omit any source. With `--water-polygons`, the sea is the planet's and the land is what it leaves of the extract's box (`coast::land_from_water`). Post-processing includes `LoopLineMerger` (`linemerge.rs`), `LinkSimplify` (drops off-ramps below z12), and `mergeNearbyPolygons` via `i_overlay` (`polymerge.rs`). Every layer is within 0.997-1.016x of the parts of Planetiler's Protomaps output on Japan (see the benchmark note above; Devanagari `pgf:` encodings and `ref:*` place attributes are not implemented). Overture Maps is drawn by the profile's own rules for it (experimental there), and what those leave out by its rules for OpenStreetMap: countries, regions, villages and hamlets in `places`, with their names in other languages, and heights and parts of `buildings`. Boundaries of countries, regions and counties are drawn from zoom 6 (Natural Earth's below). Not there: `transit`, and boundaries of municipalities. A label is on the map if its point is within `--bounds`: a country's seldom is on the map of a town. On mainland Tokyo (release 2026-12-16.0, z0-15) all 746,838 POIs agree with the profile's tiles, and from zoom 10 road lengths are within 0.3% and the areas of land, water and land use within 0.2%. Buildings cover 6-11% less at zooms 11-14, as those of different heights are not merged across gaps. Roads have their names and levels from the zooms the profile gives names with OpenStreetMap, not from the first: below zoom 9 that closes gaps the profile's tiles have, where the pieces were too short to be kept. A box around Japan and Korea (122.9,24.0,146.0,45.6; 14 GB of the release, 103 million rows) took 7.6 minutes on 4 CPUs once downloaded, with 3.8 GB of memory at the peak, 12 GB of temporary files and 3.5 GB of tiles. Areas in dispute are countries of their own in Overture's divisions, and so are labelled as countries, as in the profile.
+- **Overture**: Port of the profiles Overture makes its own tiles with (`overture-tiles` at a7fd2e8, MIT): a layer for each type, every column an attribute, nested ones as JSON text. One archive holds all themes. On Monaco (release 2026-12-16.0) the attribute values agree with the profiles' tiles at every zoom, but for a few features too small to see; ponds and islands under a sixteenth of a pixel are left out, and features with the same attributes in a tile are written as one.
+- **Inspection tool**: [vt-optimizer](https://github.com/unvt/vt-optimizer-rs) 0.7.0 or newer: `vt-optimizer layer-stats <a.pmtiles> <b.pmtiles> [--parts|--length|--area] [--keys kind]` compares MLT and MVT archives by layer, zoom, and attribute value: parts, line length, or polygon area inside the tile.
 
 </details>
 
@@ -196,7 +240,7 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 <summary>Module layout</summary>
 
 - `src/core/`: pluggable reference bodies ([`body.rs`](src/core/body.rs)), tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and PMTiles bundle / XYZ writer ([`bundle.rs`](src/core/bundle.rs)).
-- `src/vector/`: geometry, clipping & Y-band `RingIndex` ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema trait ([`schema.rs`](src/vector/schema.rs)) and implementations (`src/vector/schemas/`), line/polygon merging ([`linemerge.rs`](src/vector/linemerge.rs), [`polymerge.rs`](src/vector/polymerge.rs)), properties ([`props.rs`](src/vector/props.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, delta-compressed `NodeStore`, disk-backed `MemberStore`/`CoastStore`, GeoJSON, Natural Earth, GeoPackage, QRank).
+- `src/vector/`: geometry, clipping & Y-band `RingIndex` ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema trait ([`schema.rs`](src/vector/schema.rs)) and implementations (`src/vector/schemas/`), line/polygon merging ([`linemerge.rs`](src/vector/linemerge.rs), [`polymerge.rs`](src/vector/polymerge.rs)), properties ([`props.rs`](src/vector/props.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, delta-compressed `NodeStore`, disk-backed `MemberStore`/`CoastStore`, GeoJSON, Overture Maps, Natural Earth, GeoPackage, QRank).
 - `src/raster/`: pure-Rust raster pipeline (no GDAL dependency): body-agnostic grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), planetary & Earth GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Mapterhorn Terrarium lossless WebP/PNG DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
 
 </details>
@@ -211,9 +255,9 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 4. **Encode & archive**: Buckets are read back biggest-first in parallel, schema post-processing runs per tile, features are encoded to MLT with [mlt-core](https://crates.io/crates/mlt-core) (`FastEncoding`), gzipped with [libdeflate](https://crates.io/crates/libdeflater), and written to clustered PMTiles via [pmtiles](https://crates.io/crates/pmtiles).
 
 ### Raster pipeline (Imagery / DEM)
-1. Read one or more GeoTIFFs in parallel (geographic or projected `CT_Equirectangular` with planetary `ReferenceBody`, `[180..360]` eastern-hemisphere normalization, U8/U16/Float32 RGB, and `GDAL_NODATA` alpha handling).
-2. Prune tiles top-down from zoom 0 to `max-zoom` in the chosen `TileProjection`, inverse-project each pixel via `to_lon_lat`, and sample in parallel (bilinear or nearest, nodata-safe).
-3. Downsample 2×2 pyramids from `max-zoom - 1` to `min-zoom` (alpha-weighted for imagery, valid-only mean for DEM), encode (PNG/WebP/JPEG or Mapterhorn 512×512 Terrarium lossless WebP), and write clustered PMTiles.
+1. **GeoTIFF / COG ingest**: Reads one or more GeoTIFFs in parallel — geographic (`EPSG:4326`), projected Equirectangular (`CT_Equirectangular` with planetary `ReferenceBody` and `[180..360]` eastern-hemisphere normalization), or projected Web Mercator (`EPSG:3857`), with U8/U16/Float32 RGB(A), `GDAL_NODATA` alpha handling, and automatic local COG internal overview IFD selection for `--max-zoom`. Large imagery inputs (> 2 GiB uncompressed RGBA or `--spill-memory SIZE`) automatically switch to bounded-memory on-demand chunk decoding (`TiledGeoTiff`) with single-flight deduplication and an LRU cache.
+2. **Warp & bounded-memory quadtree pyramid**: Prunes tiles top-down in the chosen `TileProjection`, selects overlapping mosaic panels once per tile, precomputes per-column/per-row Web Mercator transforms, fetches GeoTIFF chunks once per tile without per-pixel locking, and renders imagery depth-first in bounded quadtree subtrees (alpha-weighted 2×2 box filter with a shift-only fast path for opaque tiles; valid-only mean for DEM).
+3. **Encode & archive**: Detects uniform imagery tiles before encoding (`Arc<[u8]>` cache + scratch dedup), encodes opaque tiles as compact RGB8 (lossy WebP with `--quality` / `--webp-method`, `--lossless` WebP, PNG, JPEG, or Mapterhorn 512×512 Terrarium lossless WebP for DEM), and writes clustered, `go-pmtiles verify`-compliant PMTiles archives (with optional `--center lon,lat[,zoom]`).
 
 </details>
 
@@ -230,7 +274,7 @@ cargo bench --bench pipeline   # micro-benchmarks for projection, clipping, MLT,
 - Label grids that span tiles (labels near tile edges are ranked per tile, within the tile's buffer).
 - An area covering an entire face with no rings passing through that face.
 - Unbounded extracts whose coastlines end inside the data box (extract with `osmium extract --set-bounds` so coastlines are clipped cleanly).
-- Projected CRS GeoTIFFs other than Equirectangular (e.g. Polar Stereographic, UTM) and out-of-core COG decoding.
+- Projected CRS GeoTIFFs other than Equirectangular and EPSG:3857 (e.g. Polar Stereographic, UTM), remote HTTP range COG reading, and bounded-memory streaming for DEM.
 - Shortbread TODO items also omitted by Planetiler's profile (z-order, disputed boundaries from relations).
 
 </details>

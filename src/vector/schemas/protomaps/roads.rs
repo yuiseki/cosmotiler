@@ -90,6 +90,9 @@ pub fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> 
                     _ => None,
                 }
             };
+            if !fs.iter().any(|f| hw(f) == Some(true)) {
+                continue;
+            }
             let mut degrees: HashMap<[i32; 2], u32> = HashMap::new();
             for f in &fs {
                 let (Some(is_link), TileGeom::Lines(ls)) = (hw(f), &f.geom) else { continue };
@@ -128,17 +131,27 @@ fn highway(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], out: &mut Made) {
     if matches!(hw, "proposed" | "abandoned" | "razed" | "demolished" | "removed" | "construction" | "elevator") {
         return;
     }
-    let country = s.at.and_then(|p| Countries::shipped().code(p));
+    let is_major_us = matches!(hw, "motorway" | "motorway_link" | "trunk" | "trunk_link");
+    let has_road_rels = !rels.is_empty() && rels.iter().any(|r| reads(r.tags));
+    let needs_country = is_major_us
+        || (has_road_rels
+            && rels
+                .iter()
+                .filter(|r| reads(r.tags))
+                .any(|r| v(r.tags, "network").is_some_and(|n| n.starts_with("US:") || n.starts_with("NL:"))));
+    let country = if needs_country { s.at.and_then(|p| Countries::shipped().code(p)) } else { None };
     let mut networks = vec![];
     let mut routes = vec![];
-    for r in rels.iter().filter(|r| reads(r.tags)) {
-        if let Some(n) = v(r.tags, "network") {
-            let n = normalize(country, n);
-            routes.push((v(r.tags, "ref"), n.clone()));
-            networks.push(n);
+    if has_road_rels {
+        for r in rels.iter().filter(|r| reads(r.tags)) {
+            if let Some(n) = v(r.tags, "network") {
+                let n = normalize(country, n);
+                routes.push((v(r.tags, "ref"), n.clone()));
+                networks.push(n);
+            }
         }
     }
-    let shields = shields(country, &routes);
+    let shields = if routes.is_empty() { vec![] } else { shields(country, &routes) };
     // Kind and detail, the last rule that matches giving each.
     let mut kind = "other";
     let mut detail = hw;

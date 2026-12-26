@@ -3,7 +3,7 @@
 //!
 //! Written in Rust from the layer definitions of OpenMapTiles (`layers/*/mapping.yaml` and their
 //! SQL) as Planetiler's OpenMapTiles profile reads them, and measured against the tiles Planetiler
-//! makes of the same extract (`examples/layer_stats.rs`). One module per layer; each gives what a
+//! makes of the same extract (vt-optimizer's `layer-stats`). One module per layer; each gives what a
 //! node, way or relation makes in it.
 //!
 //! Not yet here: Natural Earth below zoom 6, `name:latin` transliterated from other scripts, and
@@ -40,31 +40,42 @@ use crate::vector::tiler::TileFeature;
 /// BSD-3-Clause: each layer's `postProcess`), for the layers other than `transportation_name` and
 /// `housenumber`, and land cover ([`landcover::tile`]). Not here: waterways' river relations by
 /// length (zooms 6 to 8), and keeping one-way roads apart.
-fn post_process(zoom: u8, fs: Vec<TileFeature>, props: &TileProps<'_>, tolerance: f64, min_size: f64) -> Vec<TileFeature> {
+fn post_process(zoom: u8, mask: u16, fs: Vec<TileFeature>, props: &TileProps<'_>, tolerance: f64, min_size: f64) -> Vec<TileFeature> {
     use crate::vector::linemerge::{LineMerge, merge_layer as lines};
     use crate::vector::polymerge::merge_layer as polygons;
     let px_per_m = 256.0 * (1u64 << zoom) as f64 / 40_075_016.685_578_49;
-    // Boundary: only segments under a pixel at the maximum zoom go.
-    let mut fs = lines(fs, layer("boundary"), |_| Some(LineMerge::line_strings(0.0625, tolerance)));
-    let road_min = match zoom {
-        4 => 1_000.0,
-        5 => 500.0,
-        6 => 100.0,
-        7 => 50.0,
-        _ => 0.0,
-    } * px_per_m;
-    fs = lines(fs, layer("transportation"), |_| Some(LineMerge::line_strings(road_min, tolerance)));
-    let waterway = match zoom {
-        6..=8 => Some(min_size),
-        9 => Some(8_000.0 * px_per_m),
-        10 => Some(4_000.0 * px_per_m),
-        11 => Some(1_000.0 * px_per_m),
-        _ => None,
-    };
-    fs = lines(fs, layer("waterway"), |_| waterway.map(|m| LineMerge::line_strings(m, tolerance)));
-    // Water: overlapping polygons merged, smaller ones than the minimum size dropped.
-    fs = polygons(fs, layer("water"), |_| true, min_size, 0.0, 0.0, 0.0);
-    if zoom <= 12 {
+    let mut fs = fs;
+    if (mask & (1 << L_BOUNDARY)) != 0 {
+        // Boundary: only segments under a pixel at the maximum zoom go.
+        fs = lines(fs, L_BOUNDARY, |_| Some(LineMerge::line_strings(0.0625, tolerance)));
+    }
+    if (mask & (1 << L_TRANSPORTATION)) != 0 {
+        let road_min = match zoom {
+            4 => 1_000.0,
+            5 => 500.0,
+            6 => 100.0,
+            7 => 50.0,
+            _ => 0.0,
+        } * px_per_m;
+        fs = lines(fs, L_TRANSPORTATION, |_| Some(LineMerge::line_strings(road_min, tolerance)));
+    }
+    if (mask & (1 << L_WATERWAY)) != 0 {
+        let waterway = match zoom {
+            6..=8 => Some(min_size),
+            9 => Some(8_000.0 * px_per_m),
+            10 => Some(4_000.0 * px_per_m),
+            11 => Some(1_000.0 * px_per_m),
+            _ => None,
+        };
+        if let Some(m) = waterway {
+            fs = lines(fs, L_WATERWAY, |_| Some(LineMerge::line_strings(m, tolerance)));
+        }
+    }
+    if (mask & (1 << L_WATER)) != 0 {
+        // Water: overlapping polygons merged, smaller ones than the minimum size dropped.
+        fs = polygons(fs, L_WATER, |_| true, min_size, 0.0, 0.0, 0.0);
+    }
+    if zoom <= 12 && (mask & (1 << L_LANDUSE)) != 0 {
         let d = match zoom {
             ..=5 => 0.1,
             6 => 0.5,
@@ -73,16 +84,31 @@ fn post_process(zoom: u8, fs: Vec<TileFeature>, props: &TileProps<'_>, tolerance
             _ => 0.1,
         };
         let residential = |f: &TileFeature| props.get(f.props).str("class") == Some("residential");
-        fs = polygons(fs, layer("landuse"), residential, 1.0, 1.0, d, d);
+        fs = polygons(fs, L_LANDUSE, residential, 1.0, 1.0, d, d);
     }
-    if zoom == 13 {
-        fs = polygons(fs, layer("building"), |_| true, 4.0, 4.0, 0.5, 0.5);
+    if zoom == 13 && (mask & (1 << L_BUILDING)) != 0 {
+        fs = polygons(fs, L_BUILDING, |_| true, 4.0, 4.0, 0.5, 0.5);
     }
-    if zoom <= 4 {
-        fs = polygons(fs, layer("park"), |_| true, 0.0, 0.0, 0.0, 0.0);
+    if zoom <= 4 && (mask & (1 << L_PARK)) != 0 {
+        fs = polygons(fs, L_PARK, |_| true, 0.0, 0.0, 0.0, 0.0);
     }
     fs
 }
+
+const L_WATER: u8 = 0;
+const L_WATERWAY: u8 = 1;
+const L_LANDCOVER: u8 = 2;
+const L_LANDUSE: u8 = 3;
+const L_MOUNTAIN_PEAK: u8 = 4;
+const L_PARK: u8 = 5;
+const L_BOUNDARY: u8 = 6;
+const L_TRANSPORTATION: u8 = 8;
+const L_BUILDING: u8 = 9;
+const L_WATER_NAME: u8 = 10;
+const L_TRANSPORTATION_NAME: u8 = 11;
+const L_PLACE: u8 = 12;
+const L_HOUSENUMBER: u8 = 13;
+const L_POI: u8 = 14;
 
 /// OpenMapTiles' layers, in the order of `openmaptiles.yaml`.
 pub const LAYERS: [&str; 16] = [
@@ -127,24 +153,158 @@ pub(crate) enum Geom {
     Polygon,
 }
 
+/// 1-pass tag bitmask for fast per-layer skipping in [`each`].
+const K_AEROWAY: u32 = 1 << 0;
+const K_AREA_AEROWAY: u32 = 1 << 1;
+const K_BUILDING: u32 = 1 << 2;
+const K_POI_BUILDING: u32 = 1 << 3;
+const K_ADDR_HN: u32 = 1 << 4;
+const K_LANDUSE: u32 = 1 << 5;
+const K_NATURAL: u32 = 1 << 6;
+const K_LEISURE: u32 = 1 << 7;
+const K_WETLAND: u32 = 1 << 8;
+const K_AMENITY: u32 = 1 << 9;
+const K_TOURISM: u32 = 1 << 10;
+const K_PLACE: u32 = 1 << 11;
+const K_WATERWAY: u32 = 1 << 12;
+const K_WATER: u32 = 1 << 13;
+const K_BOUNDARY: u32 = 1 << 14;
+const K_HISTORIC: u32 = 1 << 15;
+const K_HIGHWAY: u32 = 1 << 16;
+const K_RAILWAY: u32 = 1 << 17;
+const K_AERIALWAY: u32 = 1 << 18;
+const K_ROUTE: u32 = 1 << 19;
+const K_MAN_MADE: u32 = 1 << 20;
+const K_PUBLIC_TRANSPORT: u32 = 1 << 21;
+const K_SERVICE: u32 = 1 << 22;
+const K_BARRIER: u32 = 1 << 23;
+const K_OFFICE: u32 = 1 << 24;
+const K_SHOP: u32 = 1 << 25;
+const K_SPORT: u32 = 1 << 26;
+const K_ZOO: u32 = 1 << 27;
+
+const K_LANDCOVER_ANY: u32 = K_LANDUSE | K_NATURAL | K_LEISURE | K_WETLAND;
+const K_LANDUSE_ANY: u32 = K_LANDUSE | K_AMENITY | K_LEISURE | K_TOURISM | K_PLACE | K_WATERWAY;
+const K_PARK_ANY: u32 = K_LEISURE | K_BOUNDARY | K_HISTORIC;
+const K_WATER_ANY: u32 = K_LANDUSE | K_LEISURE | K_NATURAL | K_WATERWAY | K_WATER;
+const K_WATER_NAME_ANY: u32 = K_PLACE | K_WATER_ANY;
+const K_POI_ANY: u32 = K_AERIALWAY
+    | K_AMENITY
+    | K_BARRIER
+    | K_POI_BUILDING
+    | K_HIGHWAY
+    | K_HISTORIC
+    | K_LANDUSE
+    | K_LEISURE
+    | K_OFFICE
+    | K_RAILWAY
+    | K_SHOP
+    | K_SPORT
+    | K_ZOO
+    | K_TOURISM
+    | K_WATERWAY;
+const K_TRANS_LINE_ANY: u32 = K_HIGHWAY | K_PUBLIC_TRANSPORT | K_MAN_MADE | K_SERVICE | K_RAILWAY | K_AERIALWAY | K_ROUTE;
+const K_TRANS_POLY_ANY: u32 = K_HIGHWAY | K_PUBLIC_TRANSPORT | K_MAN_MADE;
+const K_TRANS_NAME_ANY: u32 = K_HIGHWAY | K_PUBLIC_TRANSPORT | K_MAN_MADE | K_SERVICE | K_AERIALWAY | K_ROUTE;
+
+#[inline]
+fn tag_mask(t: &[(&str, &str)]) -> u32 {
+    let mut m = 0u32;
+    for &(k, val) in t {
+        if val.is_empty() {
+            continue;
+        }
+        m |= match k {
+            "aeroway" => K_AEROWAY,
+            "area:aeroway" => K_AREA_AEROWAY,
+            "building" => if val == "dormitory" { K_BUILDING | K_POI_BUILDING } else { K_BUILDING },
+            "building:part" => K_BUILDING,
+            "addr:housenumber" => K_ADDR_HN,
+            "landuse" => K_LANDUSE,
+            "natural" => K_NATURAL,
+            "leisure" => K_LEISURE,
+            "wetland" => K_WETLAND,
+            "amenity" => K_AMENITY,
+            "tourism" => K_TOURISM,
+            "place" => K_PLACE,
+            "waterway" => K_WATERWAY,
+            "water" => K_WATER,
+            "boundary" => K_BOUNDARY,
+            "historic" => K_HISTORIC,
+            "highway" => K_HIGHWAY,
+            "railway" => K_RAILWAY,
+            "aerialway" => K_AERIALWAY,
+            "route" => K_ROUTE,
+            "man_made" => K_MAN_MADE,
+            "public_transport" => K_PUBLIC_TRANSPORT,
+            "service" => K_SERVICE,
+            "barrier" => K_BARRIER,
+            "office" => K_OFFICE,
+            "shop" => K_SHOP,
+            "sport" => K_SPORT,
+            "zoo" => K_ZOO,
+            _ => 0,
+        };
+    }
+    m
+}
+
 /// Every layer, given an object's tags and what it is drawn as, adds what it makes of it.
 fn each(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &natural_earth::Index, centerlines: Option<&Centerlines>, out: &mut Made) {
-    aeroway::make(t, g, out);
-    building::make(t, g, out);
-    aerodrome_label::make(t, g, out);
-    housenumber::make(t, g, out);
-    landcover::make(t, g, out);
-    landuse::make(t, g, out);
-    mountain_peak::make(t, g, shape, ne, out);
-    park::make(t, g, shape, out);
-    water::make(t, g, out);
-    waterway::make(t, g, out);
-    water_name::make(t, g, shape, ne, centerlines, out);
-    poi::make(t, g, shape, out);
-    place::make(t, g, shape, ne, out);
-    boundary::make(t, g, out);
-    transportation::make(t, g, shape, rels, ne, out);
-    transportation_name::make(t, g, shape, rels, ne, out);
+    each_with_mask(t, tag_mask(t), g, shape, rels, ne, centerlines, out);
+}
+
+fn each_with_mask(t: &[(&str, &str)], m: u32, g: Geom, shape: Shape, rels: &[Member<'_>], ne: &natural_earth::Index, centerlines: Option<&Centerlines>, out: &mut Made) {
+    if m != 0 {
+        if (m & (K_AEROWAY | K_AREA_AEROWAY)) != 0 {
+            aeroway::make(t, g, out);
+        }
+        if g == Geom::Polygon && (m & (K_BUILDING | K_AEROWAY)) != 0 {
+            building::make(t, g, out);
+        }
+        if g != Geom::Line && (m & K_AEROWAY) != 0 {
+            aerodrome_label::make(t, g, out);
+        }
+        if g != Geom::Line && (m & K_ADDR_HN) != 0 {
+            housenumber::make(t, g, out);
+        }
+        if g == Geom::Polygon && (m & K_LANDCOVER_ANY) != 0 {
+            landcover::make(t, g, out);
+        }
+        if g == Geom::Polygon && (m & K_LANDUSE_ANY) != 0 {
+            landuse::make(t, g, out);
+        }
+        if g != Geom::Polygon && (m & K_NATURAL) != 0 {
+            mountain_peak::make(t, g, shape, ne, out);
+        }
+        if g == Geom::Polygon && (m & K_PARK_ANY) != 0 {
+            park::make(t, g, shape, out);
+        }
+        if g == Geom::Polygon && (m & K_WATER_ANY) != 0 {
+            water::make(t, g, out);
+        }
+        if g == Geom::Line && (m & K_WATERWAY) != 0 {
+            waterway::make(t, g, out);
+        }
+        if g != Geom::Line && (m & K_WATER_NAME_ANY) != 0 {
+            water_name::make(t, g, shape, ne, centerlines, out);
+        }
+        if g != Geom::Line && (m & K_POI_ANY) != 0 {
+            poi::make(t, g, shape, out);
+        }
+        if (m & K_PLACE) != 0 {
+            place::make(t, g, shape, ne, out);
+        }
+        if g == Geom::Polygon && (m & K_BOUNDARY) != 0 {
+            boundary::make(t, g, out);
+        }
+        if (g == Geom::Line && (m & K_TRANS_LINE_ANY) != 0) || (g == Geom::Polygon && (m & K_TRANS_POLY_ANY) != 0) {
+            transportation::make(t, g, shape, rels, ne, out);
+        }
+        if g == Geom::Line && (m & K_TRANS_NAME_ANY) != 0 {
+            transportation_name::make(t, g, shape, rels, ne, out);
+        }
+    }
     if g == Geom::Line && !rels.is_empty() {
         boundary::way_in(t, g, rels, out);
     }
@@ -227,12 +387,17 @@ impl Schema for OpenMapTiles {
     }
     fn way_in(&self, t: &[(&str, &str)], shape: Shape, rels: &[Member<'_>]) -> Made {
         let mut out = vec![];
+        let m = tag_mask(t);
+        if m == 0 && rels.is_empty() {
+            return out;
+        }
         let ne = self.natural_earth_index();
+        let cl = self.centerlines.get();
         if shape.polygon {
-            each(t, Geom::Polygon, shape, rels, ne, self.centerlines.get(), &mut out);
+            each_with_mask(t, m, Geom::Polygon, shape, rels, ne, cl, &mut out);
         }
         if shape.line {
-            each(t, Geom::Line, shape, rels, ne, self.centerlines.get(), &mut out);
+            each_with_mask(t, m, Geom::Line, shape, rels, ne, cl, &mut out);
         }
         out
     }
@@ -258,25 +423,62 @@ impl Schema for OpenMapTiles {
     fn measures_area(&self) -> bool {
         true
     }
+    fn needs_area_for(&self, made: &[(crate::vector::schema::Class, crate::vector::schema::Draw)]) -> bool {
+        let ne = self.natural_earth_index();
+        let has_gb_ie = ne.gb.is_some() || ne.ie.is_some();
+        made.iter().any(|(c, _)| {
+            matches!(c.layer, L_PARK | L_WATER_NAME | L_PLACE | L_POI)
+                || (has_gb_ie && matches!(c.layer, L_TRANSPORTATION | L_TRANSPORTATION_NAME))
+        })
+    }
     fn geojson_layer(&self) -> &'static str {
         "landuse"
     }
     fn tile(&self, zoom: u8, max_zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
+        if features.is_empty() {
+            return features;
+        }
+        let mut mask: u16 = 0;
+        for f in &features {
+            mask |= 1u16 << f.layer;
+        }
         // Planetiler's `config.tolerance(zoom)` and `config.minFeatureSize(zoom)`, by default.
         let tolerance = if zoom >= max_zoom { 0.0625 } else { 0.1 };
         let min_size = if zoom >= max_zoom { 0.0625 } else { 1.0 };
-        let mut fs = housenumber::tile(features, props);
-        fs = transportation_name::tile(zoom, fs, props, tolerance);
-        fs = post_process(zoom, fs, props, tolerance, min_size);
-        fs = landcover::tile(zoom, fs, props);
-        if zoom <= 13 {
-            fs = util::label_grid(fs, props, layer("mountain_peak"), 100.0, Some(5), true);
+        let mut fs = features;
+        if (mask & (1 << L_HOUSENUMBER)) != 0 {
+            fs = housenumber::tile(fs, props);
         }
-        fs = util::label_grid(fs, props, layer("park"), 100.0, None, true);
-        fs = util::label_grid(fs, props, layer("poi"), 64.0, None, true);
-        // Places: a 128-pixel grid up to zoom 12; above, the whole tile is one group, ranked too.
-        let px = if zoom <= 12 { 128.0 } else { f64::MAX / 32.0 };
-        fs = util::label_grid_of(fs, props, layer("place"), px, place::grid_limit(zoom), Some(10), true);
+        if (mask & (1 << L_TRANSPORTATION_NAME)) != 0 {
+            fs = transportation_name::tile(zoom, fs, props, tolerance);
+        }
+        const POST_MASK: u16 = (1 << L_BOUNDARY)
+            | (1 << L_TRANSPORTATION)
+            | (1 << L_WATERWAY)
+            | (1 << L_WATER)
+            | (1 << L_LANDUSE)
+            | (1 << L_BUILDING)
+            | (1 << L_PARK);
+        if (mask & POST_MASK) != 0 {
+            fs = post_process(zoom, mask, fs, props, tolerance, min_size);
+        }
+        if (mask & (1 << L_LANDCOVER)) != 0 {
+            fs = landcover::tile(zoom, fs, props);
+        }
+        if zoom <= 13 && (mask & (1 << L_MOUNTAIN_PEAK)) != 0 {
+            fs = util::label_grid(fs, props, L_MOUNTAIN_PEAK, 100.0, Some(5), true);
+        }
+        if (mask & (1 << L_PARK)) != 0 {
+            fs = util::label_grid(fs, props, L_PARK, 100.0, None, true);
+        }
+        if (mask & (1 << L_POI)) != 0 {
+            fs = util::label_grid(fs, props, L_POI, 64.0, None, true);
+        }
+        if (mask & (1 << L_PLACE)) != 0 {
+            // Places: a 128-pixel grid up to zoom 12; above, the whole tile is one group, ranked too.
+            let px = if zoom <= 12 { 128.0 } else { f64::MAX / 32.0 };
+            fs = util::label_grid_of(fs, props, L_PLACE, px, place::grid_limit(zoom), Some(10), true);
+        }
         fs
     }
 }
