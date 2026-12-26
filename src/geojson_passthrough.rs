@@ -1,5 +1,5 @@
 //! Opt-in GeoJSON Lines profile with input-defined tile layers and scalar attributes.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::ops::RangeInclusive;
@@ -12,11 +12,12 @@ mod attribute_spool;
 use attribute_spool::AttributeSpool;
 use cosmotiler::core::bundle::{self, BundleSpec, FaceWriters};
 use cosmotiler::core::projection::TileProjection;
+use cosmotiler::vector::geom::signed_area;
 use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::Class;
 use cosmotiler::vector::sources::{geojson, osm::Feature};
 use cosmotiler::vector::spill::Spill;
-use cosmotiler::vector::tiler::{self, MltProfile, Piece, TileFeature};
+use cosmotiler::vector::tiler::{self, FaceFeature, FaceGeom, MltProfile, Piece, TileFeature, TileGeom};
 use mlt_core::{LayerWriter, PropKind};
 use rayon::prelude::*;
 use serde_json::Value;
@@ -31,6 +32,18 @@ enum Scalar {
 }
 
 const FEATURES_PER_BATCH: usize = 512;
+
+/// No minimum size at any order.
+const ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
+
+/// An input record: a geometry for each part, all with the same class.
+struct Record {
+    id: u32,
+    /// The record gives `min_order` or `max_order`: it is in all of these orders, however small.
+    /// Others are left out below the highest order while under 2x2 pixels, as in the schemas.
+    named: bool,
+    parts: Vec<Feature>,
+}
 
 #[derive(Default)]
 struct PropertyNames {
@@ -73,8 +86,10 @@ pub fn run(
         ),
         "--geojson-passthrough currently accepts .geojsonl or .ndjson"
     );
+    // One .equat file replaces an older one, as with the schemas; a bundle needs a new directory.
+    let equat = output.extension().is_some_and(|ext| ext == "equat");
     ensure!(
-        !output.try_exists()?,
+        equat || !output.try_exists()?,
         "output already exists: {}",
         output.display()
     );
@@ -86,12 +101,17 @@ pub fn run(
     let staging = tempfile::Builder::new()
         .prefix(".geojson-")
         .tempdir_in(parent)?;
+    // The temporary directory is its owner's alone: the bundle is one inside it, with the
+    // permissions of any other directory.
+    let bundle_dir = staging.path().join("bundle");
 
     let mut layers = Vec::new();
     let mut layer_ids = BTreeMap::new();
     // Piece IDs address a scratch file. Only properties needed by the current bucket are loaded.
     let mut attributes = AttributeSpool::new(cache)?;
     let mut property_names = PropertyNames::default();
+    // JSON has one kind of number: a column with a fraction anywhere is floating-point everywhere.
+    let mut fractions = HashSet::<(u8, usize)>::new();
     let mut batch = Vec::with_capacity(FEATURES_PER_BATCH);
     for (index, line) in BufReader::new(File::open(input)?).lines().enumerate() {
         let line = line?;
@@ -111,6 +131,7 @@ pub fn run(
                 Some(Value::Object(props)) => props,
                 _ => bail!("properties must be an object or null"),
             };
+            let named = ["min_order", "max_order"].iter().any(|k| props.get(*k).is_some_and(|v| !v.is_null()));
             let requested_min = order(props.get("min_order"), "min_order", 0)?;
             let requested_max = order(props.get("max_order"), "max_order", 24)?;
             ensure!(
@@ -153,6 +174,7 @@ pub fn run(
                 .map(geojson::parse_geometry)
                 .unwrap_or_default();
             ensure!(!geoms.is_empty(), "missing or unsupported geometry");
+            fractions.extend(values.iter().filter(|(_, v)| matches!(v, Scalar::Float(_))).map(|(key, _)| (layer, *key)));
             let id = attributes.append(&values)?;
             let class = Class {
                 layer,
@@ -161,15 +183,8 @@ pub fn run(
                 max,
                 min_px: None,
             };
-            batch.extend(geoms.into_iter().map(|geom| {
-                (
-                    id,
-                    Feature {
-                        class: class.clone(),
-                        geom,
-                    },
-                )
-            }));
+            let parts = geoms.into_iter().map(|geom| Feature { class: class.clone(), geom }).collect();
+            batch.push(Record { id, named, parts });
             Ok(())
         };
         add().with_context(|| format!("{}:{}", input.display(), index + 1))?;
@@ -189,7 +204,7 @@ pub fn run(
         &names,
     )
     .with_projection(projection);
-    let mut writer = FaceWriters::with_spec(staging.path(), cache, spec.clone())?;
+    let mut writer = FaceWriters::with_spec(&bundle_dir, cache, spec.clone())?;
     for bucket in spill.finish()?.iter() {
         let pieces = bucket.read()?;
         let mut ids = pieces
@@ -219,6 +234,7 @@ pub fn run(
                         &bucket_attributes,
                         &property_names.by_id,
                         &layers,
+                        &fractions,
                         options.profile,
                     )
                     .with_context(|| format!("face {face}, order {order}, cell {ix}/{iy}"))?;
@@ -230,18 +246,18 @@ pub fn run(
             }
         }
     }
-    bundle::write_index_with_spec(
-        staging.path(),
-        &writer.finish()?,
-        &spec,
-        &source_name(input),
-    )?;
+    let source = format!("{} (cosmotiler {})", source_name(input), env!("CARGO_PKG_VERSION"));
+    if equat {
+        writer.finish_equat(output, &source)?;
+        return Ok(());
+    }
+    bundle::write_index_with_spec(&bundle_dir, &writer.finish()?, &spec, &source)?;
     ensure!(
         !output.try_exists()?,
         "output already exists: {}",
         output.display()
     );
-    std::fs::rename(staging.path(), output)?;
+    std::fs::rename(&bundle_dir, output)?;
     Ok(())
 }
 
@@ -255,28 +271,78 @@ fn source_name(input: &Path) -> String {
 
 fn flush_batch(
     projection: &dyn TileProjection,
-    batch: &mut Vec<(u32, Feature)>,
+    batch: &mut Vec<Record>,
     orders: &RangeInclusive<u8>,
     spill: &mut Spill,
 ) -> Result<()> {
     let blocks = batch
         .par_chunks(64)
-        .map(|features| {
-            let mut pieces = Vec::<Piece>::new();
-            for (id, feature) in features {
-                let (projected, _) = tiler::project_one_with(projection, feature, *id);
-                for fragment in &projected {
-                    pieces.extend(tiler::pieces_of(fragment, *orders.start(), *orders.end()));
-                }
-            }
-            pieces
-        })
+        .map(|records| records.iter().flat_map(|r| pieces_of(projection, r, orders)).collect::<Vec<_>>())
         .collect::<Vec<_>>();
     for block in blocks {
         spill.add(block)?;
     }
     batch.clear();
     Ok(())
+}
+
+/// A record cut into tiles, with a mark of one unit in place of what is too small for the grid at
+/// an order it has to be in.
+fn pieces_of(projection: &dyn TileProjection, record: &Record, orders: &RangeInclusive<u8>) -> Vec<Piece> {
+    let (first, last) = (*orders.start(), *orders.end());
+    let fragments: Vec<FaceFeature> = record.parts.iter().flat_map(|f| tiler::project_one_with(projection, f, record.id).0).collect();
+    let mut pieces = Vec::<Piece>::new();
+    for f in &fragments {
+        if record.named {
+            // The tiler has a minimum size of its own at the last order: put that out of reach.
+            pieces.extend(tiler::pieces_of_sized(f, first, last + 1, Some(&ANY_SIZE)));
+        } else {
+            pieces.extend(tiler::pieces_of(f, first, last));
+        }
+    }
+    pieces.retain_mut(|(_, f)| match &mut f.geom {
+        TileGeom::Polygons(polygons) => {
+            polygons.retain(|rings| rings.first().is_some_and(|ring| has_area(ring)));
+            !polygons.is_empty()
+        }
+        _ => true,
+    });
+    if let Some(f) = fragments.first() {
+        let (min, max) = (f.min.max(first), f.max.min(last));
+        for k in min..=max {
+            if (record.named || k == last) && !pieces.iter().any(|(key, _)| key.0 == k) {
+                pieces.extend(mark(f, k));
+            }
+        }
+    }
+    pieces
+}
+
+fn has_area(ring: &[[i32; 2]]) -> bool {
+    signed_area(&ring.iter().map(|p| p.map(f64::from)).collect::<Vec<_>>()) != 0.0
+}
+
+/// The smallest line or square of the grid at order `k`, where the feature is.
+fn mark(f: &FaceFeature, k: u8) -> Option<Piece> {
+    let at = match &f.geom {
+        FaceGeom::Point(p) => p,
+        FaceGeom::Lines(lines) => lines.first()?.first()?,
+        FaceGeom::Polygons(polygons) => polygons.first()?.0.first()?,
+    };
+    let tiles = 1u32 << k;
+    let extent = tiler::EXTENT as i32;
+    // The tile, and the unit of its grid that has room for one more.
+    let cell = |v: f64| {
+        let t = ((v * f64::from(tiles)) as u32).min(tiles - 1);
+        (t, (((v * f64::from(tiles) - f64::from(t)) * tiler::EXTENT) as i32).clamp(0, extent - 1))
+    };
+    let ((ix, x), (iy, y)) = (cell(at[0]), cell(at[1]));
+    let geom = match &f.geom {
+        FaceGeom::Point(_) => TileGeom::Point([x, y]),
+        FaceGeom::Lines(_) => TileGeom::Lines(vec![vec![[x, y], [x + 1, y]]]),
+        FaceGeom::Polygons(_) => TileGeom::Polygons(vec![vec![vec![[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1], [x, y]]]]),
+    };
+    Some(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom }))
 }
 
 fn order(value: Option<&Value>, name: &str, default: u8) -> Result<u8> {
@@ -314,6 +380,7 @@ fn encode_tile(
     attributes: &[Attributes],
     property_names: &[Arc<str>],
     layers: &[String],
+    fractions: &HashSet<(u8, usize)>,
     profile: MltProfile,
 ) -> Result<Vec<u8>> {
     let mut output = Vec::new();
@@ -326,7 +393,10 @@ fn encode_tile(
         let mut columns = BTreeMap::new();
         for feature in &features {
             for (key, value) in &attributes[feature.props as usize] {
-                let ty = kind(value);
+                let ty = match value {
+                    Scalar::Int(_) if fractions.contains(&(layer, *key)) => PropKind::F64,
+                    _ => kind(value),
+                };
                 let name = &property_names[*key];
                 match columns.get(key) {
                     Some(&(_, old)) => ensure!(old == ty, "mixed types in column {name:?}"),
@@ -340,10 +410,11 @@ fn encode_tile(
             let mut output = writer.feature(feature.geom.geometry_type());
             feature.geom.write_geometry(&mut output)?;
             for (key, value) in &attributes[feature.props as usize] {
-                let (column, _) = columns[key];
+                let (column, ty) = columns[key];
                 match value {
                     Scalar::String(value) => output.property(column, &**value)?,
                     Scalar::Bool(value) => output.property(column, *value)?,
+                    Scalar::Int(value) if ty == PropKind::F64 => output.property(column, *value as f64)?,
                     Scalar::Int(value) => output.property(column, *value)?,
                     Scalar::Float(value) => output.property(column, *value)?,
                 };
