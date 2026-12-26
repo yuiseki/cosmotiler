@@ -86,49 +86,41 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 > Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.997-1.016x of the parts and 1.000-1.002x of the line length, and both archives hold the same tiles.
 > Not implemented: `pgf:` encodings of Devanagari names, `ref:*` attributes of places.
 
-### Raster (Web Mercator): Imagery Benchmarks
+### Raster (Web Mercator): Cosmotiler vs GDAL 3.9.2 (WebP q=82, 256×256, z0-6)
 
-Web Mercator (`--projection mercator`, single `.pmtiles` XYZ archive, verified with `go-pmtiles verify`).
+Same inputs, thread count, memory cap, tile size, resampling (`bilinear`), and output format (`256×256` WebP quality 82, verified with `go-pmtiles verify`), reproduced by [`scripts/bench_raster.sh`](scripts/bench_raster.sh). All runs: 8 threads, 8 GB RAM cap (`systemd-run -p MemoryMax=8G -p MemorySwapMax=0 -p CPUQuota=800%`). GDAL pipeline: `gdalbuildvrt` → `gdalwarp -t_srs EPSG:3857 -ts 16384 16384` → `gdal_translate -of MBTILES` → `gdaladdo` → `pmtiles convert`:
 
-#### Cosmotiler vs GDAL (BMNG 2 km, z0-6, 512×512 lossy WebP q=82, 4 CPUs / 8 GB cap)
-
-Measured on the same BMNG 2 km COG (5,461 tiles of 512×512 WebP, quality 82, 4 CPUs; benchmarked via [Planetarble](https://github.com/yuiseki/planetarble) [e21da39](https://github.com/yuiseki/planetarble/commit/e21da39) / [f777fad](https://github.com/yuiseki/planetarble/commit/f777fad) / [cc1e24d](https://github.com/yuiseki/planetarble/commit/cc1e24d)):
-
-| Pipeline | Time | Speedup vs GDAL | Peak RSS | Output path |
-|---|---:|---:|---:|---|
-| GDAL (`gdal_translate` / `gdaladdo` MBTiles) | 420.9 s | 1.00x | — | via MBTiles |
-| GDAL + Pillow parallel (WebP method 2) | 53.1 s | 7.93x | — | via MBTiles |
-| `cosmotiler imagery` (`--webp-method 4`, at `4837645`) | 72.7 s | 5.79x | 271 MB | direct PMTiles |
-| `cosmotiler imagery` (`--webp-method 2`, at `4837645`) | **49.6 s** | **8.49x** | **211 MB** | direct PMTiles (`pmtiles verify` PASS) |
-
-#### Multi-panel Mosaics & Planetary Datasets (Web Mercator z0-6, bilinear)
-
-| Body / Dataset | Resolution | Tile Format / Size | Threads / Cap | Tiles | Output | Time | Peak RSS |
-|---|---|---|---|---|---|---|---|
-| **Moon**: NASA LRO LROC WAC 400m (8 GeoTIFFs, in-memory) | 291 Mpx (8 × 6,841 × 5,321) | Lossy WebP q=82 m=2, 512×512 | 4t / 8 GB | 3,109 | 88.5 MB | **15.6 s** (CPU 54.6 s) | 1.54 GiB |
-| **Moon**: NASA LRO LROC WAC 400m (8 GeoTIFFs, `--spill-memory 256M`) | 291 Mpx (8 × 6,841 × 5,321) | Lossy WebP q=82 m=2, 512×512 | 4t / 8 GB | 3,109 | 88.5 MB | **24.8 s** (CPU 89.8 s) | **448 MiB** |
-| **Earth**: NASA Blue Marble 500m (8 GeoTIFFs) | 3.73 Gpx (86,400 × 43,200) | Lossless WebP, 256×256 | 16t | 5,461 | 282 MB | **34.5 s** (30.8 s decode, 2.5 s tile) | 20.5 GB |
-| **Moon**: NASA LRO LROC WAC 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | Lossless WebP, 256×256 | 16t | 3,109 | 275 MB | **1.77 s** (0.30 s decode, 1.46 s tile) | 2.4 GB |
-| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | Lossless WebP, 256×256 | 16t | 5,461 | 130 MB | **2.97 s** (0.79 s decode, 2.18 s tile) | 1.7 GB |
+| Dataset | Cosmotiler | GDAL 3.9.2 + pmtiles | Speedup | Output |
+|---|---|---|---|---|
+| **Earth**: NASA Blue Marble 2 km (14.6 Mpx, 1 GeoTIFF) | **3.39 s** | 38.2 s | **11.3x faster** | 10.7 MB / 63.7 MB |
+| **Moon**: NASA LRO LROC WAC 400 m (291 Mpx, 8 GeoTIFFs) | **3.20 s** | 22.7 s | **7.1x faster** | 35.7 MB / 51.4 MB |
+| **Mars**: ESA/DLR HRSC Global Color (56.9 Mpx, Float32 RGB) | **9.06 s** | 1 min 01 s | **6.7x faster** | 4.5 MB / 39.7 MB |
 
 <details>
-<summary>Raster Web Mercator notes (CRS support, local COG overviews, bounded-memory streaming & optimizations)</summary>
+<summary>Detailed comparison (CPU time, peak RSS, tile counts & bounded-memory mode)</summary>
 
-- **8-panel Moon WAC (4t / 8 GB cap, at `78d76a7`)**: Per-tile mosaic candidate pruning, precomputed column/row Web Mercator transforms, lock-free per-tile chunk fetching, single-flight chunk decoding, uniform tile caching, and opaque 2×2 pyramid fast path cut 8-panel in-memory time from **63.4 s → 15.6 s (4.07x faster)** and streaming (`--spill-memory 256M`) from **> 240 s → 24.8 s (> 10x faster, 448 MiB peak RSS)**.
-- **Earth BMNG 500m (16t)** row was measured before the bounded-memory streaming mode (`#8`) and local COG overview selection (`#12`); rasters whose uncompressed RGBA exceeds 2 GiB (or any run with `--spill-memory SIZE`) now automatically stream chunks through an LRU cache and depth-first quadtree pyramid.
-- **Supported inputs**: Geographic (`EPSG:4326`), Projected Equirectangular (`CT_Equirectangular = 17` on Earth, Moon, Mars, or custom GeoKey ellipsoids), and Projected Web Mercator (`EPSG:3857` / `CT_Mercator = 7`, sampled directly without `3857 -> lon/lat -> 3857` round-trips). Internal local COG overview IFDs are automatically selected for `--max-zoom` without resolution loss.
-- **Encoding & headers**: Lossy WebP (`--format webp --quality 1..100 --webp-method 0..6`, default quality 85 / method 4), `--lossless` WebP, PNG, JPEG, opaque RGB8 fast path, `--center lon,lat[,zoom]` header override, and `go-pmtiles verify`-compliant headers.
+| Dataset | Threads / RAM cap | Cosmotiler CPU | GDAL CPU | Peak RSS (Cosmotiler / GDAL) | Tile counts (Cosmotiler / GDAL) |
+|---|---|---|---|---|---|
+| **Earth** (BMNG 2 km) | 8t / 8 GB | **22.6 s** | 58.0 s | **188 MiB** / 667 MiB | 5,461 / 5,461 tiles |
+| **Moon** (WAC 400 m, 8 panels) | 8t / 8 GB | **20.1 s** | 46.2 s | 1.98 GiB / 765 MiB | 3,109 / 1,595\* tiles |
+| **Mars** (HRSC Float32 RGB) | 8t / 8 GB | **22.2 s** | 59.3 s | 892 MiB / 686 MiB | 5,461 / 5,461 tiles |
+
+- Measured at `78d76a7` with `cosmotiler imagery ... --projection mercator --min-zoom 0 --max-zoom 6 --tile-size 256 --format webp --quality 82 --webp-method 2 --resampling bilinear`.
+- \*Moon PDS panels span `[180..360]` eastern longitude; Cosmotiler normalizes them into `[-180..0]` automatically (writing all 3,109 global tiles), whereas `gdalwarp` without manual longitude wrapping drops the eastern hemisphere (1,595 tiles).
+- **Bounded-memory mode (`--spill-memory`)**: Inputs whose uncompressed RGBA exceeds 2 GiB (or any run given `--spill-memory SIZE`) stream GeoTIFF chunks through an LRU cache and depth-first quadtree pyramid instead of decoding whole files into RAM (e.g. 8-panel Moon WAC at 512×512 q=82 m=2, 4t / 8 GB cap: **24.8 s** at **448 MiB** peak RSS; in-memory: **15.6 s** at 1.54 GiB).
+- **CRS & COG support**: Geographic (`EPSG:4326`), Projected Equirectangular (`CT_Equirectangular = 17` on Earth, Moon, Mars, or embedded GeoKey ellipsoids), and Projected Web Mercator (`EPSG:3857` / `CT_Mercator = 7`, sampled directly without `3857 -> lon/lat -> 3857` round-trips), with automatic local COG internal overview IFD selection for `--max-zoom`.
 
 </details>
 
-### Raster (HEALPix / EqualTiles): Planetary Benchmarks
+### Raster (HEALPix / EqualTiles): Cosmotiler (WebP q=82, 256×256, Norder 0-5)
 
-EqualTiles (`--projection healpix`, 12 equal-area HEALPix faces, `face0.pmtiles`–`face11.pmtiles` + `index.json`, 16 threads, 256×256 lossless WebP, bilinear):
+Same three datasets, same 8 threads / 8 GB cap, same `256×256` WebP quality 82 and bilinear resampling, written as 12 equal-area HEALPix faces (`face0.pmtiles`–`face11.pmtiles` + `index.json`, reproduced by [`scripts/bench_raster.sh`](scripts/bench_raster.sh)):
 
-| Body / Dataset | Resolution | Level (Norder) | Faces / Tiles | Output | Time | Peak RSS |
-|---|---|---|---|---|---|---|
-| **Moon**: NASA LRO LROC WAC Hapke 400m (8 GeoTIFFs) | 291 Mpx (8 × 6,841 × 5,321) | Norder 0-5 | 12 faces / 15,612 tiles | 1.12 GB | **7.98 s** (0.29 s decode, 7.59 s tile) | 5.0 GB |
-| **Mars**: ESA/DLR HRSC Global Color (Float32 RGB) | 56.9 Mpx (10,670 × 5,335) | Norder 0-5 | 12 faces / 16,380 tiles | 390 MB | **7.50 s** (0.78 s decode, 6.70 s tile) | 4.1 GB |
+| Dataset | Faces / Tiles | Time | CPU | Peak RSS | Output |
+|---|---|---|---|---|---|
+| **Earth**: NASA Blue Marble 2 km (14.6 Mpx, 1 GeoTIFF) | 12 faces / 16,380 tiles | **28.5 s** | 3 min 32 s | 242 MiB | 22.7 MB |
+| **Moon**: NASA LRO LROC WAC 400 m (291 Mpx, 8 GeoTIFFs) | 12 faces / 15,612 tiles | **15.4 s** | 1 min 44 s | 1.73 GiB | 100 MB |
+| **Mars**: ESA/DLR HRSC Global Color (56.9 Mpx, Float32 RGB) | 12 faces / 16,380 tiles | **12.7 s** | 1 min 28 s | 890 MiB | 10.9 MB |
 
 <details>
 <summary>More vector benchmarks (Monaco, Kentucky, Superior, Kanto, US, HEALPix Planet)</summary>
