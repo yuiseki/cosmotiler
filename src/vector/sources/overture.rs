@@ -1,6 +1,7 @@
 //! Reading Overture Maps: a folder of its GeoParquet files as a release has them
 //! (`theme=base/type=water/*.parquet`), each row given to the schema ([`Schema::overture`]) with
-//! its columns, nested ones too, and its geometry (WKB).
+//! its columns, nested ones too, and its geometry (WKB). One file of several types is read too,
+//! by its `type` column, as Protomaps' `download-overture.sh` makes one with DuckDB.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use parquet::record::Field;
 use parquet::schema::types::Type;
 use rayon::prelude::*;
 
-use crate::schema::{Draw, Props, PropsInterner, PropsTable, Schema};
+use crate::schema::{Class, Draw, Props, PropsInterner, PropsTable, Schema};
 use crate::spill::Spill;
 use crate::vector::geom::{Feature, Geom, Pt, area_world};
 use crate::vector::sources::osm::{BlockOut, cut_features, intern_and_spill};
@@ -21,10 +22,13 @@ use crate::vector::sources::osm::{BlockOut, cut_features, intern_and_spill};
 /// The columns that are not attributes: the geometry, and the box that finds it.
 const GEOMETRY: &str = "geometry";
 const BBOX: &str = "bbox";
+/// What the folders of a release say, as columns.
+const THEME: &str = "theme";
+const TYPE: &str = "type";
 
 /// One row: what a schema makes features of.
 pub struct Record<'a> {
-    /// The type its file is of (`water`, `segment`, ...).
+    /// Its type (`water`, `segment`, ...).
     pub kind: &'a str,
     /// The columns but the geometry and its box, in the file's order, those without a value too.
     pub columns: &'a [(String, Field)],
@@ -34,6 +38,10 @@ pub struct Record<'a> {
     /// area, 0 for a point (Planetiler's size of a source feature).
     pub size: f64,
 }
+
+/// A feature a schema makes of a row: its class and, for a line of which it is only a part, from
+/// where to where, as fractions of the length.
+pub type Part = (Class, Option<[f64; 2]>);
 
 impl Record<'_> {
     /// A column's value; none if it has none.
@@ -172,11 +180,11 @@ fn java_double(v: f64) -> String {
     }
 }
 
-/// A file of a release, and the type it is of.
+/// A file, and the type it is of when its path says it; else each row's `type` does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Source {
     pub path: PathBuf,
-    pub kind: String,
+    pub kind: Option<String>,
 }
 
 /// Whether a path is read as Overture Maps: a folder, or one file of Parquet.
@@ -185,7 +193,7 @@ pub fn is_overture_path(path: &Path) -> bool {
 }
 
 /// The Parquet files under `path` in the order of their names, each with the type its path says
-/// (`type=water`). Files of no type are not Overture's: an error when none is.
+/// (`type=water`), if it does; an error when there are none.
 pub fn sources(path: &Path) -> Result<Vec<Source>> {
     fn walk(p: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         if p.is_dir() {
@@ -202,9 +210,9 @@ pub fn sources(path: &Path) -> Result<Vec<Source>> {
     files.sort();
     let out: Vec<Source> = files
         .into_iter()
-        .filter_map(|path| {
-            let kind = path.iter().rev().find_map(|c| c.to_str()?.strip_prefix("type="))?.to_string();
-            Some(Source { path, kind })
+        .map(|path| {
+            let kind = path.iter().rev().find_map(|c| c.to_str()?.strip_prefix("type=")).map(str::to_string);
+            Source { path, kind }
         })
         .collect();
     if out.is_empty() {
@@ -227,8 +235,8 @@ fn open(path: &Path) -> Result<SerializedFileReader<File>> {
 }
 
 /// Read every file under `path` and cut what the schema makes of its rows into tile pieces of
-/// zoom `min` to `max`, spilled to `out`.
-pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, path: &Path, min: u8, max: u8, out: &mut Spill) -> Result<(PropsTable, Stats)> {
+/// zoom `min` to `max`, spilled to `out`, after `extra`, features from elsewhere (Natural Earth).
+pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, path: &Path, min: u8, max: u8, extra: Vec<Feature>, out: &mut Spill) -> Result<(PropsTable, Stats)> {
     let sources = sources(path)?;
     let mut groups: Vec<(&Source, usize)> = vec![];
     let mut unknown = std::collections::BTreeSet::new();
@@ -236,13 +244,31 @@ pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProject
         let file = open(&s.path)?;
         groups.extend((0..file.num_row_groups()).map(|g| (s, g)));
         let columns = file.metadata().file_metadata().schema().get_fields();
-        unknown.extend(columns.iter().map(|c| c.name()).filter(|n| ![GEOMETRY, BBOX].contains(n) && key(n).is_none()).map(|n| format!("{}.{n}", s.kind)));
+        if s.kind.is_none() && !columns.iter().any(|c| c.name() == TYPE) {
+            bail!("{}: not Overture Maps: neither a folder of its path (type=water) nor a column `{TYPE}` says of what type it is", s.path.display());
+        }
+        let known = |n: &str| [GEOMETRY, BBOX, THEME, TYPE].contains(&n) || key(n).is_some();
+        unknown.extend(columns.iter().map(|c| c.name()).filter(|n| !known(n)).map(|n| s.kind.as_ref().map_or(n.to_string(), |k| format!("{k}.{n}"))));
     }
     if !unknown.is_empty() {
         eprintln!("warning: columns Cosmotiler does not know are left out: {}", unknown.into_iter().collect::<Vec<_>>().join(", "));
     }
     let mut stats = Stats { files: sources.len(), ..Default::default() };
     let mut interner = PropsInterner::default();
+    let cut = |fs: &[Feature]| -> Vec<BlockOut> {
+        fs.par_chunks(512)
+            .map(|fs| {
+                let mut o = BlockOut::default();
+                cut_features(schema, proj, fs, min, max, &mut o);
+                o
+            })
+            .collect()
+    };
+    for o in cut(&extra) {
+        stats.across_faces += o.across_faces;
+        intern_and_spill(&mut interner, o.pieces, o.props, out)?;
+    }
+    drop(extra);
     // As many row groups at a time as there are threads, added in the files' order: the same
     // input gives the same tiles.
     for window in groups.chunks(rayon::current_num_threads().max(1)) {
@@ -250,15 +276,7 @@ pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProject
             .par_iter()
             .map(|(s, g)| {
                 let (features, rows) = read_group(schema, s, *g).with_context(|| format!("in {}, row group {g}", s.path.display()))?;
-                let outs = features
-                    .par_chunks(512)
-                    .map(|fs| {
-                        let mut o = BlockOut::default();
-                        cut_features(schema, proj, fs, min, max, &mut o);
-                        o
-                    })
-                    .collect();
-                Ok((outs, rows))
+                Ok((cut(&features), rows))
             })
             .collect::<Result<_>>()?;
         for (outs, rows) in read {
@@ -288,18 +306,56 @@ fn read_group(schema: &dyn Schema, s: &Source, g: usize) -> Result<(Vec<Feature>
         let Some(at) = columns.iter().position(|(n, _)| n == GEOMETRY) else { bail!("no column `{GEOMETRY}`") };
         let Field::Bytes(wkb) = columns.remove(at).1 else { continue };
         let geoms = crate::vector::sources::gpkg::wkb(wkb.data())?;
+        let own = columns.iter().position(|(n, _)| n == TYPE).map(|at| columns.remove(at).1);
+        columns.retain(|(n, _)| n != THEME);
+        let Some(kind) = s.kind.as_deref().or(own.as_ref().and_then(as_str)) else { continue };
         let (draw, size) = match geoms.first() {
             None => continue,
             Some(Geom::Point(_)) => (Draw::Point, 0.0),
             Some(Geom::Line(_)) => (Draw::Line, geoms.iter().map(|g| if let Geom::Line(l) = g { length_world(l) } else { 0.0 }).sum()),
             Some(Geom::Area(ps)) => (Draw::Polygon, area_world(ps).sqrt()),
         };
-        let made = schema.overture(&Record { kind: &s.kind, columns: &columns, draw, size });
-        for (class, _) in made {
-            out.extend(geoms.iter().map(|g| Feature { class: class.clone(), geom: g.clone() }));
+        let made = schema.overture(&Record { kind, columns: &columns, draw, size });
+        for (class, part) in made {
+            out.extend(geoms.iter().filter_map(|g| {
+                let geom = match (part, g) {
+                    (Some([a, b]), Geom::Line(l)) => Geom::Line(part_of_line(l, a, b)?),
+                    _ => g.clone(),
+                };
+                Some(Feature { class: class.clone(), geom })
+            }));
         }
     }
     Ok((out, rows))
+}
+
+/// A line from `a` to `b`, fractions of its length in degrees (as Protomaps, with JTS, measures
+/// it); none when nothing of it is between them.
+fn part_of_line(l: &[Pt], a: f64, b: f64) -> Option<Vec<Pt>> {
+    let step = |w: &[Pt]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    let total: f64 = l.windows(2).map(step).sum();
+    let (from, to) = (a.max(0.0) * total, b.min(1.0) * total);
+    let mut out: Vec<Pt> = vec![];
+    let mut add = |p: Pt| {
+        if out.last() != Some(&p) {
+            out.push(p);
+        }
+    };
+    let mut at = 0.0;
+    for w in l.windows(2) {
+        let len = step(w);
+        let (s, e) = (from.max(at), if b >= 1.0 { at + len } else { to.min(at + len) });
+        if len > 0.0 && s < e {
+            let on = |d: f64| {
+                let t = (d - at) / len;
+                [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]
+            };
+            add(if s <= at { w[0] } else { on(s) });
+            add(if e >= at + len { w[1] } else { on(e) });
+        }
+        at += len;
+    }
+    (out.len() >= 2).then_some(out)
 }
 
 /// A line's length in Web Mercator, the world being 1 by 1.
@@ -352,6 +408,17 @@ mod tests {
         for (v, s) in [(1.0, "1.0"), (0.0, "0.0"), (0.77, "0.77"), (0.001, "0.001"), (0.0001, "1.0E-4"), (0.00012, "1.2E-4"), (12345678.0, "1.2345678E7"), (9999999.0, "9999999.0"), (-2.5, "-2.5")] {
             assert_eq!(java_double(v), s);
         }
+    }
+
+    #[test]
+    fn a_part_of_a_line_keeps_the_points_between() {
+        let l = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 4.0]];
+        assert_eq!(part_of_line(&l, 0.0, 1.0).unwrap(), l);
+        assert_eq!(part_of_line(&l, 0.1, 0.5).unwrap(), [[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 1.5]]);
+        assert_eq!(part_of_line(&l, 0.0, 0.2).unwrap(), l[..2]);
+        assert_eq!(part_of_line(&l, 0.6, 1.0).unwrap(), [[1.0, 2.0], [1.0, 4.0]]);
+        assert_eq!(part_of_line(&l, 0.5, 0.5), None);
+        assert_eq!(part_of_line(&[[1.0, 1.0], [1.0, 1.0]], 0.0, 0.5), None);
     }
 
     #[test]

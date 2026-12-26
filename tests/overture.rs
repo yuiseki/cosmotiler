@@ -18,7 +18,7 @@ fn tiles(max: u8) -> BTreeMap<(&'static str, u8), Vec<Props>> {
     let dir = tempfile::tempdir().unwrap();
     let s = schema::by_name("overture").unwrap();
     let mut spill = Spill::create(dir.path()).unwrap();
-    let (props, st) = overture::read(s, &WebMercator, Path::new(MONACO), 0, max, &mut spill).unwrap();
+    let (props, st) = overture::read(s, &WebMercator, Path::new(MONACO), 0, max, vec![], &mut spill).unwrap();
     assert_eq!(st.files, 15);
     let mut out: BTreeMap<_, Vec<Props>> = BTreeMap::new();
     for b in spill.finish().unwrap().iter() {
@@ -96,7 +96,7 @@ fn the_command_reads_a_folder_as_overture_maps() {
     assert!(run(MONACO, &again, &[]).status.success());
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&again).unwrap());
 
-    for (input, schema, says) in [(MONACO, "shortbread", "--schema overture"), ("tests/fixtures/shortbread-town.osm.pbf", "overture", "--schema shortbread"), ("tests/fixtures/gpkg", "overture", "type=water")] {
+    for (input, schema, says) in [(MONACO, "shortbread", "--schema protomaps or overture"), ("tests/fixtures/shortbread-town.osm.pbf", "overture", "--schema shortbread"), ("tests/fixtures/gpkg", "overture", "type=water")] {
         let o = run(input, &out, &["--schema", schema]);
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(says), "{input}: {err}");

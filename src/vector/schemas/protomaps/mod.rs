@@ -16,7 +16,10 @@
 //! Each kind of feature has the profile's buffer around the tile ([`buffer_px`]), and the layers
 //! are post-processed as the profile's `postProcess` does ([`Schema::tile`]).
 //!
-//! Not here: Overture Maps as a source, the `pgf:` encodings of Devanagari names, and the
+//! Overture Maps is read too, in place of OpenStreetMap, land cover and water polygons, by the
+//! rules the profile has for it ([`overture`]).
+//!
+//! Not here: the `pgf:` encodings of Devanagari names, and the
 //! `ref:*` attributes of places (any key that starts with `ref:`, where attribute keys here are
 //! a fixed table; `ref` itself is written).
 
@@ -28,6 +31,7 @@ mod landcover;
 mod landuse;
 pub mod names;
 pub mod natural_earth;
+mod overture;
 mod places;
 mod pois;
 mod roads;
@@ -357,6 +361,12 @@ impl Schema for Protomaps {
             each(t, Shape { line: false, point: false, ..shape }, &[], &self.cx(), &mut out);
         }
         out
+    }
+    fn reads_overture(&self) -> bool {
+        true
+    }
+    fn overture(&self, r: &crate::vector::sources::overture::Record<'_>) -> Vec<crate::vector::sources::overture::Part> {
+        overture::make(r, &self.cx())
     }
     fn natural_earth_as_gpkg(&self) -> bool {
         true

@@ -279,12 +279,17 @@ pub trait Schema: Sync {
     /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
     /// read as areas (which are then not assembled).
     fn relation(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
+    /// Whether the schema reads OpenStreetMap.
+    fn reads_osm(&self) -> bool {
+        true
+    }
     /// Whether the schema reads Overture Maps, given to [`Schema::overture`].
     fn reads_overture(&self) -> bool {
         false
     }
-    /// What a row of Overture Maps gives; its features are drawn as its geometry is.
-    fn overture(&self, record: &crate::vector::sources::overture::Record<'_>) -> Made {
+    /// What a row of Overture Maps gives; its features are drawn as its geometry is, or as a part
+    /// of its line.
+    fn overture(&self, record: &crate::vector::sources::overture::Record<'_>) -> Vec<crate::vector::sources::overture::Part> {
         let _ = record;
         vec![]
     }

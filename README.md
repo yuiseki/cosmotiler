@@ -84,7 +84,7 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 
 > [!NOTE]
 > Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.997-1.016x of the parts and 1.000-1.002x of the line length, and both archives hold the same tiles.
-> Not implemented: Overture Maps as a source, `pgf:` encodings of Devanagari names, `ref:*` attributes of places.
+> Not implemented: `pgf:` encodings of Devanagari names, `ref:*` attributes of places.
 
 ### Raster: Earth, Moon, and Mars (16 threads, WebP, 256×256, bilinear)
 
@@ -129,6 +129,8 @@ cargo build --release
 
 # Overture Maps: a folder of its files as a release lays them out (theme=base/type=water/*.parquet, ...)
 ./target/release/cosmotiler vector overture/ out/overture.pmtiles --min-zoom 0
+# ... or as a Protomaps basemap, for its styles
+./target/release/cosmotiler vector overture/ out/basemap.pmtiles --schema protomaps --download --bounds 7.40,43.72,7.45,43.76 --min-zoom 0 --max-zoom 15
 
 # Vector (HEALPix multi-face bundle)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
@@ -151,7 +153,8 @@ cargo build --release
 
 - **Zoom range**: Vector tiles default to `4..=14` (up to `--max-zoom 16`). `--min-order` / `--max-order` are aliases for `--min-zoom` / `--max-zoom`.
 - **GeoJSON / GeoJSONSeq**: Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization), `name`/`NAME`, `ref`, `min_order`, and `max_order` map into schema layers (override with `--layer` / `--kind`).
-- **Overture Maps**: A folder is read as Overture Maps, with the `overture` schema. Give one theme's folder (`overture/theme=buildings`) for that theme alone. Files are read from disk; downloading a release is not implemented.
+- **Overture Maps**: A folder is read as Overture Maps, with the `overture` schema unless `--schema protomaps` is given. Give one theme's folder (`overture/theme=buildings`) for that theme alone. One `.parquet` file with a `type` column, as Protomaps' `download-overture.sh` makes, is read too. Files are read from disk; downloading a release is not implemented.
+- **`--bounds W,S,E,N`**: For Overture Maps, the box of the map in degrees: only tiles that meet it are written (Web Mercator), and only what of Natural Earth meets it is read. Without it, Natural Earth is drawn for the whole world.
 - **`--cache DIR`**: Scratch directory for disk-backed stores (use a fast SSD; default `$XDG_CACHE_HOME/cosmotiler` or `~/.cache/cosmotiler`).
 - **`--download`**: Fetches what the schema reads beside OpenStreetMap (Natural Earth, water polygons, lake centerlines, land cover, QRank) from the addresses Planetiler's profiles use. A file that is already there is used, however old: delete it to get a new one. An interrupted download resumes. An option given by hand, or `none`, comes first: `--download --water-polygons none` skips that 0.8 GB file.
 - **`--sources DIR`**: Where `--download` keeps the files (default `sources` under `--cache`). The names are Planetiler's, so its own `data/sources` works too.
@@ -180,7 +183,7 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 <summary>Schema details (OpenMapTiles & Protomaps sources and post-processing)</summary>
 
 - **OpenMapTiles**: Draws zooms 0-5 from Natural Earth (`--natural-earth DIR` with the 22 `ne_*.zip` files, read directly in pure Rust; `--natural-earth none` skips it) and ranks countries, states, and cities. Only records overlapping the PBF header bounds are read. Lines and polygons are merged as in Planetiler's profile (`postProcess` of each layer), `water_name` follows lake centerlines with `--lake-centerlines`, and motorway junctions are in `transportation_name`. Close to Planetiler's OpenMapTiles output, not identical: rivers are not yet merged by their relations at zooms 6-8 (see the benchmark note above).
-- **Protomaps**: Port of `protomaps/basemaps` 4.15.2 (BSD-3-Clause). Reads `--natural-earth natural_earth_vector.gpkg[.zip]`, `--landcover daylight-landcover.gpkg`, and `--qrank qrank.csv.gz` via Cosmotiler's pure-Rust GeoPackage reader (`src/vector/sources/gpkg.rs`); pass `none` to omit any source. With `--water-polygons`, the sea is the planet's and the land is what it leaves of the extract's box (`coast::land_from_water`). Post-processing includes `LoopLineMerger` (`linemerge.rs`), `LinkSimplify` (drops off-ramps below z12), and `mergeNearbyPolygons` via `i_overlay` (`polymerge.rs`). Every layer is within 0.997-1.016x of the parts of Planetiler's Protomaps output on Japan (see the benchmark note above; Overture Maps, Devanagari `pgf:` encodings, and `ref:*` place attributes are not implemented).
+- **Protomaps**: Port of `protomaps/basemaps` 4.15.2 (BSD-3-Clause). Reads `--natural-earth natural_earth_vector.gpkg[.zip]`, `--landcover daylight-landcover.gpkg`, and `--qrank qrank.csv.gz` via Cosmotiler's pure-Rust GeoPackage reader (`src/vector/sources/gpkg.rs`); pass `none` to omit any source. With `--water-polygons`, the sea is the planet's and the land is what it leaves of the extract's box (`coast::land_from_water`). Post-processing includes `LoopLineMerger` (`linemerge.rs`), `LinkSimplify` (drops off-ramps below z12), and `mergeNearbyPolygons` via `i_overlay` (`polymerge.rs`). Every layer is within 0.997-1.016x of the parts of Planetiler's Protomaps output on Japan (see the benchmark note above; Devanagari `pgf:` encodings and `ref:*` place attributes are not implemented). Overture Maps is drawn by the profile's own rules for it (experimental there): no `transit`, boundaries from Natural Earth below zoom 6 only, no country, region or village labels, and buildings without heights. On Monaco (release 2026-12-16.0) every POI agrees with the profile's tiles, areas are within 1% (buildings at zoom 11 within 2%), and line lengths are within 0.2% from zoom 10; up to zoom 9 more of the double carriageways under a pixel are kept.
 - **Overture**: Port of the profiles Overture makes its own tiles with (`overture-tiles` at a7fd2e8, MIT): a layer for each type, every column an attribute, nested ones as JSON text. One archive holds all themes. On Monaco (release 2026-12-16.0) the attribute values agree with the profiles' tiles at every zoom, but for a few features too small to see; ponds and islands under a sixteenth of a pixel are left out, and features with the same attributes in a tile are written as one.
 - **Inspection tool**: [vt-optimizer](https://github.com/unvt/vt-optimizer-rs) 0.7.0 or newer: `vt-optimizer layer-stats <a.pmtiles> <b.pmtiles> [--parts|--length|--area] [--keys kind]` compares MLT and MVT archives by layer, zoom, and attribute value: parts, line length, or polygon area inside the tile.
 

@@ -6,8 +6,9 @@
 use super::landuse::{NPS_OPERATORS, PROTECTION_TITLES};
 use super::names::set_names;
 use super::{Ctx, ONE_PX, class, is, layer, parse_double, v};
-use crate::vector::props::{Props, TileProps};
+use crate::vector::props::{Props, TileProps, Val};
 use crate::vector::schema::{Draw, Made, Shape};
+use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child};
 use crate::vector::tiler::TileFeature;
 
 const USFS: [&str; 8] = [
@@ -320,16 +321,47 @@ fn elevation(s: Option<&str>) -> Option<i64> {
     Some(f.round() as i64)
 }
 
+/// The zoom QRank places something at, if it does.
+fn qranked(kind: &str, wikidata: Option<&str>, cx: &Ctx<'_>) -> Option<i64> {
+    let rank = cx.qrank?.get_osm(wikidata?);
+    qrank_grading(kind).iter().find(|(_, at)| rank >= *at).map(|(z, _)| *z)
+}
+
+/// A place of Overture Maps, but those it is not sure enough of. Its kind is its category, few of
+/// which are named as OpenStreetMap has them. The profile looks for the name where OpenStreetMap
+/// has it: all of these count as unnamed for their zoom.
+pub fn overture(r: &Record<'_>, name: Option<&str>, cx: &Ctx<'_>) -> Option<Part> {
+    let category = r.str("basic_category")?;
+    let kind = match category {
+        "accommodation" if r.get("categories").and_then(|c| child(c, "primary")).and_then(as_str) == Some("hostel") => "hostel",
+        "airport" => "aerodrome",
+        "college_university" => "college",
+        "grocery_store" => "supermarket",
+        "sport_stadium" => "stadium",
+        "place_of_learning" | "middle_school" => "school",
+        other => other,
+    };
+    let confidence = r.get("confidence").and_then(as_f64).unwrap_or(0.0);
+    if confidence < 0.65 {
+        return None;
+    }
+    let min = qranked(kind, r.str("wikidata"), cx).unwrap_or_else(|| point_zoom(kind, &[]));
+    let mut p = Props::new().with("kind", kind).with("min_zoom", min + 1);
+    if let Some(n) = name {
+        p.set("name", n, 0);
+    }
+    p.set("_sort", (confidence * 100.0) as i64 - min * 1000, 0);
+    p.set("_grid", false, 0);
+    Some((class("pois", p, min.clamp(0, 15) as u8, 15, &ONE_PX), None))
+}
+
 pub fn make(t: &[(&str, &str)], s: Shape, cx: &Ctx<'_>, out: &mut Made) {
     let named_polygon = s.polygon && v(t, "name").is_some();
     if !s.point && !named_polygon {
         return;
     }
     let (Some(kind), detail) = kind(t) else { return };
-    let qranked = v(t, "wikidata")
-        .and_then(|w| cx.qrank.map(|q| q.get_osm(w)))
-        .and_then(|rank| qrank_grading(kind).iter().find(|(_, at)| rank >= *at).map(|(z, _)| *z));
-    let min = match qranked {
+    let min = match qranked(kind, v(t, "wikidata"), cx) {
         Some(z) => z,
         None if named_polygon => {
             let area = s.bbox_world / WORLD_AREA_70_M2;
@@ -366,8 +398,15 @@ pub fn make(t: &[(&str, &str)], s: Shape, cx: &Ctx<'_>, out: &mut Made) {
     out.push((class("pois", p, min.clamp(0, 15) as u8, 15, &ONE_PX), draw));
 }
 
-/// One POI per 8-pixel cell up to zoom 14, the earliest first.
-pub fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
+/// One POI per 8-pixel cell up to zoom 14, the earliest first. Those of Overture Maps are all
+/// kept, in that order.
+pub fn tile(zoom: u8, mut features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
+    let l = layer("pois");
+    let ungridded = |f: &TileFeature, props: &TileProps<'_>| f.layer == l && matches!(props.get(f.props).get("_grid"), Some(Val::Bool(false)));
+    if features.iter().any(|f| ungridded(f, props)) {
+        features.sort_by_cached_key(|f| (f.layer, if f.layer == l { -props.get(f.props).int("_sort").unwrap_or(0) } else { 0 }));
+        return features;
+    }
     if zoom > 14 {
         return features;
     }

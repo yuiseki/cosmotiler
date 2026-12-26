@@ -9,7 +9,7 @@
 use parquet::record::Field;
 
 use crate::vector::schema::{Class, Draw, Made, Props, Schema, Shape, TileProps, layer_index};
-use crate::vector::sources::overture::{Record, as_f64, as_str, child, items, key, set, zoom_for_size};
+use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, items, key, set, zoom_for_size};
 use crate::vector::tiler::TileFeature;
 
 /// The types, by theme.
@@ -95,10 +95,13 @@ impl Schema for Overture {
         }
         features
     }
+    fn reads_osm(&self) -> bool {
+        false
+    }
     fn reads_overture(&self) -> bool {
         true
     }
-    fn overture(&self, r: &Record<'_>) -> Made {
+    fn overture(&self, r: &Record<'_>) -> Vec<Part> {
         let Some(layer) = layer_index(self, r.kind) else { return vec![] };
         let subtype = r.str("subtype").unwrap_or("");
         let point = r.draw == Draw::Point;
@@ -194,6 +197,6 @@ impl Schema for Overture {
             _ => (14, 14),
         };
         full_tags(r, &mut p, always);
-        vec![(Class { layer, props: p, min, max, min_px }, r.draw)]
+        vec![(Class { layer, props: p, min, max, min_px }, None)]
     }
 }
