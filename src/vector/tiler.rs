@@ -45,7 +45,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
-use mlt_core::{GeometryType, LayerWriter, PropKind};
+use mlt_core::{FeatureWriter, GeometryType, LayerWriter, PropKind};
 
 use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
@@ -232,6 +232,41 @@ pub enum TileGeom {
     Point([i32; 2]),
     Lines(Vec<Vec<[i32; 2]>>),
     Polygons(Vec<Vec<Vec<[i32; 2]>>>),
+}
+
+impl TileGeom {
+    pub fn geometry_type(&self) -> GeometryType {
+        match self {
+            Self::Point(_) => GeometryType::Point,
+            Self::Lines(lines) if lines.len() == 1 => GeometryType::LineString,
+            Self::Lines(_) => GeometryType::MultiLineString,
+            Self::Polygons(polygons) if polygons.len() == 1 => GeometryType::Polygon,
+            Self::Polygons(_) => GeometryType::MultiPolygon,
+        }
+    }
+
+    pub fn write_geometry(&self, writer: &mut FeatureWriter<'_, '_>) -> Result<()> {
+        let coord = |v: &[i32; 2]| Coord { x: v[0], y: v[1] };
+        match self {
+            Self::Point(point) => {
+                writer.points([coord(point)])?;
+            }
+            Self::Lines(lines) => {
+                for line in lines {
+                    writer.line(line.iter().map(coord))?;
+                }
+            }
+            Self::Polygons(polygons) => {
+                for rings in polygons {
+                    writer.exterior_ring(rings[0].iter().map(coord))?;
+                    for hole in &rings[1..] {
+                        writer.hole(hole.iter().map(coord))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1215,7 +1250,7 @@ pub enum MltProfile {
 }
 
 impl MltProfile {
-    fn config(self) -> EncoderConfig {
+    pub fn config(self) -> EncoderConfig {
         match self {
             MltProfile::Web => EncoderConfig::from_profile(Profile::Web(Network::Cellular4G)),
             MltProfile::Fast => EncoderConfig::from_profile(Profile::FastEncoding),
@@ -1297,33 +1332,8 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
         }
         for f in slice {
             let p = props.props_ref(f.props);
-            let gt = match &f.geom {
-                TileGeom::Point(_) => GeometryType::Point,
-                TileGeom::Lines(l) if l.len() == 1 => GeometryType::LineString,
-                TileGeom::Lines(_) => GeometryType::MultiLineString,
-                TileGeom::Polygons(p) if p.len() == 1 => GeometryType::Polygon,
-                TileGeom::Polygons(_) => GeometryType::MultiPolygon,
-            };
-            let mut fw = w.feature(gt);
-            let c = |v: &[i32; 2]| Coord { x: v[0], y: v[1] };
-            match &f.geom {
-                TileGeom::Point(v) => {
-                    fw.points([c(v)])?;
-                }
-                TileGeom::Lines(ls) => {
-                    for l in ls {
-                        fw.line(l.iter().map(c))?;
-                    }
-                }
-                TileGeom::Polygons(ps) => {
-                    for rings in ps {
-                        fw.exterior_ring(rings[0].iter().map(c))?;
-                        for h in &rings[1..] {
-                            fw.hole(h.iter().map(c))?;
-                        }
-                    }
-                }
-            }
+            let mut fw = w.feature(f.geom.geometry_type());
+            f.geom.write_geometry(&mut fw)?;
             if any_key {
                 for a in &p.attrs {
                     let idx = key_id(a.key) as usize;
