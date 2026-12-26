@@ -2,6 +2,7 @@
 //! built for performance across pluggable tile projections (Web Mercator XYZ, HEALPix, and more).
 
 pub mod core;
+pub mod download;
 pub mod raster;
 pub mod vector;
 

@@ -122,7 +122,8 @@ cargo build --release
 # Vector (default: Web Mercator XYZ .pmtiles, Shortbread schema, MLT + gzip, z4-14)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles [--schema shortbread|openmaptiles|protomaps|equaltiles] [--min-zoom 0] [--max-zoom 14] [--profile]
 
-# Vector with OpenMapTiles or Protomaps external sources
+# Vector with OpenMapTiles or Protomaps external sources: fetched once and kept, or given by hand
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --download --min-zoom 0
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema openmaptiles --natural-earth DIR --water-polygons water_polygons.parquet --lake-centerlines lake_centerline.parquet --min-zoom 0
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.pmtiles --schema protomaps --natural-earth natural_earth_vector.gpkg.zip --landcover daylight-landcover.gpkg --qrank qrank.csv.gz --min-zoom 0 --max-zoom 15
 
@@ -148,6 +149,8 @@ cargo build --release
 - **Zoom range**: Vector tiles default to `4..=14` (up to `--max-zoom 16`). `--min-order` / `--max-order` are aliases for `--min-zoom` / `--max-zoom`.
 - **GeoJSON / GeoJSONSeq**: Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization), `name`/`NAME`, `ref`, `min_order`, and `max_order` map into schema layers (override with `--layer` / `--kind`).
 - **`--cache DIR`**: Scratch directory for disk-backed stores (use a fast SSD; default `$XDG_CACHE_HOME/cosmotiler` or `~/.cache/cosmotiler`).
+- **`--download`**: Fetches what the schema reads beside OpenStreetMap (Natural Earth, water polygons, lake centerlines, land cover, QRank) from the addresses Planetiler's profiles use. A file that is already there is used, however old: delete it to get a new one. An interrupted download resumes. An option given by hand, or `none`, comes first: `--download --water-polygons none` skips that 0.8 GB file.
+- **`--sources DIR`**: Where `--download` keeps the files (default `sources` under `--cache`). The names are Planetiler's, so its own `data/sources` works too.
 - **`--spill-memory SIZE`**: Keeps up to `SIZE` (e.g. `40G`) of compact tile pieces in RAM before spilling to bucket files under `--cache`.
 - **`--water-polygons FILE.parquet|none`**: Takes the sea from water polygons (Planetiler's `water_polygons.parquet`, made from the whole planet's coastlines) instead of from the extract's coastlines, which cannot say where the sea ends: land beyond an extract but within its header's bounds has no coastline in the file and would be filled with sea. Only row groups that meet the bounds are read (0.07 s for Japan, 1.5 s for the planet).
 - **`--lake-centerlines FILE.parquet|none`**: OpenMapTiles only. Labels large lakes and bays along their centerlines (Planetiler's `lake_centerline.parquet`, joined to the waters by their OpenStreetMap id) in `water_name`: a line where the lake is long enough for its name, and the point only below the zoom the line starts at. Without it every water has a point. Only row groups that meet the bounds are read (about 10 ms for Japan).

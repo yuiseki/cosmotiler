@@ -112,7 +112,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -146,6 +146,8 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut qrank: Option<String> = None;
     let mut water_polygons: Option<String> = None;
     let mut lake_centerlines: Option<String> = None;
+    let mut download = false;
+    let mut sources: Option<PathBuf> = None;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -161,6 +163,8 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--landcover" => { landcover = Some(args.get(i + 1).context("--landcover FILE.gpkg|none")?.clone()); i += 1; }
             "--water-polygons" => { water_polygons = Some(args.get(i + 1).context("--water-polygons FILE.parquet|none")?.clone()); i += 1; }
             "--lake-centerlines" => { lake_centerlines = Some(args.get(i + 1).context("--lake-centerlines FILE.parquet|none")?.clone()); i += 1; }
+            "--download" => { download = true; }
+            "--sources" => { sources = Some(PathBuf::from(args.get(i + 1).context("--sources DIR")?)); i += 1; }
             "--qrank" => { qrank = Some(args.get(i + 1).context("--qrank qrank.csv.gz|none")?.clone()); i += 1; }
             "--schema" => {
                 let name = args.get(i + 1).context("--schema NAME")?;
@@ -193,13 +197,16 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
     }
     if min > max {
         bail!("--min-zoom {min} is above --max-zoom {max}");
+    }
+    if sources.is_some() && !download {
+        bail!("--sources is the folder --download uses: give --download too");
     }
     let (input, out) = (PathBuf::from(input), PathBuf::from(out));
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), true)?;
@@ -222,6 +229,27 @@ fn run_vector(args: &[String]) -> Result<()> {
     // Shortbread unless asked otherwise, for OpenStreetMap and GeoJSON alike.
     let schema = schema_opt.unwrap_or_else(schemas::default_schema);
     let attribution = attribution_opt.unwrap_or_else(|| if is_geojson { String::new() } else { OSM_ATTRIBUTION.to_string() });
+
+    // What the schema reads and no option names. GeoJSON is read alone.
+    if download && !is_geojson {
+        let src = cosmotiler::download::Sources::new(sources.unwrap_or_else(|| cache.join("sources")));
+        let text = |p: PathBuf| p.into_os_string().into_string().map_err(|p| anyhow::anyhow!("{p:?} is not UTF-8"));
+        if natural_earth.is_none() {
+            natural_earth = src.fetch_natural_earth(schema)?.map(text).transpose()?;
+        }
+        if landcover.is_none() && schema.reads_landcover() {
+            landcover = Some(text(src.fetch_landcover()?)?);
+        }
+        if qrank.is_none() && schema.reads_qrank() {
+            qrank = Some(text(src.fetch_qrank()?)?);
+        }
+        if lake_centerlines.is_none() && schema.reads_lake_centerlines() {
+            lake_centerlines = Some(text(src.fetch_lake_centerlines()?)?);
+        }
+        if water_polygons.is_none() && schema.ocean().is_some() {
+            water_polygons = Some(text(src.fetch_water_polygons()?)?);
+        }
+    }
 
     let t_total = Instant::now();
     let t = Instant::now();
@@ -254,7 +282,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         let mut ne = match (schema.natural_earth_tables().is_empty(), natural_earth.as_deref()) {
             (true, _) | (false, Some("none")) => vec![],
             (false, None) => bail!(
-                "the {} schema draws low zooms from Natural Earth: give --natural-earth DIR (the folder of its ne_*.zip files: {}) or --natural-earth natural_earth_vector.gpkg (or .gpkg.zip), or --natural-earth none to go without",
+                "the {} schema draws low zooms from Natural Earth: give --natural-earth DIR (the folder of its ne_*.zip files: {}) or --natural-earth natural_earth_vector.gpkg (or .gpkg.zip), --natural-earth none to go without, or --download to fetch it",
                 schema.name(),
                 schema.natural_earth_tables().join(", ")
             ),
@@ -268,7 +296,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         };
         match (schema.reads_landcover(), landcover.as_deref()) {
             (false, _) | (true, Some("none")) => {}
-            (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, or --landcover none to go without", schema.name()),
+            (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, --landcover none to go without, or --download to fetch it", schema.name()),
             (true, Some(path)) => {
                 let t_lc = Instant::now();
                 let (fs, records) = cosmotiler::natural_earth::read_landcover(schema, std::path::Path::new(path), within)?;
@@ -278,7 +306,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         }
         match (schema.reads_qrank(), qrank.as_deref()) {
             (false, _) | (true, Some("none")) => {}
-            (true, None) => bail!("the {} schema ranks POIs by Wikidata's QRank: give --qrank qrank.csv.gz, or --qrank none to go without", schema.name()),
+            (true, None) => bail!("the {} schema ranks POIs by Wikidata's QRank: give --qrank qrank.csv.gz, --qrank none to go without, or --download to fetch it", schema.name()),
             (true, Some(path)) => {
                 let t_q = Instant::now();
                 // The lowest rank the schemas grade by.

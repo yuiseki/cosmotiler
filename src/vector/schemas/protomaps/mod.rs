@@ -358,6 +358,9 @@ impl Schema for Protomaps {
         }
         out
     }
+    fn natural_earth_as_gpkg(&self) -> bool {
+        true
+    }
     fn natural_earth_tables(&self) -> &'static [&'static str] {
         &natural_earth::TABLES
     }

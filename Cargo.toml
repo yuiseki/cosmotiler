@@ -20,6 +20,7 @@ pmtiles = { version = "0.28.1", default-features = false, features = ["write"] }
 rayon = "1.12.0"
 serde_json = "1.0.157"
 tiff = "0.11"
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 webp = { version = "0.3", default-features = false }
 parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
 

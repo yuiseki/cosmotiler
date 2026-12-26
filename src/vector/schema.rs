@@ -229,6 +229,11 @@ pub trait Schema: Sync {
         let _ = relations;
         self.way(tags, shape)
     }
+    /// Whether `--download` takes Natural Earth as its one GeoPackage, as the profile the schema
+    /// follows does, and not as a file for each table.
+    fn natural_earth_as_gpkg(&self) -> bool {
+        false
+    }
     /// The Natural Earth tables the schema reads (`ne_10m_lakes`, ...), none by default.
     fn natural_earth_tables(&self) -> &'static [&'static str] {
         &[]
