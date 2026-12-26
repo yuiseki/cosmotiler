@@ -230,11 +230,83 @@ pub const KEYS: &[&str] = &[
     "_grid",
     "_highway",
     "_few_points",
+    // Overture Maps
+    "id",
+    "names",
+    "@name",
+    "version",
+    "sources",
+    "source_tags",
+    "subtype",
+    "depth",
+    "cartography",
+    "is_intermittent",
+    "is_salt",
+    "is_underground",
+    "num_floors",
+    "num_floors_underground",
+    "min_floor",
+    "facade_color",
+    "facade_material",
+    "roof_material",
+    "roof_shape",
+    "roof_direction",
+    "roof_orientation",
+    "roof_color",
+    "roof_height",
+    "has_parts",
+    "building_id",
+    "@height_source",
+    "@geometry_source",
+    "country",
+    "region",
+    "perspectives",
+    "local_type",
+    "hierarchies",
+    "parent_division_id",
+    "norms",
+    "capital_division_ids",
+    "capital_of_divisions",
+    "@prominence",
+    "is_land",
+    "is_territorial",
+    "division_id",
+    "division_ids",
+    "is_disputed",
+    "confidence",
+    "websites",
+    "emails",
+    "socials",
+    "phones",
+    "brand",
+    "addresses",
+    "categories",
+    "operating_status",
+    "basic_category",
+    "taxonomy",
+    "subclass_rules",
+    "connectors",
+    "road_surface",
+    "road_flags",
+    "rail_flags",
+    "width_rules",
+    "level_rules",
+    "access_restrictions",
+    "speed_limits",
+    "prohibited_transitions",
+    "routes",
+    "destinations",
+    "street",
+    "number",
+    "unit",
+    "postcode",
+    "postal_city",
+    "address_levels",
 ];
 
 /// The position of a key in [`KEYS`].
 #[inline]
-pub fn key_id(key: &str) -> u8 {
+pub fn key_id(key: &str) -> u16 {
     match key {
         "kind" => 0,
         "kind_detail" => 1,
@@ -460,6 +532,77 @@ pub fn key_id(key: &str) -> u8 {
         "_grid" => 221,
         "_highway" => 222,
         "_few_points" => 223,
+        "id" => 224,
+        "names" => 225,
+        "@name" => 226,
+        "version" => 227,
+        "sources" => 228,
+        "source_tags" => 229,
+        "subtype" => 230,
+        "depth" => 231,
+        "cartography" => 232,
+        "is_intermittent" => 233,
+        "is_salt" => 234,
+        "is_underground" => 235,
+        "num_floors" => 236,
+        "num_floors_underground" => 237,
+        "min_floor" => 238,
+        "facade_color" => 239,
+        "facade_material" => 240,
+        "roof_material" => 241,
+        "roof_shape" => 242,
+        "roof_direction" => 243,
+        "roof_orientation" => 244,
+        "roof_color" => 245,
+        "roof_height" => 246,
+        "has_parts" => 247,
+        "building_id" => 248,
+        "@height_source" => 249,
+        "@geometry_source" => 250,
+        "country" => 251,
+        "region" => 252,
+        "perspectives" => 253,
+        "local_type" => 254,
+        "hierarchies" => 255,
+        "parent_division_id" => 256,
+        "norms" => 257,
+        "capital_division_ids" => 258,
+        "capital_of_divisions" => 259,
+        "@prominence" => 260,
+        "is_land" => 261,
+        "is_territorial" => 262,
+        "division_id" => 263,
+        "division_ids" => 264,
+        "is_disputed" => 265,
+        "confidence" => 266,
+        "websites" => 267,
+        "emails" => 268,
+        "socials" => 269,
+        "phones" => 270,
+        "brand" => 271,
+        "addresses" => 272,
+        "categories" => 273,
+        "operating_status" => 274,
+        "basic_category" => 275,
+        "taxonomy" => 276,
+        "subclass_rules" => 277,
+        "connectors" => 278,
+        "road_surface" => 279,
+        "road_flags" => 280,
+        "rail_flags" => 281,
+        "width_rules" => 282,
+        "level_rules" => 283,
+        "access_restrictions" => 284,
+        "speed_limits" => 285,
+        "prohibited_transitions" => 286,
+        "routes" => 287,
+        "destinations" => 288,
+        "street" => 289,
+        "number" => 290,
+        "unit" => 291,
+        "postcode" => 292,
+        "postal_city" => 293,
+        "address_levels" => 294,
         _ => panic!("attribute key {key:?} is not in props::KEYS"),
     }
 }
@@ -609,6 +752,8 @@ const INT: u8 = 1;
 const FALSE: u8 = 2;
 const TRUE: u8 = 3;
 const FLOAT: u8 = 4;
+/// The first key written in two bytes: this one, and what is left.
+const WIDE: u16 = 255;
 
 fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
@@ -635,7 +780,13 @@ fn get_varint(b: &[u8], pos: &mut usize) -> u64 {
 pub fn encode(p: &Props, out: &mut Vec<u8>) {
     put_varint(out, p.attrs.len() as u64);
     for a in &p.attrs {
-        out.push(key_id(a.key));
+        // The keys from the 256th on, which only Overture Maps has, take a second byte.
+        let key = key_id(a.key);
+        if key < WIDE {
+            out.push(key as u8);
+        } else {
+            out.extend_from_slice(&[WIDE as u8, (key - WIDE) as u8]);
+        }
         out.push(a.min);
         match &a.val {
             Val::Str(s) => {
@@ -662,7 +813,12 @@ pub fn decode(b: &[u8]) -> Props {
     let n = get_varint(b, &mut pos) as usize;
     let mut attrs = Vec::with_capacity(n);
     for _ in 0..n {
-        let key = KEYS[b[pos] as usize];
+        let mut key = b[pos] as usize;
+        if key == WIDE as usize {
+            pos += 1;
+            key += b[pos] as usize;
+        }
+        let key = KEYS[key];
         let min = b[pos + 1];
         let ty = b[pos + 2];
         pos += 3;
@@ -691,12 +847,34 @@ pub fn decode(b: &[u8]) -> Props {
     Props { attrs }
 }
 
-/// Deduplicated [`Props`], packed as bytes one after another in a single buffer.
+/// Deduplicated [`Props`], packed as bytes one after another in a single buffer, or in a file of
+/// which the last page only is in `bytes` ([`PropsInterner::on_disk`]).
 #[derive(Default)]
 pub struct PropsTable {
     bytes: Vec<u8>,
-    /// Start of each entry in `bytes`; the entry ends where the next starts.
+    /// Start of each entry in `bytes`; the entry ends where the next starts. On disk, no entry
+    /// goes over the end of a page.
     starts: Vec<u64>,
+    disk: Option<Disk>,
+}
+
+/// The pages of a [`PropsTable`] that are full. What of them is in memory, the kernel can take back.
+struct Disk {
+    file: std::fs::File,
+    page: usize,
+    full: Vec<memmap2::Mmap>,
+}
+
+impl Disk {
+    /// Writes a page, which takes its place in the file whatever its length.
+    fn add(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let at = (self.full.len() * self.page) as u64;
+        self.file.write_all_at(bytes, at)?;
+        // Safety: a file of our own without a name, whose written pages are not changed again.
+        self.full.push(unsafe { memmap2::MmapOptions::new().offset(at).len(bytes.len()).map(&self.file)? });
+        Ok(())
+    }
 }
 
 impl PropsTable {
@@ -708,8 +886,14 @@ impl PropsTable {
         self.starts.is_empty()
     }
 
+    /// The bytes of an entry, on disk with what follows it in its page: entries say themselves
+    /// where they end.
     fn entry(&self, id: u32) -> &[u8] {
         let s = self.starts[id as usize] as usize;
+        if let Some(d) = &self.disk {
+            let page: &[u8] = d.full.get(s / d.page).map_or(&self.bytes, |m| m);
+            return &page[s % d.page..];
+        }
         let e = self.starts.get(id as usize + 1).map_or(self.bytes.len(), |&e| e as usize);
         &self.bytes[s..e]
     }
@@ -770,9 +954,61 @@ pub struct PropsInterner {
     table: PropsTable,
     slots: Vec<u32>,
     scratch: Vec<u8>,
+    /// The low half of each entry's hash, when the table is on disk: so as to read there only what
+    /// is likely the same.
+    hashes: Vec<u32>,
 }
 
+/// How much of a table on disk is in memory before it is written, and at least the length of an
+/// entry.
+const PAGE: usize = 64 << 20;
+
 impl PropsInterner {
+    /// One whose table goes to a file in `dir`: for features by the million that each have
+    /// properties of their own, as those of Overture Maps have.
+    pub fn on_disk(dir: &std::path::Path) -> std::io::Result<PropsInterner> {
+        Self::on_disk_by(dir, PAGE)
+    }
+
+    fn on_disk_by(dir: &std::path::Path, page: usize) -> std::io::Result<PropsInterner> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join("props");
+        let file = std::fs::File::options().create_new(true).read(true).write(true).open(&path)?;
+        // Without a name it goes with the process, however that ends.
+        std::fs::remove_file(&path)?;
+        let table = PropsTable { disk: Some(Disk { file, page, full: vec![] }), ..Default::default() };
+        Ok(PropsInterner { table, ..Default::default() })
+    }
+
+    fn intern_on_disk(&mut self, scratch: &[u8]) -> u32 {
+        let h = hash(scratch);
+        let mask = self.slots.len() - 1;
+        let mut pos = h as usize & mask;
+        loop {
+            let cur = self.slots[pos];
+            if cur == EMPTY_SLOT {
+                break;
+            }
+            // An encoding is never the beginning of another.
+            if self.hashes[cur as usize] == h as u32 && self.table.entry(cur).starts_with(scratch) {
+                return cur;
+            }
+            pos = (pos + 1) & mask;
+        }
+        let id = self.table.len() as u32;
+        let PropsTable { bytes, starts, disk: Some(disk) } = &mut self.table else { unreachable!("a table on disk") };
+        assert!(scratch.len() <= disk.page, "properties of {} bytes", scratch.len());
+        if bytes.len() + scratch.len() > disk.page {
+            disk.add(bytes).expect("writing properties to the cache directory");
+            bytes.clear();
+        }
+        starts.push((disk.full.len() * disk.page + bytes.len()) as u64);
+        bytes.extend_from_slice(scratch);
+        self.hashes.push(h as u32);
+        self.slots[pos] = id;
+        id
+    }
+
     pub fn len(&self) -> usize {
         self.table.len()
     }
@@ -794,7 +1030,11 @@ impl PropsInterner {
         let mask = cap - 1;
         let mut slots = vec![EMPTY_SLOT; cap];
         for id in 0..self.table.len() as u32 {
-            let mut pos = hash(self.table.entry(id)) as usize & mask;
+            let h = match self.hashes.get(id as usize) {
+                Some(&h) => h as usize,
+                None => hash(self.table.entry(id)) as usize,
+            };
+            let mut pos = h & mask;
             while slots[pos] != EMPTY_SLOT {
                 pos = (pos + 1) & mask;
             }
@@ -810,6 +1050,11 @@ impl PropsInterner {
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
         encode(p, &mut scratch);
+        if self.table.disk.is_some() {
+            let id = self.intern_on_disk(&scratch);
+            self.scratch = scratch;
+            return id;
+        }
         let mask = self.slots.len() - 1;
         let mut pos = hash(&scratch) as usize & mask;
         let id = loop {
@@ -884,9 +1129,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_table_on_disk_is_the_one_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        // Pages of 200 bytes, for a few entries each.
+        let mut disk = PropsInterner::on_disk_by(dir.path(), 200).unwrap();
+        let mut memory = PropsInterner::default();
+        // Each twice, far apart, and one the beginning of the other.
+        let all: Vec<Props> = (0..6000i64).map(|i| i % 3000).map(|i| Props::new().with("name", "x".repeat(i as usize % 90)).with_from("rank", i / 90, 3)).collect();
+        for p in &all {
+            assert_eq!(disk.intern(p), memory.intern(p));
+        }
+        let (disk, memory) = (disk.into_table(), memory.into_table());
+        assert_eq!((disk.len(), memory.len()), (3000, 3000));
+        assert!(disk.disk.as_ref().unwrap().full.len() > 500 && disk.bytes.len() <= 200);
+        for (id, p) in all[..3000].iter().enumerate() {
+            assert_eq!(&disk.get(id as u32), p);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn key_id_matches_keys_index() {
         for (i, &k) in KEYS.iter().enumerate() {
             assert_eq!(key_id(k) as usize, i, "key_id({k:?}) mismatch");
         }
+    }
+
+    #[test]
+    fn every_key_is_read_back_as_it_was_written() {
+        let mut p = Props::new();
+        for (i, k) in KEYS.iter().enumerate() {
+            p.set(k, i as i64, (i % 15) as u8);
+        }
+        let mut b = vec![];
+        encode(&p, &mut b);
+        assert_eq!(decode(&b), p);
+        assert!(KEYS.len() < 255 + 256);
     }
 }

@@ -10,6 +10,7 @@ use super::names::{set_names, set_refs};
 use super::{ONE_PX, class, layer, v};
 use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Draw, Made, Shape};
+use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, entries};
 use crate::vector::tiler::TileFeature;
 
 const POP_BREAKS: [i64; 18] =
@@ -51,6 +52,93 @@ fn sort_key(min_zoom: i64, kind_rank: i64, population: i64, name: &str) -> i64 {
     (((a * 13 + b) * 65 + c) * 32 + d) - (1 << 21)
 }
 
+/// (min zoom, max zoom, kind rank) of a place.
+fn zooms(kind: &str, detail: &str, country: Option<&str>, population: i64, has_fallback: bool) -> (i64, i64, i64) {
+    // The zoom rules, the last that matches giving each value.
+    let (mut min, mut max, mut kind_rank) = (12, 15, 99);
+    match kind {
+        "country" => (kind_rank, min, max) = (0, 5, 8),
+        "region" => {
+            (min, max) = (8, 11);
+            if country.is_some_and(|c| REGION_COUNTRIES.contains(&c)) {
+                kind_rank = 1;
+            }
+        }
+        "locality" => {
+            (kind_rank, min, max) = (4, 11, 15);
+            if has_fallback {
+                min = 12;
+            }
+            match detail {
+                "city" => (kind_rank, min) = (2, if has_fallback { 8 } else { 7 }),
+                "town" => (kind_rank, min) = (2, if has_fallback { 9 } else { 7 }),
+                "village" => (kind_rank, min) = (3, if population >= 2000 { 11 } else { 10 }),
+                _ => {}
+            }
+        }
+        "macrohood" => (kind_rank, min) = (10, 10),
+        "neighbourhood" => (kind_rank, min) = (if detail == "suburb" { 9 } else { 11 }, 12),
+        _ => {}
+    }
+    (min, max, kind_rank)
+}
+
+/// (min zoom, max zoom, population rank), those of its Wikidata item first.
+fn ranked(kind: &str, wd: Option<&str>, population: i64, mut min: i64, mut max: i64) -> (i64, i64, i64) {
+    let mut rank = POP_BREAKS.iter().rposition(|b| population >= *b).map_or(0, |i| i as i64 + 1);
+    if let Some((wmin, wmax, wrank)) = wd.and_then(wikidata) {
+        if kind == "country" || kind == "region" {
+            (min, max) = (wmin, wmax);
+        }
+        if kind == "locality" {
+            min = wmin;
+            rank = wrank;
+        }
+    }
+    (min, max, rank)
+}
+
+/// A division of Overture Maps: countries, regions, localities and what they are made of; not
+/// the levels between, which OpenStreetMap has no places for either. Unlike a node, one whose
+/// population is not known keeps 0.
+pub fn overture(r: &Record<'_>, name: &str) -> Option<Part> {
+    let country = r.str("country");
+    let (kind, detail) = match (r.str("subtype")?, r.str("class")) {
+        ("country", _) => ("country", "country"),
+        ("dependency", _) => ("country", "dependency"),
+        ("region", _) if country.is_some_and(|c| REGION_COUNTRIES.contains(&c)) => ("region", "region"),
+        ("locality", class) => ("locality", class.unwrap_or("locality")),
+        ("macrohood", _) => ("macrohood", ""),
+        ("neighborhood" | "microhood", _) => ("neighbourhood", "neighbourhood"),
+        _ => return None,
+    };
+    let population = r.get("population").and_then(as_f64).map_or(0, |p| p as i64);
+    let (min, max, kind_rank) = zooms(kind, detail, country, population, population <= 0);
+    let wd = r.str("wikidata");
+    let (min, max, rank) = ranked(kind, wd, population, min, max);
+    let key = sort_key(min, kind_rank, population, name);
+    let mut p = Props::new()
+        .with("kind", kind)
+        .with("kind_detail", detail)
+        .with("min_zoom", min + 1)
+        .with("population", population)
+        .with("population_rank", rank)
+        .with("sort_key", key)
+        .with("_sort", -key)
+        .with("_grid", true);
+    if let Some(w) = wd {
+        p.set("wikidata", w, 0);
+    }
+    let common: Vec<(String, &str)> = r
+        .get("names")
+        .and_then(|n| child(n, "common"))
+        .map(|c| entries(c).filter_map(|(l, n)| Some((format!("name:{}", as_str(l)?), as_str(n)?))).collect())
+        .unwrap_or_default();
+    let names: Vec<(&str, &str)> = std::iter::once(("name", name)).chain(common.iter().map(|(k, n)| (k.as_str(), *n))).collect();
+    set_names(&mut p, &names, 0);
+    Some((class("places", p, min.clamp(0, 15) as u8, max.clamp(0, 15) as u8, &ONE_PX), None))
+}
+
 pub fn make(t: &[(&str, &str)], s: Shape, out: &mut Made) {
     if !s.point {
         return;
@@ -81,44 +169,10 @@ pub fn make(t: &[(&str, &str)], s: Shape, out: &mut Made) {
         fallback = 0;
     }
     let has_fallback = fallback > 0;
-    // The zoom rules, the last that matches giving each value.
-    let (mut min, mut max, mut kind_rank) = (12, 15, 99);
-    match kind {
-        "country" => (kind_rank, min, max) = (0, 5, 8),
-        "region" => {
-            (min, max) = (8, 11);
-            if country.is_some_and(|c| REGION_COUNTRIES.contains(&c)) {
-                kind_rank = 1;
-            }
-        }
-        "locality" => {
-            (kind_rank, min, max) = (4, 11, 15);
-            if has_fallback {
-                min = 12;
-            }
-            match detail {
-                "city" => (kind_rank, min) = (2, if has_fallback { 8 } else { 7 }),
-                "town" => (kind_rank, min) = (2, if has_fallback { 9 } else { 7 }),
-                "village" => (kind_rank, min) = (3, if population >= 2000 { 11 } else { 10 }),
-                _ => {}
-            }
-        }
-        "macrohood" => (kind_rank, min) = (10, 10),
-        "neighbourhood" => (kind_rank, min) = (if detail == "suburb" { 9 } else { 11 }, 12),
-        _ => {}
-    }
+    let (min, max, kind_rank) = zooms(kind, detail, country, population, has_fallback);
     let population = if population == 0 && has_fallback { fallback } else { population };
-    let mut rank = POP_BREAKS.iter().rposition(|b| population >= *b).map_or(0, |i| i as i64 + 1);
     let wd = v(t, "wikidata");
-    if let Some((wmin, wmax, wrank)) = wd.and_then(wikidata) {
-        if kind == "country" || kind == "region" {
-            (min, max) = (wmin, wmax);
-        }
-        if kind == "locality" {
-            min = wmin;
-            rank = wrank;
-        }
-    }
+    let (min, max, rank) = ranked(kind, wd, population, min, max);
     let mut p = Props::new()
         .with("kind", kind)
         .with("kind_detail", place)

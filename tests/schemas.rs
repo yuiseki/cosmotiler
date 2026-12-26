@@ -13,7 +13,7 @@ use cosmotiler::tiler;
 #[test]
 fn shortbread_comes_first_and_is_the_default() {
     let names: Vec<_> = schema::all().iter().map(|s| s.name()).collect();
-    assert_eq!(names, ["shortbread", "openmaptiles", "protomaps", "equaltiles"]);
+    assert_eq!(names, ["shortbread", "openmaptiles", "protomaps", "equaltiles", "overture"]);
     assert_eq!(schema::default_schema().name(), "shortbread");
     for s in schema::all() {
         assert_eq!(schema::by_name(s.name()).unwrap().name(), s.name());

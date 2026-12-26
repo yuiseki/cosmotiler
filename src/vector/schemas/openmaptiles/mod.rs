@@ -3,7 +3,7 @@
 //!
 //! Written in Rust from the layer definitions of OpenMapTiles (`layers/*/mapping.yaml` and their
 //! SQL) as Planetiler's OpenMapTiles profile reads them, and measured against the tiles Planetiler
-//! makes of the same extract (`examples/layer_stats.rs`). One module per layer; each gives what a
+//! makes of the same extract (vt-optimizer's `layer-stats`). One module per layer; each gives what a
 //! node, way or relation makes in it.
 //!
 //! Not yet here: Natural Earth below zoom 6, `name:latin` transliterated from other scripts, and

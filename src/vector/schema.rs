@@ -21,6 +21,7 @@
 pub use crate::vector::props::{Attr, Props, PropsInterner, PropsLookup, PropsTable, TileProps, Val};
 pub use crate::vector::schemas::equaltiles::EqualTiles;
 pub use crate::vector::schemas::openmaptiles::OpenMapTiles;
+pub use crate::vector::schemas::overture::Overture;
 pub use crate::vector::schemas::protomaps::Protomaps;
 pub use crate::vector::schemas::shortbread::Shortbread;
 use crate::vector::tiler::TileFeature;
@@ -229,6 +230,11 @@ pub trait Schema: Sync {
         let _ = relations;
         self.way(tags, shape)
     }
+    /// Whether `--download` takes Natural Earth as its one GeoPackage, as the profile the schema
+    /// follows does, and not as a file for each table.
+    fn natural_earth_as_gpkg(&self) -> bool {
+        false
+    }
     /// The Natural Earth tables the schema reads (`ne_10m_lakes`, ...), none by default.
     fn natural_earth_tables(&self) -> &'static [&'static str] {
         &[]
@@ -273,6 +279,24 @@ pub trait Schema: Sync {
     /// What a relation gives, as a polygon of the given shape; nothing for relations it does not
     /// read as areas (which are then not assembled).
     fn relation(&self, tags: &[(&str, &str)], shape: Shape) -> Made;
+    /// Whether the schema reads OpenStreetMap.
+    fn reads_osm(&self) -> bool {
+        true
+    }
+    /// Whether the schema reads Overture Maps, given to [`Schema::overture`].
+    fn reads_overture(&self) -> bool {
+        false
+    }
+    /// The types of Overture Maps the schema reads; all of them when none are named.
+    fn overture_types(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+    /// What a row of Overture Maps gives; its features are drawn as its geometry is, or as a part
+    /// of its line.
+    fn overture(&self, record: &crate::vector::sources::overture::Record<'_>) -> Vec<crate::vector::sources::overture::Part> {
+        let _ = record;
+        vec![]
+    }
     /// The land made from coastlines (the whole box when there are none), if the schema draws it.
     fn land(&self) -> Option<Class> {
         None
@@ -301,11 +325,11 @@ pub trait Schema: Sync {
 }
 
 /// The schemas there are, Shortbread first.
-pub fn all() -> [&'static dyn Schema; 4] {
+pub fn all() -> [&'static dyn Schema; 5] {
     // OpenMapTiles keeps what it reads from Natural Earth, Protomaps QRank: one for the process.
     static OPENMAPTILES: OpenMapTiles = OpenMapTiles::new();
     static PROTOMAPS: Protomaps = Protomaps::new();
-    [&Shortbread, &OPENMAPTILES, &PROTOMAPS, &EqualTiles]
+    [&Shortbread, &OPENMAPTILES, &PROTOMAPS, &EqualTiles, &Overture]
 }
 
 /// The schema of that name.

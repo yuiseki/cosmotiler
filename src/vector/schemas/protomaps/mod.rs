@@ -4,7 +4,7 @@
 //! Written in Rust from the Protomaps basemap's Planetiler profile (`tiles/src/main/java`,
 //! BSD-3-Clause, Copyright 2019-2023 Protomaps LLC, Kelso Cartography; its tile schema adapted
 //! from Tilezen, MIT, Copyright (c) 2015-2018 Mapzen, (c) 2019 Linux Foundation), and measured
-//! against the tiles that profile makes of the same extract (`examples/layer_stats.rs`). One
+//! against the tiles that profile makes of the same extract (vt-optimizer's `layer-stats`). One
 //! module per layer.
 //!
 //! Sources besides OpenStreetMap: Natural Earth below zoom 6, Daylight land cover below zoom 8,
@@ -16,7 +16,10 @@
 //! Each kind of feature has the profile's buffer around the tile ([`buffer_px`]), and the layers
 //! are post-processed as the profile's `postProcess` does ([`Schema::tile`]).
 //!
-//! Not here: Overture Maps as a source, the `pgf:` encodings of Devanagari names, and the
+//! Overture Maps is read too, in place of OpenStreetMap, land cover and water polygons, by the
+//! rules the profile has for it ([`overture`]).
+//!
+//! Not here: the `pgf:` encodings of Devanagari names, and the
 //! `ref:*` attributes of places (any key that starts with `ref:`, where attribute keys here are
 //! a fixed table; `ref` itself is written).
 
@@ -28,6 +31,7 @@ mod landcover;
 mod landuse;
 pub mod names;
 pub mod natural_earth;
+mod overture;
 mod places;
 mod pois;
 mod roads;
@@ -357,6 +361,18 @@ impl Schema for Protomaps {
             each(t, Shape { line: false, point: false, ..shape }, &[], &self.cx(), &mut out);
         }
         out
+    }
+    fn reads_overture(&self) -> bool {
+        true
+    }
+    fn overture_types(&self) -> Option<&'static [&'static str]> {
+        Some(&overture::TYPES)
+    }
+    fn overture(&self, r: &crate::vector::sources::overture::Record<'_>) -> Vec<crate::vector::sources::overture::Part> {
+        overture::make(r, &self.cx())
+    }
+    fn natural_earth_as_gpkg(&self) -> bool {
+        true
     }
     fn natural_earth_tables(&self) -> &'static [&'static str] {
         &natural_earth::TABLES

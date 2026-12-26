@@ -1,4 +1,40 @@
-//! Georeferenced raster grids and resampling in body-agnostic longitude/latitude degrees.
+//! Georeferenced raster grids and resampling in body-agnostic longitude/latitude degrees
+//! (and native EPSG:3857 Web Mercator metres).
+
+use crate::core::projection::{MAX_LAT, TileProjection, WebMercator};
+
+/// WGS84 equatorial radius used by EPSG:3857 (Pseudo-Mercator), in metres.
+pub const WEB_MERCATOR_R: f64 = 6_378_137.0;
+/// Half-circumference of the Web Mercator world (`PI * 6378137`), in metres.
+pub const WEB_MERCATOR_HALF_WORLD: f64 = std::f64::consts::PI * WEB_MERCATOR_R;
+
+/// Coordinate reference system of a raster grid's [`GeoTransform`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GridCrs {
+    /// Geographic / planetographic longitude & latitude in degrees (`EPSG:4326`, etc.).
+    #[default]
+    Geographic,
+    /// Projected Web Mercator metres (`EPSG:3857`).
+    WebMercator3857,
+}
+
+/// Convert geographic `(lon, lat)` degrees to EPSG:3857 metres `(x, y)`.
+#[inline]
+pub fn lon_lat_to_mercator_m(lon: f64, lat: f64) -> (f64, f64) {
+    let x = lon * (WEB_MERCATOR_HALF_WORLD / 180.0);
+    let lat_c = lat.clamp(-MAX_LAT, MAX_LAT);
+    let s = (lat_c * (std::f64::consts::PI / 180.0)).sin();
+    let y = 0.5 * ((1.0 + s) / (1.0 - s)).ln() * WEB_MERCATOR_R;
+    (x, y)
+}
+
+/// Convert EPSG:3857 metres `(x, y)` to geographic `(lon, lat)` degrees.
+#[inline]
+pub fn mercator_m_to_lon_lat(x: f64, y: f64) -> (f64, f64) {
+    let lon = x * (180.0 / WEB_MERCATOR_HALF_WORLD);
+    let lat = (y / WEB_MERCATOR_R).sinh().atan().to_degrees();
+    (lon, lat)
+}
 
 /// Geographic bounding box in degrees (`west <= east`, `south <= north`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,6 +52,22 @@ impl LonLatBounds {
 
     pub fn is_global_lon(&self) -> bool {
         (self.east - self.west) >= 359.5
+    }
+
+    /// Whether two geographic bounding boxes may overlap (accounting for global longitude wrap).
+    pub fn overlaps(&self, other: &LonLatBounds) -> bool {
+        if self.north < other.south || self.south > other.north {
+            return false;
+        }
+        if self.is_global_lon() || other.is_global_lon() {
+            return true;
+        }
+        if self.east >= other.west && self.west <= other.east {
+            return true;
+        }
+        // Check +/- 360 degree wrapped overlap.
+        (self.east + 360.0 >= other.west && self.west + 360.0 <= other.east)
+            || (self.east - 360.0 >= other.west && self.west - 360.0 <= other.east)
     }
 
     pub fn contains(&self, lon: f64, lat: f64) -> bool {
@@ -83,28 +135,143 @@ impl GeoTransform {
 pub trait ImagerySource: Send + Sync {
     fn bounds(&self) -> LonLatBounds;
     fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]>;
+    /// Sample directly in Web Mercator unit-square face coordinates `(fx, fy)` in `[0, 1]`
+    /// (north-up: `fx=0` is `-180°`, `fy=1` is `+85.0511°`). EPSG:3857 sources override this to
+    /// avoid `3857 -> lon/lat -> 3857` round-trips.
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
+        let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+        self.sample(lon, lat, mode)
+    }
+    /// Render a single north-up Web Mercator tile `(z, ix, iy)` of `size x size` RGBA8 pixels.
+    /// Returns `None` if all pixels are transparent (`alpha == 0`).
+    /// Implementations may precompute per-column/per-row transforms, prune mosaic panels once
+    /// per tile, and fetch GeoTIFF chunks once per tile without per-pixel locking.
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let n = (1u64 << z) as f64;
+        let s = size as f64;
+        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        let mut any = false;
+        for row in 0..size {
+            let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
+            for col in 0..size {
+                let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
+                if let Some(p) = self.sample_mercator(fx, fy, mode) {
+                    if p[3] > 0 {
+                        any = true;
+                    }
+                    let off = ((row * size + col) * 4) as usize;
+                    rgba[off..off + 4].copy_from_slice(&p);
+                }
+            }
+        }
+        if any { Some(rgba) } else { None }
+    }
+    /// Return any deferred I/O or decode error recorded during parallel sampling (e.g. corrupt
+    /// on-demand GeoTIFF chunks) so builds fail loudly instead of silently writing holes.
+    fn check_error(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// Precompute Web Mercator tile geographic bounds (`west, south, east, north`) for north-up `(z, ix, iy)`.
+#[inline]
+pub fn mercator_tile_bounds(z: u8, ix: u32, iy: u32) -> LonLatBounds {
+    let n = (1u64 << z) as f64;
+    let x0 = ix as f64 / n;
+    let x1 = (ix + 1) as f64 / n;
+    let y0 = iy as f64 / n;
+    let y1 = (iy + 1) as f64 / n;
+    let (west, south) = WebMercator.to_lon_lat(0, x0, y0);
+    let (east, north) = WebMercator.to_lon_lat(0, x1, y1);
+    LonLatBounds { west, south, east, north }
+}
+
+/// Precompute source pixel column & row arrays for a north-up Web Mercator tile `(z, ix, iy)`.
+pub fn precompute_mercator_col_row(
+    z: u8,
+    ix: u32,
+    iy: u32,
+    size: u32,
+    tf: &GeoTransform,
+    crs: GridCrs,
+    width: usize,
+    height: usize,
+) -> (Vec<f64>, Vec<f64>, bool) {
+    let n = (1u64 << z) as f64;
+    let s = size as f64;
+    let raw = tf.bounds(width, height);
+    let mut cols = Vec::with_capacity(size as usize);
+    let mut rows = Vec::with_capacity(size as usize);
+    match crs {
+        GridCrs::Geographic => {
+            let wrap_x = raw.is_global_lon();
+            for col in 0..size {
+                let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
+                let mut lon = fx * 360.0 - 180.0;
+                if wrap_x {
+                    while lon < raw.west {
+                        lon += 360.0;
+                    }
+                    while lon >= raw.east {
+                        lon -= 360.0;
+                    }
+                }
+                cols.push((lon - tf.origin_lon) / tf.pixel_lon - 0.5);
+            }
+            for row in 0..size {
+                let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
+                let lat = ((2.0 * fy - 1.0) * std::f64::consts::PI).sinh().atan().to_degrees();
+                rows.push((lat - tf.origin_lat) / tf.pixel_lat - 0.5);
+            }
+            (cols, rows, wrap_x)
+        }
+        GridCrs::WebMercator3857 => {
+            let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+            for col in 0..size {
+                let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
+                let mx = (fx * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                cols.push((mx - tf.origin_lon) / tf.pixel_lon - 0.5);
+            }
+            for row in 0..size {
+                let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
+                let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                rows.push((my - tf.origin_lat) / tf.pixel_lat - 0.5);
+            }
+            (cols, rows, wrap_x)
+        }
+    }
 }
 
 /// Any georeferenced elevation source that can be sampled at `(lon, lat)` in degrees (meters).
 pub trait DemSource: Send + Sync {
     fn bounds(&self) -> LonLatBounds;
     fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<f32>;
+    /// Sample directly in Web Mercator unit-square face coordinates `(fx, fy)` in `[0, 1]`.
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<f32> {
+        let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+        self.sample(lon, lat, mode)
+    }
 }
 
-/// In-memory RGBA8 raster grid in longitude/latitude equirectangular coordinates.
+/// In-memory RGBA8 raster grid in geographic degrees or native EPSG:3857 metres.
 #[derive(Debug, Clone)]
 pub struct RgbaGrid {
     pub width: usize,
     pub height: usize,
     pub transform: GeoTransform,
+    pub crs: GridCrs,
     /// Row-major RGBA bytes (`width * height * 4`).
     pub data: Vec<u8>,
 }
 
 impl RgbaGrid {
     pub fn new(width: usize, height: usize, transform: GeoTransform, data: Vec<u8>) -> Self {
+        Self::new_with_crs(width, height, transform, GridCrs::Geographic, data)
+    }
+
+    pub fn new_with_crs(width: usize, height: usize, transform: GeoTransform, crs: GridCrs, data: Vec<u8>) -> Self {
         assert_eq!(data.len(), width * height * 4);
-        Self { width, height, transform, data }
+        Self { width, height, transform, crs, data }
     }
 
     fn pixel(&self, c: isize, r: isize, wrap_x: bool) -> Option<[u8; 4]> {
@@ -121,29 +288,8 @@ impl RgbaGrid {
         let idx = (r as usize * self.width + col) * 4;
         Some([self.data[idx], self.data[idx + 1], self.data[idx + 2], self.data[idx + 3]])
     }
-}
 
-impl ImagerySource for RgbaGrid {
-    fn bounds(&self) -> LonLatBounds {
-        self.transform.bounds(self.width, self.height)
-    }
-
-    fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]> {
-        let b = self.bounds();
-        let wrap_x = b.is_global_lon();
-        let lon = if wrap_x {
-            let mut l = lon;
-            while l < b.west {
-                l += 360.0;
-            }
-            while l >= b.east {
-                l -= 360.0;
-            }
-            l
-        } else {
-            lon
-        };
-        let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
+    fn sample_pixel(&self, col: f64, row: f64, wrap_x: bool, mode: Resampling) -> Option<[u8; 4]> {
         match mode {
             Resampling::Nearest => self.pixel(col.round() as isize, row.round() as isize, wrap_x),
             Resampling::Bilinear => {
@@ -186,12 +332,110 @@ impl ImagerySource for RgbaGrid {
     }
 }
 
-/// In-memory f32 elevation raster grid in longitude/latitude equirectangular coordinates (meters).
+impl ImagerySource for RgbaGrid {
+    fn bounds(&self) -> LonLatBounds {
+        let raw = self.transform.bounds(self.width, self.height);
+        match self.crs {
+            GridCrs::Geographic => raw,
+            GridCrs::WebMercator3857 => {
+                let (west, south) = mercator_m_to_lon_lat(raw.west, raw.south);
+                let (east, north) = mercator_m_to_lon_lat(raw.east, raw.north);
+                LonLatBounds { west, south, east, north }
+            }
+        }
+    }
+
+    fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]> {
+        match self.crs {
+            GridCrs::Geographic => {
+                let b = self.transform.bounds(self.width, self.height);
+                let wrap_x = b.is_global_lon();
+                let lon = if wrap_x {
+                    let mut l = lon;
+                    while l < b.west {
+                        l += 360.0;
+                    }
+                    while l >= b.east {
+                        l -= 360.0;
+                    }
+                    l
+                } else {
+                    lon
+                };
+                let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
+                self.sample_pixel(col, row, wrap_x, mode)
+            }
+            GridCrs::WebMercator3857 => {
+                let (mx, my) = lon_lat_to_mercator_m(lon, lat);
+                let raw = self.transform.bounds(self.width, self.height);
+                let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                self.sample_pixel(col, row, wrap_x, mode)
+            }
+        }
+    }
+
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
+        match self.crs {
+            GridCrs::Geographic => {
+                let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+                self.sample(lon, lat, mode)
+            }
+            GridCrs::WebMercator3857 => {
+                let mx = (fx * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                let raw = self.transform.bounds(self.width, self.height);
+                let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                self.sample_pixel(col, row, wrap_x, mode)
+            }
+        }
+    }
+
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let (cols, rows, wrap_x) = precompute_mercator_col_row(z, ix, iy, size, &self.transform, self.crs, self.width, self.height);
+        let h_isize = self.height as isize;
+        let w_isize = self.width as isize;
+        // Quick vertical bounds rejection before allocating the tile buffer.
+        let r_min = rows.iter().copied().fold(f64::INFINITY, f64::min).floor() as isize;
+        let r_max = rows.iter().copied().fold(f64::NEG_INFINITY, f64::max).floor() as isize + 1;
+        if r_max < 0 || r_min >= h_isize {
+            return None;
+        }
+        if !wrap_x {
+            let c_min = cols.iter().copied().fold(f64::INFINITY, f64::min).floor() as isize;
+            let c_max = cols.iter().copied().fold(f64::NEG_INFINITY, f64::max).floor() as isize + 1;
+            if c_max < 0 || c_min >= w_isize {
+                return None;
+            }
+        }
+        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        let mut any = false;
+        let sz = size as usize;
+        for r in 0..sz {
+            let sr = rows[r];
+            let row_off = r * sz * 4;
+            for c in 0..sz {
+                if let Some(p) = self.sample_pixel(cols[c], sr, wrap_x, mode) {
+                    if p[3] > 0 {
+                        any = true;
+                    }
+                    let off = row_off + c * 4;
+                    rgba[off..off + 4].copy_from_slice(&p);
+                }
+            }
+        }
+        if any { Some(rgba) } else { None }
+    }
+}
+
+/// In-memory f32 elevation raster grid in geographic degrees or native EPSG:3857 metres (meters).
 #[derive(Debug, Clone)]
 pub struct DemGrid {
     pub width: usize,
     pub height: usize,
     pub transform: GeoTransform,
+    pub crs: GridCrs,
     /// Row-major elevation values (`width * height`). NaN or matching `nodata` means missing.
     pub data: Vec<f32>,
     pub nodata: Option<f32>,
@@ -199,8 +443,19 @@ pub struct DemGrid {
 
 impl DemGrid {
     pub fn new(width: usize, height: usize, transform: GeoTransform, data: Vec<f32>, nodata: Option<f32>) -> Self {
+        Self::new_with_crs(width, height, transform, GridCrs::Geographic, data, nodata)
+    }
+
+    pub fn new_with_crs(
+        width: usize,
+        height: usize,
+        transform: GeoTransform,
+        crs: GridCrs,
+        data: Vec<f32>,
+        nodata: Option<f32>,
+    ) -> Self {
         assert_eq!(data.len(), width * height);
-        Self { width, height, transform, data, nodata }
+        Self { width, height, transform, crs, data, nodata }
     }
 
     fn is_nodata(&self, v: f32) -> bool {
@@ -224,29 +479,8 @@ impl DemGrid {
         let v = self.data[r as usize * self.width + col];
         if self.is_nodata(v) { None } else { Some(v) }
     }
-}
 
-impl DemSource for DemGrid {
-    fn bounds(&self) -> LonLatBounds {
-        self.transform.bounds(self.width, self.height)
-    }
-
-    fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<f32> {
-        let b = self.bounds();
-        let wrap_x = b.is_global_lon();
-        let lon = if wrap_x {
-            let mut l = lon;
-            while l < b.west {
-                l += 360.0;
-            }
-            while l >= b.east {
-                l -= 360.0;
-            }
-            l
-        } else {
-            lon
-        };
-        let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
+    fn sample_value(&self, col: f64, row: f64, wrap_x: bool, mode: Resampling) -> Option<f32> {
         match mode {
             Resampling::Nearest => self.value(col.round() as isize, row.round() as isize, wrap_x),
             Resampling::Bilinear => {
@@ -268,6 +502,67 @@ impl DemSource for DemGrid {
                     }
                 }
                 if wsum == 0.0 { None } else { Some((sum / wsum) as f32) }
+            }
+        }
+    }
+}
+
+impl DemSource for DemGrid {
+    fn bounds(&self) -> LonLatBounds {
+        let raw = self.transform.bounds(self.width, self.height);
+        match self.crs {
+            GridCrs::Geographic => raw,
+            GridCrs::WebMercator3857 => {
+                let (west, south) = mercator_m_to_lon_lat(raw.west, raw.south);
+                let (east, north) = mercator_m_to_lon_lat(raw.east, raw.north);
+                LonLatBounds { west, south, east, north }
+            }
+        }
+    }
+
+    fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<f32> {
+        match self.crs {
+            GridCrs::Geographic => {
+                let b = self.transform.bounds(self.width, self.height);
+                let wrap_x = b.is_global_lon();
+                let lon = if wrap_x {
+                    let mut l = lon;
+                    while l < b.west {
+                        l += 360.0;
+                    }
+                    while l >= b.east {
+                        l -= 360.0;
+                    }
+                    l
+                } else {
+                    lon
+                };
+                let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
+                self.sample_value(col, row, wrap_x, mode)
+            }
+            GridCrs::WebMercator3857 => {
+                let (mx, my) = lon_lat_to_mercator_m(lon, lat);
+                let raw = self.transform.bounds(self.width, self.height);
+                let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                self.sample_value(col, row, wrap_x, mode)
+            }
+        }
+    }
+
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<f32> {
+        match self.crs {
+            GridCrs::Geographic => {
+                let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+                self.sample(lon, lat, mode)
+            }
+            GridCrs::WebMercator3857 => {
+                let mx = (fx * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                let raw = self.transform.bounds(self.width, self.height);
+                let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                self.sample_value(col, row, wrap_x, mode)
             }
         }
     }
@@ -320,6 +615,172 @@ impl ImagerySource for ImageryMosaic {
             }
         }
         None
+    }
+
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
+        let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+        for (b, g) in &self.grids {
+            if b.contains(lon, lat) {
+                if let Some(p) = g.sample_mercator(fx, fy, mode) {
+                    if p[3] > 0 {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let tb = mercator_tile_bounds(z, ix, iy);
+        // Select candidate panels once per tile (preserving first-panel-wins order).
+        let mut cands: Vec<usize> = Vec::new();
+        for (i, (b, _)) in self.grids.iter().enumerate() {
+            if b.overlaps(&tb) {
+                cands.push(i);
+            }
+        }
+        match cands.as_slice() {
+            [] => None,
+            [only] => self.grids[*only].1.render_tile_mercator(z, ix, iy, size, mode),
+            many => {
+                // Multi-panel boundary tile: precompute lon/lat once per column/row and check only candidates.
+                let n = (1u64 << z) as f64;
+                let s = size as f64;
+                let sz = size as usize;
+                let fxs: Vec<f64> = (0..size).map(|c| (ix as f64 + (c as f64 + 0.5) / s) / n).collect();
+                let fys: Vec<f64> = (0..size).map(|r| (iy as f64 + ((size - 1 - r) as f64 + 0.5) / s) / n).collect();
+                let lons: Vec<f64> = fxs.iter().map(|&fx| fx * 360.0 - 180.0).collect();
+                let lats: Vec<f64> = fys.iter().map(|&fy| ((2.0 * fy - 1.0) * std::f64::consts::PI).sinh().atan().to_degrees()).collect();
+                let mut rgba = vec![0u8; sz * sz * 4];
+                let mut any = false;
+                for r in 0..sz {
+                    let lat = lats[r];
+                    let fy = fys[r];
+                    let row_off = r * sz * 4;
+                    for c in 0..sz {
+                        let lon = lons[c];
+                        let fx = fxs[c];
+                        for &ci in many {
+                            let (b, g) = &self.grids[ci];
+                            if b.contains(lon, lat) {
+                                let p = match g.crs {
+                                    GridCrs::Geographic => g.sample(lon, lat, mode),
+                                    GridCrs::WebMercator3857 => g.sample_mercator(fx, fy, mode),
+                                };
+                                if let Some(p) = p {
+                                    if p[3] > 0 {
+                                        any = true;
+                                        let off = row_off + c * 4;
+                                        rgba[off..off + 4].copy_from_slice(&p);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if any { Some(rgba) } else { None }
+            }
+        }
+    }
+}
+
+/// Multi-tile imagery mosaic backed by arbitrary boxed [`ImagerySource`]s (in-memory or on-demand tiled).
+pub struct BoxedImageryMosaic {
+    sources: Vec<(LonLatBounds, Box<dyn ImagerySource>)>,
+    bounds: LonLatBounds,
+}
+
+impl BoxedImageryMosaic {
+    pub fn new(sources: Vec<Box<dyn ImagerySource>>) -> anyhow::Result<Self> {
+        let with_bounds: Vec<_> = sources.into_iter().map(|s| (s.bounds(), s)).collect();
+        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b))
+            .ok_or_else(|| anyhow::anyhow!("imagery mosaic requires at least one source"))?;
+        Ok(Self { sources: with_bounds, bounds })
+    }
+}
+
+impl ImagerySource for BoxedImageryMosaic {
+    fn bounds(&self) -> LonLatBounds {
+        self.bounds
+    }
+
+    fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]> {
+        for (b, s) in &self.sources {
+            if b.contains(lon, lat) {
+                if let Some(p) = s.sample(lon, lat, mode) {
+                    if p[3] > 0 {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
+        let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+        for (b, s) in &self.sources {
+            if b.contains(lon, lat) {
+                if let Some(p) = s.sample_mercator(fx, fy, mode) {
+                    if p[3] > 0 {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let tb = mercator_tile_bounds(z, ix, iy);
+        let mut cands: Vec<usize> = Vec::new();
+        for (i, (b, _)) in self.sources.iter().enumerate() {
+            if b.overlaps(&tb) {
+                cands.push(i);
+            }
+        }
+        match cands.as_slice() {
+            [] => None,
+            [only] => self.sources[*only].1.render_tile_mercator(z, ix, iy, size, mode),
+            many => {
+                // Composite per-panel rendered tiles in priority order so each panel still uses
+                // its own per-tile chunk fetch and column/row transform fast path.
+                let mut out: Option<Vec<u8>> = None;
+                for &ci in many {
+                    let Some(panel) = self.sources[ci].1.render_tile_mercator(z, ix, iy, size, mode) else {
+                        continue;
+                    };
+                    match &mut out {
+                        None => out = Some(panel),
+                        Some(dst) => {
+                            let mut all_opaque = true;
+                            for (d, s) in dst.chunks_exact_mut(4).zip(panel.chunks_exact(4)) {
+                                if d[3] == 0 {
+                                    if s[3] > 0 {
+                                        d.copy_from_slice(s);
+                                    } else {
+                                        all_opaque = false;
+                                    }
+                                }
+                            }
+                            if all_opaque {
+                                break;
+                            }
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    fn check_error(&self) -> anyhow::Result<()> {
+        for (_, s) in &self.sources {
+            s.check_error()?;
+        }
+        Ok(())
     }
 }
 

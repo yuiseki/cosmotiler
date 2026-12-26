@@ -16,13 +16,14 @@ use anyhow::{Context, Result, bail};
 use cosmotiler::core::body::{self, ReferenceBody};
 use cosmotiler::core::bundle::{self, DemEncoding, DemFormat, ImageFormat};
 use cosmotiler::core::projection::{Healpix, HealpixAuthalic, TileProjection, WebMercator};
-use cosmotiler::raster::geotiff::{read_dem_geotiff_on, read_imagery_file_on};
-use cosmotiler::raster::grid::{DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
+use cosmotiler::raster::geotiff::{OverviewTarget, TiledGeoTiff, geotiff_dimensions, read_dem_geotiff_on, read_imagery_file_for_zoom_on, read_imagery_file_on};
+use cosmotiler::raster::grid::{BoxedImageryMosaic, DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
 use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_with};
 use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::{self as schemas, Schema, TileProps};
 use cosmotiler::vector::spill::Spill;
-use cosmotiler::vector::sources::{geojson, osm};
+use cosmotiler::vector::geom::Rect;
+use cosmotiler::vector::sources::{geojson, osm, overture, overture_release};
 use cosmotiler::vector::tiler::{self, TileFeature, TileGeom};
 use rayon::prelude::*;
 
@@ -94,6 +95,7 @@ fn simple_tile_key(fs: &[TileFeature], props: &TileProps<'_>) -> Option<SimpleTi
 }
 
 const OSM_ATTRIBUTION: &str = "OpenStreetMap・© OpenStreetMap contributors・ODbL";
+const OVERTURE_ATTRIBUTION: &str = "© OpenStreetMap contributors, Overture Maps Foundation";
 
 fn default_cache() -> Result<PathBuf> {
     Ok(std::env::var_os("XDG_CACHE_HOME")
@@ -112,7 +114,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -120,6 +122,51 @@ fn main() -> Result<()> {
         }
         // Backwards-compatible default: treat positional input directly as vector mode.
         _ => run_vector(&raw_args),
+    }
+}
+
+/// What the schema draws from Natural Earth, at `path`; an error when it reads it and nothing is
+/// said of it.
+fn read_natural_earth(schema: &dyn Schema, path: Option<&str>, cache: &std::path::Path, within: Option<Rect>) -> Result<Vec<cosmotiler::vector::geom::Feature>> {
+    match (schema.natural_earth_tables().is_empty(), path) {
+        (true, _) | (false, Some("none")) => Ok(vec![]),
+        (false, None) => bail!(
+            "the {} schema draws low zooms from Natural Earth: give --natural-earth DIR (the folder of its ne_*.zip files: {}) or --natural-earth natural_earth_vector.gpkg (or .gpkg.zip), --natural-earth none to go without, or --download to fetch it",
+            schema.name(),
+            schema.natural_earth_tables().join(", ")
+        ),
+        (false, Some(path)) => {
+            let t_ne = Instant::now();
+            let path = cosmotiler::natural_earth::unzipped_gpkg(std::path::Path::new(path), &cache.join("natural-earth"))?;
+            let (fs, records) = cosmotiler::natural_earth::read_for(schema, &path, within)?;
+            eprintln!("natural earth: {} tables, {records} records -> {} features in {:.2?}", schema.natural_earth_tables().len(), fs.len(), t_ne.elapsed());
+            Ok(fs)
+        }
+    }
+}
+
+/// Gives the schema Wikidata's QRank, at `path`; an error when it reads it and nothing is said of it.
+fn read_qrank(schema: &dyn Schema, path: Option<&str>) -> Result<()> {
+    match (schema.reads_qrank(), path) {
+        (false, _) | (true, Some("none")) => {}
+        (true, None) => bail!("the {} schema ranks POIs by Wikidata's QRank: give --qrank qrank.csv.gz, --qrank none to go without, or --download to fetch it", schema.name()),
+        (true, Some(path)) => {
+            let t_q = Instant::now();
+            // The lowest rank the schemas grade by.
+            let q = cosmotiler::qrank::QRank::read(std::path::Path::new(path), 2500)?;
+            eprintln!("qrank: {} items ranked 2500 or more in {:.2?}", q.len(), t_q.elapsed());
+            schema.keep_qrank(q);
+        }
+    }
+    Ok(())
+}
+
+/// `west,south,east,north` in degrees.
+fn parse_bounds(s: &str) -> Result<Rect> {
+    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>().with_context(|| format!("--bounds {s:?}: expected west,south,east,north"))?;
+    match v[..] {
+        [x0, y0, x1, y1] if (-180.0..x1).contains(&x0) && (-90.0..y1).contains(&y0) && x1 <= 180.0 && y1 <= 90.0 => Ok(Rect { x0, y0, x1, y1 }),
+        _ => bail!("--bounds {s:?}: expected west,south,east,north in degrees, west below east and south below north"),
     }
 }
 
@@ -137,6 +184,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut mercator = true;
     let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
+    let mut center: Option<(f64, f64, Option<u8>)> = None;
     let mut mlt_profile = tiler::MltProfile::default();
     let mut schema_opt: Option<&'static dyn Schema> = None;
     let mut spill_memory = 0usize;
@@ -145,6 +193,9 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut qrank: Option<String> = None;
     let mut water_polygons: Option<String> = None;
     let mut lake_centerlines: Option<String> = None;
+    let mut download = false;
+    let mut bounds: Option<Rect> = None;
+    let mut sources: Option<PathBuf> = None;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -160,6 +211,9 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--landcover" => { landcover = Some(args.get(i + 1).context("--landcover FILE.gpkg|none")?.clone()); i += 1; }
             "--water-polygons" => { water_polygons = Some(args.get(i + 1).context("--water-polygons FILE.parquet|none")?.clone()); i += 1; }
             "--lake-centerlines" => { lake_centerlines = Some(args.get(i + 1).context("--lake-centerlines FILE.parquet|none")?.clone()); i += 1; }
+            "--bounds" => { bounds = Some(parse_bounds(args.get(i + 1).context("--bounds W,S,E,N")?)?); i += 1; }
+            "--download" => { download = true; }
+            "--sources" => { sources = Some(PathBuf::from(args.get(i + 1).context("--sources DIR")?)); i += 1; }
             "--qrank" => { qrank = Some(args.get(i + 1).context("--qrank qrank.csv.gz|none")?.clone()); i += 1; }
             "--schema" => {
                 let name = args.get(i + 1).context("--schema NAME")?;
@@ -178,6 +232,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             "--spill-memory" => { spill_memory = cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
             "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
             "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
+            "--center" => { center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
             "--projection" => {
                 mercator = match args.get(i + 1).context("--projection mercator|healpix")?.as_str() {
                     "healpix" | "equaltiles" => false,
@@ -191,7 +246,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -199,12 +254,22 @@ fn run_vector(args: &[String]) -> Result<()> {
     if min > max {
         bail!("--min-zoom {min} is above --max-zoom {max}");
     }
-    let (input, out) = (PathBuf::from(input), PathBuf::from(out));
+    if sources.is_some() && !download {
+        bail!("--sources is the folder --download uses: give --download too");
+    }
+    let release = overture_release::named(input);
+    let (mut input, out) = (PathBuf::from(input), PathBuf::from(out));
     let equat = out.extension().is_some_and(|ext| ext == "equat");
     if equat && mercator {
         bail!(".equat output requires --projection healpix");
     }
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), true)?;
+    if equat && proj.authalic_body().is_none() {
+        bail!(".equat output holds tiles cut by authalic latitude only: leave out --latitude geodetic, or give a directory");
+    }
+    if equat && out.is_dir() {
+        bail!("{} is a directory, not a file to write", out.display());
+    }
     if mercator {
         if out.extension().is_none_or(|e| e != "pmtiles") {
             bail!("with --projection mercator the output is one archive: give a path ending in .pmtiles");
@@ -221,9 +286,55 @@ fn run_vector(args: &[String]) -> Result<()> {
         eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
     }
     let is_geojson = geojson::is_geojson_path(&input);
-    // Shortbread unless asked otherwise, for OpenStreetMap and GeoJSON alike.
-    let schema = schema_opt.unwrap_or_else(schemas::default_schema);
-    let attribution = attribution_opt.unwrap_or_else(|| if is_geojson { String::new() } else { OSM_ATTRIBUTION.to_string() });
+    let is_overture = release.is_some() || overture::is_overture_path(&input);
+    // Shortbread unless asked otherwise, for OpenStreetMap and GeoJSON alike; Overture Maps as it is.
+    let schema = schema_opt.unwrap_or_else(|| if is_overture { &schemas::Overture } else { schemas::default_schema() });
+    let reads = |s: &dyn Schema| if is_overture { s.reads_overture() } else { s.reads_osm() };
+    if !is_geojson && !reads(schema) {
+        let readers: Vec<_> = schemas::all().iter().filter(|s| reads(**s)).map(|s| s.name()).collect();
+        bail!("the {} schema does not read {}: give --schema {}", schema.name(), if is_overture { "Overture Maps" } else { "OpenStreetMap" }, readers.join(" or "));
+    }
+    if let Some(r) = release {
+        let Some(within) = bounds else { bail!("overture:{r}: give --bounds W,S,E,N: a release is hundreds of gigabytes") };
+        if !download {
+            bail!("overture:{r}: give --download to fetch it, or the folder of a release you have");
+        }
+        let src = cosmotiler::download::Sources::new(sources.clone().unwrap_or_else(|| cache.join("sources")));
+        input = src.fetch_overture(schema, r, within)?;
+    }
+    if bounds.is_some() && !is_overture {
+        bail!("--bounds is for Overture Maps: an extract of OpenStreetMap has its bounds in its header");
+    }
+    let attribution = attribution_opt.unwrap_or_else(|| {
+        if is_geojson {
+            String::new()
+        } else if is_overture {
+            OVERTURE_ATTRIBUTION.to_string()
+        } else {
+            OSM_ATTRIBUTION.to_string()
+        }
+    });
+
+    // What the schema reads and no option names. GeoJSON is read alone.
+    if download && !is_geojson {
+        let src = cosmotiler::download::Sources::new(sources.unwrap_or_else(|| cache.join("sources")));
+        let text = |p: PathBuf| p.into_os_string().into_string().map_err(|p| anyhow::anyhow!("{p:?} is not UTF-8"));
+        if natural_earth.is_none() {
+            natural_earth = src.fetch_natural_earth(schema)?.map(text).transpose()?;
+        }
+        if landcover.is_none() && schema.reads_landcover() && !is_overture {
+            landcover = Some(text(src.fetch_landcover()?)?);
+        }
+        if qrank.is_none() && schema.reads_qrank() {
+            qrank = Some(text(src.fetch_qrank()?)?);
+        }
+        if lake_centerlines.is_none() && schema.reads_lake_centerlines() && !is_overture {
+            lake_centerlines = Some(text(src.fetch_lake_centerlines()?)?);
+        }
+        if water_polygons.is_none() && schema.ocean().is_some() && !is_overture {
+            water_polygons = Some(text(src.fetch_water_polygons()?)?);
+        }
+    }
 
     let t_total = Instant::now();
     let t = Instant::now();
@@ -248,29 +359,28 @@ fn run_vector(args: &[String]) -> Result<()> {
             st.features_in, st.skipped, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed()
         );
         props
+    } else if is_overture {
+        let t_read = Instant::now();
+        // Land cover and water are Overture's own.
+        let ne = read_natural_earth(schema, natural_earth.as_deref(), &cache, bounds)?;
+        read_qrank(schema, qrank.as_deref())?;
+        clip_bounds = bounds.map(|r| [r.x0, r.y0, r.x1, r.y1]);
+        let (props, st) = overture::read(schema, proj, &input, min, max, ne, bounds, &mut spill)?;
+        d_read = t_read.elapsed();
+        eprintln!(
+            "read and cut (Overture Maps): {} files, {} rows -> {} pieces ({} MB spilled), {} property sets ({} polygons cut at face edges) in {:.2?} {}",
+            st.files, st.rows, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed(), cosmotiler::mem()
+        );
+        props
     } else {
         let t_read = Instant::now();
         // Within the extract's bounds, as Planetiler reads other sources.
         let within = osm::header_bounds(&input)?;
         // Natural Earth first: the schema joins some of it with OpenStreetMap.
-        let mut ne = match (schema.natural_earth_tables().is_empty(), natural_earth.as_deref()) {
-            (true, _) | (false, Some("none")) => vec![],
-            (false, None) => bail!(
-                "the {} schema draws low zooms from Natural Earth: give --natural-earth DIR (the folder of its ne_*.zip files: {}) or --natural-earth natural_earth_vector.gpkg (or .gpkg.zip), or --natural-earth none to go without",
-                schema.name(),
-                schema.natural_earth_tables().join(", ")
-            ),
-            (false, Some(path)) => {
-                let t_ne = Instant::now();
-                let path = cosmotiler::natural_earth::unzipped_gpkg(std::path::Path::new(path), &cache.join("natural-earth"))?;
-                let (fs, records) = cosmotiler::natural_earth::read_for(schema, &path, within)?;
-                eprintln!("natural earth: {} tables, {records} records -> {} features in {:.2?}", schema.natural_earth_tables().len(), fs.len(), t_ne.elapsed());
-                fs
-            }
-        };
+        let mut ne = read_natural_earth(schema, natural_earth.as_deref(), &cache, within)?;
         match (schema.reads_landcover(), landcover.as_deref()) {
             (false, _) | (true, Some("none")) => {}
-            (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, or --landcover none to go without", schema.name()),
+            (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, --landcover none to go without, or --download to fetch it", schema.name()),
             (true, Some(path)) => {
                 let t_lc = Instant::now();
                 let (fs, records) = cosmotiler::natural_earth::read_landcover(schema, std::path::Path::new(path), within)?;
@@ -278,17 +388,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                 ne.extend(fs);
             }
         }
-        match (schema.reads_qrank(), qrank.as_deref()) {
-            (false, _) | (true, Some("none")) => {}
-            (true, None) => bail!("the {} schema ranks POIs by Wikidata's QRank: give --qrank qrank.csv.gz, or --qrank none to go without", schema.name()),
-            (true, Some(path)) => {
-                let t_q = Instant::now();
-                // The lowest rank the schemas grade by.
-                let q = cosmotiler::qrank::QRank::read(std::path::Path::new(path), 2500)?;
-                eprintln!("qrank: {} items ranked 2500 or more in {:.2?}", q.len(), t_q.elapsed());
-                schema.keep_qrank(q);
-            }
-        }
+        read_qrank(schema, qrank.as_deref())?;
         // Lake centerlines (Planetiler's lake_centerline.parquet), for the schemas that label
         // waters along them; without, each water has a point.
         match (schema.reads_lake_centerlines(), lake_centerlines.as_deref()) {
@@ -353,6 +453,11 @@ fn run_vector(args: &[String]) -> Result<()> {
         if let Some(cb) = clip_bounds {
             spec = spec.with_bounds(cb);
         }
+        if let Some((lon, lat, cz)) = center {
+            spec = spec.with_center(lon, lat, cz);
+        }
+    } else if center.is_some() {
+        bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
     }
     let writers = if mercator {
         bundle::FaceWriters::xyz(&out, &cache, spec)?
@@ -403,15 +508,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         // thread count so concurrent smaller buckets stay within ~128 MB raw (~0.6-1 GB expanded).
         let big_threshold = ((128usize << 20) / rayon::current_num_threads().max(1)).clamp(8 << 20, 32 << 20) as u64;
         let (big, small): (Vec<_>, Vec<_>) = list.iter().copied().partition(|b| b.bytes() >= big_threshold);
-        let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, mut raw: Vec<tiler::Piece>| -> Result<()> {
-            if mercator {
-                if let Some(cb) = clip_bounds {
-                    raw.retain(|(key, _)| WebMercator::tile_in_bounds(*key, cb));
-                    if raw.is_empty() {
-                        return Ok(());
-                    }
-                }
-            }
+        let process_run = |tx: &std::sync::mpsc::SyncSender<_>, raw: Vec<tiler::Piece>| -> Result<()> {
             let t1 = Instant::now();
             let (tiles, tprops) = tiler::group_vec(raw, &props);
             ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -516,6 +613,31 @@ fn run_vector(args: &[String]) -> Result<()> {
             tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))?;
             ns_send.fetch_add(ts0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Ok(())
+        };
+        // The features of Overture Maps have long properties, each its own: those of a dense bucket
+        // would take many gigabytes at a time. Tiles are independent: some of them after others.
+        const RUN: usize = 50_000;
+        let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, mut raw: Vec<tiler::Piece>| -> Result<()> {
+            if mercator {
+                if let Some(cb) = clip_bounds {
+                    raw.retain(|(key, _)| WebMercator::tile_in_bounds(*key, cb));
+                    if raw.is_empty() {
+                        return Ok(());
+                    }
+                }
+            }
+            if !is_overture || raw.len() <= RUN {
+                return process_run(tx, raw);
+            }
+            raw.par_sort_by_key(|(key, _)| *key);
+            let mut run: Vec<tiler::Piece> = Vec::with_capacity(RUN);
+            for piece in raw {
+                if run.len() >= RUN && run.last().is_some_and(|l| l.0 != piece.0) {
+                    process_run(tx, std::mem::replace(&mut run, Vec::with_capacity(RUN)))?;
+                }
+                run.push(piece);
+            }
+            process_run(tx, run)
         };
         let ns_bread_ref = &ns_bread;
         let made = (|| -> Result<()> {
@@ -686,6 +808,31 @@ fn run_vector(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn parse_center(s: &str) -> Result<(f64, f64, Option<u8>)> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        bail!("invalid --center {s:?} (expected lon,lat or lon,lat,zoom)");
+    }
+    let lon: f64 = parts[0].trim().parse().with_context(|| format!("invalid longitude in --center {s:?}"))?;
+    let lat: f64 = parts[1].trim().parse().with_context(|| format!("invalid latitude in --center {s:?}"))?;
+    if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
+        bail!("longitude {lon} in --center {s:?} is out of range [-180, 180]");
+    }
+    if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+        bail!("latitude {lat} in --center {s:?} is out of range [-90, 90]");
+    }
+    let zoom = if parts.len() == 3 {
+        let z: u8 = parts[2].trim().parse().with_context(|| format!("invalid zoom in --center {s:?}"))?;
+        if z > 30 {
+            bail!("zoom {z} in --center {s:?} is out of range [0, 30]");
+        }
+        Some(z)
+    } else {
+        None
+    };
+    Ok((lon, lat, zoom))
+}
+
 fn parse_resampling(s: &str) -> Result<Resampling> {
     match s {
         "bilinear" => Ok(Resampling::Bilinear),
@@ -772,6 +919,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
     let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
     let mut ref_body: &'static dyn ReferenceBody = body::default_body();
+    let mut spill_memory: Option<usize> = None;
     let mut cache = default_cache()?;
     let mut i = 0;
     while i < args.len() {
@@ -788,22 +936,44 @@ fn run_imagery(args: &[String]) -> Result<()> {
                 };
                 i += 1;
             }
+            "--quality" => {
+                let q: u8 = args.get(i + 1).context("--quality 1..100")?.parse()?;
+                if !(1..=100).contains(&q) {
+                    bail!("--quality {q} is out of range [1, 100]");
+                }
+                opts.quality = q;
+                i += 1;
+            }
+            "--webp-method" => {
+                let m: u8 = args.get(i + 1).context("--webp-method 0..6")?.parse()?;
+                if m > 6 {
+                    bail!("--webp-method {m} is out of range [0, 6]");
+                }
+                opts.webp_method = m;
+                i += 1;
+            }
+            "--lossless" => { opts.lossless = true; }
             "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
             "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
             "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
             "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
+            "--center" => { opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
+            "--spill-memory" => { spill_memory = Some(cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 512M)")?)?); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--quality 85] [--webp-method 4] [--lossless] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--spill-memory SIZE] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
+    }
+    if !mercator && opts.center.is_some() {
+        bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
     }
     let out = PathBuf::from(pos.pop().unwrap());
     let inputs: Vec<PathBuf> = pos.into_iter().map(PathBuf::from).collect();
@@ -815,37 +985,90 @@ fn run_imagery(args: &[String]) -> Result<()> {
         format!("{first_name} + {} files (cosmotiler {})", inputs.len() - 1, env!("CARGO_PKG_VERSION"))
     };
     let t = Instant::now();
-    let grids = inputs
-        .par_iter()
-        .map(|p| read_imagery_file_on(p, ref_body))
-        .collect::<Result<Vec<_>>>()?;
-    let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
-    eprintln!(
-        "read {} imagery file(s) ({:.1} Mpx) in {:.2?} {}",
-        grids.len(),
-        total_px as f64 / 1e6,
-        t.elapsed(),
-        cosmotiler::mem()
-    );
+    // Auto-switch to bounded-memory on-demand GeoTIFF chunk decoding when uncompressed RGBA exceeds
+    // the memory budget (default 2 GiB) or when `--spill-memory` is explicitly provided.
+    const DEFAULT_IMAGERY_RAM_BUDGET: usize = 2 << 30;
+    let budget = spill_memory.unwrap_or(DEFAULT_IMAGERY_RAM_BUDGET);
+    let est_rgba_bytes: u64 = inputs
+        .iter()
+        .filter_map(|p| geotiff_dimensions(p))
+        .map(|(w, h)| (w as u64).saturating_mul(h as u64).saturating_mul(4))
+        .sum();
+    let use_streaming = spill_memory.is_some() || est_rgba_bytes > budget as u64;
+    let ov_target = Some(OverviewTarget::for_zoom(opts.max_order, opts.tile_size));
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), maps_earth(ref_body, &inputs))?;
-    let t2 = Instant::now();
-    let st = if grids.len() == 1 {
-        let src: &dyn ImagerySource = &grids[0];
-        build_imagery_with(proj, mercator, src, format, &opts, &out, &cache)?
+    let st = if use_streaming {
+        let per_file_cache = (budget / inputs.len().max(1)).max(4 << 20);
+        let sources: Vec<Box<dyn ImagerySource>> = inputs
+            .par_iter()
+            .map(|p| -> Result<Box<dyn ImagerySource>> {
+                if geotiff_dimensions(p).is_some() {
+                    Ok(Box::new(TiledGeoTiff::open_for_zoom_on(p, ref_body, per_file_cache, ov_target)?))
+                } else {
+                    Ok(Box::new(read_imagery_file_on(p, ref_body)?))
+                }
+            })
+            .collect::<Result<_>>()?;
+        eprintln!(
+            "opened {} imagery file(s) in bounded-memory mode ({:.1} Mpx, {} MiB cache) in {:.2?} {}",
+            sources.len(),
+            est_rgba_bytes as f64 / 4e6,
+            budget >> 20,
+            t.elapsed(),
+            cosmotiler::mem()
+        );
+        let t2 = Instant::now();
+        let st = if sources.len() == 1 {
+            build_imagery_with(proj, mercator, sources[0].as_ref(), format, &opts, &out, &cache)?
+        } else {
+            let mosaic = BoxedImageryMosaic::new(sources)?;
+            build_imagery_with(proj, mercator, &mosaic, format, &opts, &out, &cache)?
+        };
+        eprintln!(
+            "imagery ({}, {}): {} faces, {} tiles, {} bytes in {:.2?} {}",
+            format.as_str(),
+            if mercator { "mercator" } else { "healpix" },
+            st.faces.len(),
+            st.tiles,
+            st.bytes,
+            t2.elapsed(),
+            cosmotiler::mem()
+        );
+        st
     } else {
-        let mosaic = ImageryMosaic::new(grids)?;
-        build_imagery_with(proj, mercator, &mosaic, format, &opts, &out, &cache)?
+        let grids = inputs
+            .par_iter()
+            .map(|p| read_imagery_file_for_zoom_on(p, ref_body, ov_target))
+            .collect::<Result<Vec<_>>>()?;
+        let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
+        eprintln!(
+            "read {} imagery file(s) ({:.1} Mpx) in {:.2?} {}",
+            grids.len(),
+            total_px as f64 / 1e6,
+            t.elapsed(),
+            cosmotiler::mem()
+        );
+        let t2 = Instant::now();
+        let st = if grids.len() == 1 {
+            let src: &dyn ImagerySource = &grids[0];
+            build_imagery_with(proj, mercator, src, format, &opts, &out, &cache)?
+        } else {
+            let mosaic = ImageryMosaic::new(grids)?;
+            build_imagery_with(proj, mercator, &mosaic, format, &opts, &out, &cache)?
+        };
+        eprintln!(
+            "imagery ({}, {}): {} faces, {} tiles, {} bytes in {:.2?} {}",
+            format.as_str(),
+            if mercator { "mercator" } else { "healpix" },
+            st.faces.len(),
+            st.tiles,
+            st.bytes,
+            t2.elapsed(),
+            cosmotiler::mem()
+        );
+        st
     };
-    eprintln!(
-        "imagery ({}, {}): {} faces, {} tiles, {} bytes in {:.2?} {}",
-        format.as_str(),
-        if mercator { "mercator" } else { "healpix" },
-        st.faces.len(),
-        st.tiles,
-        st.bytes,
-        t2.elapsed(),
-        cosmotiler::mem()
-    );
+    let _ = st;
     Ok(())
 }
 
@@ -888,16 +1111,20 @@ fn run_dem(args: &[String]) -> Result<()> {
             "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mars")?)?; i += 1; }
             "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
             "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
+            "--center" => { opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
             "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]")
     }
     if opts.min_order > opts.max_order {
         bail!("--min-zoom {} is above --max-zoom {}", opts.min_order, opts.max_order);
+    }
+    if !mercator && opts.center.is_some() {
+        bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
     }
     let out = PathBuf::from(pos.pop().unwrap());
     let inputs: Vec<PathBuf> = pos.into_iter().map(PathBuf::from).collect();

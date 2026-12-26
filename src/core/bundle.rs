@@ -137,6 +137,9 @@ pub struct BundleSpec {
     pub attribution: String,
     /// Optional geographic bounds `[min_lon, min_lat, max_lon, max_lat]` written to XYZ PMTiles headers.
     pub bounds: Option<[f64; 4]>,
+    /// Optional explicit `(lon, lat, optional_zoom)` written to XYZ PMTiles headers instead of the
+    /// bounds midpoint.
+    pub center: Option<(f64, f64, Option<u8>)>,
     /// For EqualTiles A, the ellipsoid of the authalic latitude tiles are cut by; none for
     /// EqualTiles G (geodetic latitude), which writes nothing about it.
     pub authalic: Option<Ellipsoid>,
@@ -180,6 +183,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
@@ -192,6 +196,7 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
@@ -204,12 +209,18 @@ impl BundleSpec {
             max_order,
             attribution: attribution.into(),
             bounds: None,
+            center: None,
             authalic: None,
         }
     }
 
     pub fn with_bounds(mut self, bounds: [f64; 4]) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    pub fn with_center(mut self, lon: f64, lat: f64, zoom: Option<u8>) -> Self {
+        self.center = Some((lon, lat, zoom));
         self
     }
 
@@ -308,7 +319,7 @@ type TileDedupMap = HashMap<Box<[u8]>, (u64, u32), BuildHasherDefault<TileBytesH
 type PtrDedupMap = HashMap<usize, (u64, u32), BuildHasherDefault<TileBytesHasher>>;
 
 /// Maximum compressed tile size (bytes) eligible for scratch-file deduplication.
-const SCRATCH_DEDUP_MAX_BYTES: usize = 1024;
+const SCRATCH_DEDUP_MAX_BYTES: usize = 8192;
 /// Maximum distinct small tiles kept in the scratch deduplication table (~40 MB worst case).
 const SCRATCH_DEDUP_MAX_ENTRIES: usize = 262_144;
 
@@ -546,17 +557,23 @@ impl FaceWriters {
             .max_zoom(max)
             .metadata(self.metadata(face).to_string());
         if self.xyz.is_some() {
+            let mut default_cz = min;
             if let Some([min_lon, min_lat, max_lon, max_lat]) = self.spec.bounds {
                 let min_lon = min_lon.clamp(-180.0, 180.0);
                 let max_lon = max_lon.clamp(-180.0, 180.0);
                 let min_lat = min_lat.clamp(-85.05112878, 85.05112878);
                 let max_lat = max_lat.clamp(-85.05112878, 85.05112878);
                 let span = (max_lon - min_lon).abs().max((max_lat - min_lat).abs()).max(1e-6);
-                let cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
+                default_cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
                 writer = writer
                     .bounds(min_lon, min_lat, max_lon, max_lat)
                     .center((min_lon + max_lon) * 0.5, (min_lat + max_lat) * 0.5)
-                    .center_zoom(cz);
+                    .center_zoom(default_cz);
+            }
+            if let Some((lon, lat, cz)) = self.spec.center {
+                writer = writer
+                    .center(lon.clamp(-180.0, 180.0), lat.clamp(-85.05112878, 85.05112878))
+                    .center_zoom(cz.unwrap_or(default_cz).clamp(min, max));
             }
         }
         if self.spec.kind.compression() != Compression::None {
@@ -612,12 +629,38 @@ impl FaceWriters {
                 drop(map);
                 std::fs::remove_file(&path)?;
                 let file = self.file_name(face);
-                let bytes = std::fs::metadata(self.dir.join(&file))?.len();
+                let out_path = self.dir.join(&file);
+                patch_empty_leaf_offset(&out_path)?;
+                let bytes = std::fs::metadata(&out_path)?.len();
                 Ok(FaceSummary { face, file, tiles: s.tile_count, bytes })
             })
             .collect::<Result<_>>()?;
         Ok(out)
     }
+}
+
+/// Work around `pmtiles 0.28` leaving `leaf_directories_offset = 0` when there are no leaf
+/// directories (`leaf_directories_length == 0`), which fails strict `go-pmtiles verify`.
+fn patch_empty_leaf_offset(path: &Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut hdr = [0u8; 72];
+    if f.read_exact(&mut hdr).is_err() || &hdr[0..7] != b"PMTiles" || hdr[7] != 3 {
+        return Ok(());
+    }
+    let meta_off = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
+    let meta_len = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
+    let leaf_off = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+    let leaf_len = u64::from_le_bytes(hdr[48..56].try_into().unwrap());
+    let data_off = u64::from_le_bytes(hdr[56..64].try_into().unwrap());
+    let data_len = u64::from_le_bytes(hdr[64..72].try_into().unwrap());
+    if leaf_len == 0 && leaf_off == 0 {
+        let patched = (meta_off + meta_len).max(data_off + data_len).max(127);
+        f.seek(SeekFrom::Start(40))?;
+        f.write_all(&patched.to_le_bytes())?;
+        f.flush()?;
+    }
+    Ok(())
 }
 
 impl Drop for FaceWriters {

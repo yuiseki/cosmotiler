@@ -63,7 +63,7 @@ pub const MIN_AREA_PX: f64 = 4.0;
 pub const LOW_ZOOM_MIN_AREA_PX: f64 = 1024.0;
 
 /// A feature in one face.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FaceGeom {
     Point(Pt),
     Lines(Vec<Vec<Pt>>),
