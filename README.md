@@ -67,7 +67,7 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 |---|---|---|---|---|
 | **Kanto** (464 MB PBF, 58M nodes) | **28.1 s** | 4 min 02 s | **8.61x faster** | 364 MB / 369 MB |
 | **Japan** (2.4 GB PBF, 305M nodes) | **2 min 12 s** | 15 min 13 s | **6.89x faster** | 2.19 GB / 2.22 GB |
-| **Planet** (89 GB PBF, 10.8B nodes, 16t / 48 GB) | **1 h 58 min 18 s** | *(in progress)* | — | 125.5 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 58 min 18 s** | 10 h 08 min 48 s | **5.15x faster** | 125.5 GB / 129.2 GB |
 
 <details>
 <summary>Detailed comparison (CPU time, tile counts & hardware caps)</summary>
@@ -76,9 +76,9 @@ Same input PBF, thread count, and memory cap; `--tile-format=mlt` on the `protom
 |---|---|---|---|---|---|
 | **Kanto** | 8t / 8 GB | **2 min 43 s** | 17 min 57 s | **6.62x less CPU** | 5,035,148 / 5,035,148 tiles |
 | **Japan** | 8t / 8 GB | **13 min 49 s** | 1 h 29 min 04 s | **6.44x less CPU** | 10,997,053 / 10,997,053 tiles |
-| **Planet** | 16t / 48 GB | **16 h 05 min** | — | — | 1,431,655,765 / — tiles |
+| **Planet** | 16t / 48 GB | **16 h 05 min** | 104 h 36 min | **6.50x less CPU** | 1,431,655,765 / 1,431,655,765 tiles |
 
-- Kanto, Japan, and Planet at `6d329a4`: 3.01 GiB, 3.92 GiB, and 46.74 GiB peak RSS. US (at `0522b01`, 12 GB PBF, 1.62B nodes, 368.8M tiles, 17.0 GB output, 16t / 16 GB cap): **18 min 01 s** (15.05 GiB peak RSS).
+- Kanto, Japan, and Planet at `6d329a4`: 3.01 GiB, 3.92 GiB, and 46.74 GiB peak RSS. Planet (`planet-260831.osm.pbf` read from an HDD): 125,457,771,684 bytes vs Planetiler's 129,183,739,537 bytes (both covering the exact same 1,431,655,765 tiles); Cosmotiler spilled 311 GB (vs Planetiler's 419 GB `feature.db`), with reading and cutting in 66 min 00 s, tiles in 35 min 55 s, and archive finalization in 14 min 47 s (Planetiler's archive stage: 6 h 00 min 29 s). US (at `0522b01`, 12 GB PBF, 1.62B nodes, 368.8M tiles, 17.0 GB output, 16t / 16 GB cap): **18 min 01 s** (15.05 GiB peak RSS).
 
 </details>
 
