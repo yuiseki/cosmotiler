@@ -9,18 +9,27 @@ pub const TOL: f64 = 1.0 / (4096.0 * 4096.0 * 4.0);
 
 /// The pieces of a line, one per face it runs through, in order.
 pub fn project_line(line: &[Pt], tol: f64) -> Vec<(u8, Vec<Pt>)> {
+    project_line_by(|lat| lat, line, tol)
+}
+
+/// [`project_line`] for faces cut by another latitude, `cut_lat` of the one given (the authalic
+/// one of a geodetic one). Edges are straight in the latitude given: every point added to one is
+/// converted itself.
+pub fn project_line_by(cut_lat: impl Fn(f64) -> f64, line: &[Pt], tol: f64) -> Vec<(u8, Vec<Pt>)> {
     let mut out: Vec<(u8, Vec<Pt>)> = vec![];
     if line.is_empty() {
         return out;
     }
-    let first = to_face(line[0][0], line[0][1]);
-    out.push((first.face, vec![[first.x, first.y]]));
-    let mut prev = (line[0], first);
+    let vertex = |ll: Pt| {
+        let cut = cut_lat(ll[1]);
+        End { ll, cut, at: to_face(ll[0], cut) }
+    };
+    let mut prev = vertex(line[0]);
+    out.push((prev.at.face, vec![[prev.at.x, prev.at.y]]));
     for &ll in &line[1..] {
-        let ll = unwrap_lon(prev.0, ll);
-        let f = to_face(ll[0], ll[1]);
-        edge(prev, (ll, f), tol, 0, &mut out);
-        prev = (ll, f);
+        let next = vertex(unwrap_lon(prev.ll, ll));
+        edge(&cut_lat, prev, next, tol, 0, &mut out);
+        prev = next;
     }
     out.retain(|(_, pts)| pts.len() >= 2);
     out
@@ -53,34 +62,50 @@ fn unwrap_lon(a: Pt, b: Pt) -> Pt {
     [lon, b[1]]
 }
 
-fn edge(a: (Pt, FaceXY), b: (Pt, FaceXY), tol: f64, depth: u32, out: &mut Vec<(u8, Vec<Pt>)>) {
-    let mid_ll = [(a.0[0] + b.0[0]) / 2.0, (a.0[1] + b.0[1]) / 2.0];
-    if a.1.face != b.1.face {
-        if depth >= 48 {
-            // The two ends sit on either side of a face edge: end here, start the next face.
-            out.last_mut().unwrap().1.push(snap(a.1));
-            out.push((b.1.face, vec![snap(b.1), [b.1.x, b.1.y]]));
-            return;
-        }
-        let mid = to_face(mid_ll[0], mid_ll[1]);
-        edge(a, (mid_ll, mid), tol, depth + 1, out);
-        edge((mid_ll, mid), b, tol, depth + 1, out);
+/// An end of an edge: as given, the latitude faces are cut by, and where it is in its face.
+#[derive(Clone, Copy)]
+struct End {
+    ll: Pt,
+    cut: f64,
+    at: FaceXY,
+}
+
+/// Edges longer than this in longitude or latitude, in degrees, are looked at in three places and
+/// not only in the middle, where one that bends both ways (an S) can meet its chord.
+const LONG_EDGE: f64 = 1.0;
+
+/// Over less than this, in degrees, the authalic latitude is as good as linear: the mean of two is
+/// within 1 mm (a hundredth of [`TOL`]) of that of the middle, and saves converting it.
+const LINEAR_LAT: f64 = 0.02;
+
+fn edge(cut_lat: &impl Fn(f64) -> f64, a: End, b: End, tol: f64, depth: u32, out: &mut Vec<(u8, Vec<Pt>)>) {
+    if a.at.face != b.at.face && depth >= 48 {
+        // The two ends sit on either side of a face edge: end here, start the next face.
+        out.last_mut().unwrap().1.push(snap(a.at));
+        out.push((b.at.face, vec![snap(b.at), [b.at.x, b.at.y]]));
         return;
     }
-    let mid = to_face(mid_ll[0], mid_ll[1]);
-    let chord = [(a.1.x + b.1.x) / 2.0, (a.1.y + b.1.y) / 2.0];
-    if depth < 20 && mid.face == a.1.face && ((mid.x - chord[0]).powi(2) + (mid.y - chord[1]).powi(2)) > tol * tol {
-        edge(a, (mid_ll, mid), tol, depth + 1, out);
-        edge((mid_ll, mid), b, tol, depth + 1, out);
+    let ll = [(a.ll[0] + b.ll[0]) / 2.0, (a.ll[1] + b.ll[1]) / 2.0];
+    let cut = if (b.ll[1] - a.ll[1]).abs() < LINEAR_LAT { (a.cut + b.cut) / 2.0 } else { cut_lat(ll[1]) };
+    let mid = End { ll, cut, at: to_face(ll[0], cut) };
+    let strays = |t: f64, p: FaceXY| {
+        let chord = [a.at.x + (b.at.x - a.at.x) * t, a.at.y + (b.at.y - a.at.y) * t];
+        p.face != a.at.face || (p.x - chord[0]).powi(2) + (p.y - chord[1]).powi(2) > tol * tol
+    };
+    let (dlon, dlat) = (b.ll[0] - a.ll[0], b.ll[1] - a.ll[1]);
+    let bends = || {
+        let chord = [(a.at.x + b.at.x) / 2.0, (a.at.y + b.at.y) / 2.0];
+        (mid.at.x - chord[0]).powi(2) + (mid.at.y - chord[1]).powi(2) > tol * tol
+            || (dlon.abs().max(dlat.abs()) > LONG_EDGE
+                && [0.25, 0.75].iter().any(|&t| strays(t, to_face(a.ll[0] + dlon * t, cut_lat(a.ll[1] + dlat * t)))))
+    };
+    // An edge that ends in another face, or leaves its face and comes back, is split there too.
+    if a.at.face != b.at.face || mid.at.face != a.at.face || (depth < 20 && bends()) {
+        edge(cut_lat, a, mid, tol, depth + 1, out);
+        edge(cut_lat, mid, b, tol, depth + 1, out);
         return;
     }
-    if mid.face != a.1.face {
-        // Leaves the face and comes back within one edge: split there too.
-        edge(a, (mid_ll, mid), tol, depth + 1, out);
-        edge((mid_ll, mid), b, tol, depth + 1, out);
-        return;
-    }
-    out.last_mut().unwrap().1.push([b.1.x, b.1.y]);
+    out.last_mut().unwrap().1.push([b.at.x, b.at.y]);
 }
 
 /// A point next to a face edge, put on it.

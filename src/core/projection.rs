@@ -76,9 +76,6 @@ impl HealpixAuthalic {
     pub fn body(&self) -> &'static dyn ReferenceBody {
         self.body
     }
-    fn authalic(&self, pts: &[Pt]) -> Vec<Pt> {
-        pts.iter().map(|p| [p[0], self.body.geodetic_to_authalic_lat(p[1])]).collect()
-    }
 }
 
 impl TileProjection for HealpixAuthalic {
@@ -96,11 +93,8 @@ impl TileProjection for HealpixAuthalic {
         (lon, self.body.authalic_to_geodetic_lat(beta))
     }
     fn project_line(&self, line: &[Pt], tol: f64) -> Vec<(u8, Vec<Pt>)> {
-        crate::vector::project::project_line(&self.authalic(line), tol)
-    }
-    fn project_polygon(&self, outer: &[Pt], holes: &[Vec<Pt>], tol: f64) -> Vec<(u8, Vec<Polygon>)> {
-        let holes: Vec<Vec<Pt>> = holes.iter().map(|h| self.authalic(h)).collect();
-        crate::vector::project::project_polygon(&self.authalic(outer), &holes, tol)
+        // Edges are straight in geodetic latitude, so each point added to one is converted itself.
+        crate::vector::project::project_line_by(|lat| self.body.geodetic_to_authalic_lat(lat), line, tol)
     }
 }
 
