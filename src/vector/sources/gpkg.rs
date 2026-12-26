@@ -391,7 +391,12 @@ pub fn geometry(blob: &[u8]) -> Result<Vec<Geom>> {
         4 => 64,
         e => bail!("envelope indicator {e}"),
     };
-    let mut w = Wkb { b: &blob[8 + envelope..], at: 0 };
+    wkb(&blob[8 + envelope..])
+}
+
+/// The geometry in plain WKB, as [`geometry`] gives it.
+pub fn wkb(b: &[u8]) -> Result<Vec<Geom>> {
+    let mut w = Wkb { b, at: 0 };
     let (mut lines, mut points, mut polygons) = (vec![], vec![], vec![]);
     w.geometry(&mut lines, &mut points, &mut polygons)?;
     let mut out: Vec<Geom> = points.into_iter().map(Geom::Point).collect();

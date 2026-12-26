@@ -22,7 +22,7 @@ use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_wit
 use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::{self as schemas, Schema, TileProps};
 use cosmotiler::vector::spill::Spill;
-use cosmotiler::vector::sources::{geojson, osm};
+use cosmotiler::vector::sources::{geojson, osm, overture};
 use cosmotiler::vector::tiler::{self, TileFeature, TileGeom};
 use rayon::prelude::*;
 
@@ -94,6 +94,7 @@ fn simple_tile_key(fs: &[TileFeature], props: &TileProps<'_>) -> Option<SimpleTi
 }
 
 const OSM_ATTRIBUTION: &str = "OpenStreetMap・© OpenStreetMap contributors・ODbL";
+const OVERTURE_ATTRIBUTION: &str = "© OpenStreetMap contributors, Overture Maps Foundation";
 
 fn default_cache() -> Result<PathBuf> {
     Ok(std::env::var_os("XDG_CACHE_HOME")
@@ -112,7 +113,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -197,7 +198,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -226,12 +227,25 @@ fn run_vector(args: &[String]) -> Result<()> {
         eprintln!("removed {swept} scratch files of earlier runs from {}", cache.display());
     }
     let is_geojson = geojson::is_geojson_path(&input);
-    // Shortbread unless asked otherwise, for OpenStreetMap and GeoJSON alike.
-    let schema = schema_opt.unwrap_or_else(schemas::default_schema);
-    let attribution = attribution_opt.unwrap_or_else(|| if is_geojson { String::new() } else { OSM_ATTRIBUTION.to_string() });
+    let is_overture = overture::is_overture_path(&input);
+    // Shortbread unless asked otherwise, for OpenStreetMap and GeoJSON alike; Overture Maps as it is.
+    let schema = schema_opt.unwrap_or_else(|| if is_overture { &schemas::Overture } else { schemas::default_schema() });
+    if is_overture != schema.reads_overture() && !is_geojson {
+        let readers: Vec<_> = schemas::all().iter().filter(|s| s.reads_overture() == is_overture).map(|s| s.name()).collect();
+        bail!("the {} schema does not read {}: give --schema {}", schema.name(), if is_overture { "Overture Maps" } else { "OpenStreetMap" }, readers.join(" or "));
+    }
+    let attribution = attribution_opt.unwrap_or_else(|| {
+        if is_geojson {
+            String::new()
+        } else if is_overture {
+            OVERTURE_ATTRIBUTION.to_string()
+        } else {
+            OSM_ATTRIBUTION.to_string()
+        }
+    });
 
     // What the schema reads and no option names. GeoJSON is read alone.
-    if download && !is_geojson {
+    if download && !is_geojson && !is_overture {
         let src = cosmotiler::download::Sources::new(sources.unwrap_or_else(|| cache.join("sources")));
         let text = |p: PathBuf| p.into_os_string().into_string().map_err(|p| anyhow::anyhow!("{p:?} is not UTF-8"));
         if natural_earth.is_none() {
@@ -272,6 +286,15 @@ fn run_vector(args: &[String]) -> Result<()> {
         eprintln!(
             "read and cut (geojson): {} features ({} skipped) -> {} pieces ({} MB spilled), {} property sets ({} polygons cut at face edges) in {:.2?}",
             st.features_in, st.skipped, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed()
+        );
+        props
+    } else if is_overture {
+        let t_read = Instant::now();
+        let (props, st) = overture::read(schema, proj, &input, min, max, &mut spill)?;
+        d_read = t_read.elapsed();
+        eprintln!(
+            "read and cut (Overture Maps): {} files, {} rows -> {} pieces ({} MB spilled), {} property sets ({} polygons cut at face edges) in {:.2?} {}",
+            st.files, st.rows, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed(), cosmotiler::mem()
         );
         props
     } else {

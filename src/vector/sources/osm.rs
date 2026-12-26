@@ -630,10 +630,10 @@ fn joined<T>(h: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
 
 /// What one block gives in the second pass.
 #[derive(Default)]
-struct BlockOut {
-    pieces: Vec<Piece>,
-    props: Vec<Props>,
-    across_faces: u64,
+pub(crate) struct BlockOut {
+    pub(crate) pieces: Vec<Piece>,
+    pub(crate) props: Vec<Props>,
+    pub(crate) across_faces: u64,
     coastline: Vec<Vec<[i32; 2]>>,
     members: Vec<(i64, Vec<[i32; 2]>)>,
     ways: u64,
@@ -679,7 +679,7 @@ type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
 
 /// Features to tile pieces, with properties deduplicated locally to the batch of features.
 /// Each layer is cut with the schema's buffer around its tiles.
-fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
+pub(crate) fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
     let mut seen: FastMap<&Props, u32> = FastMap::with_capacity_and_hasher(features.len().min(4096), Default::default());
     let mut few_of: FastMap<u32, Option<(usize, u8, u8, fn(u8) -> f64, u32)>> = FastMap::default();
     let mut ffs = Vec::with_capacity(2);
@@ -737,7 +737,7 @@ fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TilePro
 }
 
 /// Intern batch-local properties into a compact [`PropsInterner`] and spill pieces.
-fn intern_and_spill(interner: &mut PropsInterner, mut pieces: Vec<Piece>, props: Vec<Props>, out: &mut Spill) -> Result<()> {
+pub(crate) fn intern_and_spill(interner: &mut PropsInterner, mut pieces: Vec<Piece>, props: Vec<Props>, out: &mut Spill) -> Result<()> {
     let map: Vec<u32> = props.iter().map(|p| interner.intern(p)).collect();
     for (_, f) in pieces.iter_mut() {
         f.props = map[f.props as usize];
