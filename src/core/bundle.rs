@@ -689,7 +689,10 @@ fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Val
     index.insert("made".into(), json!(String::from_utf8_lossy(&made).trim()));
     index.insert("source".into(), json!(source));
     index.insert("attribution".into(), json!(spec.attribution));
-    index.insert("kind".into(), json!(spec.kind.kind_str()));
+    // The SPEC knows vector tiles by there being no kind: readers skip a kind they do not know.
+    if !matches!(spec.kind, TileKind::VectorMlt { .. }) {
+        index.insert("kind".into(), json!(spec.kind.kind_str()));
+    }
     index.insert("format".into(), json!(spec.kind.format_str()));
     index.insert("minOrder".into(), json!(spec.min_order));
     index.insert("maxOrder".into(), json!(spec.max_order));

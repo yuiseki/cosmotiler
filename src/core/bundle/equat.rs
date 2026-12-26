@@ -32,6 +32,10 @@ impl FaceWriters {
         let TileKind::VectorMlt { layers, extent } = &self.spec.kind else {
             anyhow::bail!(".equat output currently supports vector MLT");
         };
+        ensure!(
+            self.spec.authalic.is_some(),
+            ".equat holds tiles cut by authalic latitude only"
+        );
         ensure!(!self.open.is_empty(), ".equat output has no tiles");
 
         let mut summaries = Vec::new();
@@ -186,9 +190,13 @@ impl FaceWriters {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut staged = tempfile::Builder::new()
-            .prefix(".equat-output-")
-            .tempfile_in(parent)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".equat-output-");
+        // A temporary file is its owner's alone, which persisting keeps: ask for the permissions
+        // of any other file (less the umask), so that a web server can read the archive.
+        #[cfg(unix)]
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+        let mut staged = builder.tempfile_in(parent)?;
         {
             let mut out = BufWriter::with_capacity(4 << 20, staged.as_file_mut());
             out.write_all(&header)?;
@@ -406,6 +414,13 @@ mod tests {
     use flate2::read::GzDecoder;
 
     use super::{FaceWriters, HEADER_LEN, Merge, TileEntry, gzip, tile_id};
+    use crate::core::body::Grs80;
+    use crate::core::bundle::BundleSpec;
+    use crate::core::projection::{Healpix, HealpixAuthalic, TileProjection};
+
+    fn writers(dir: &std::path::Path, max: u8, proj: &dyn TileProjection) -> anyhow::Result<FaceWriters> {
+        FaceWriters::with_spec(dir, dir, BundleSpec::vector_mlt(0, max, "test").with_projection(proj))
+    }
 
     #[test]
     fn uses_global_morton_tile_ids() {
@@ -434,7 +449,7 @@ mod tests {
     fn writes_clustered_payloads_and_reuses_duplicates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let output = dir.path().join("small.equat");
-        let mut writer = FaceWriters::new(dir.path(), dir.path(), 0, 2, "test")?;
+        let mut writer = writers(dir.path(), 2, &HealpixAuthalic::new(&Grs80))?;
         let first = gzip(b"first tile")?;
         let second = gzip(b"second tile")?;
         writer.add(1, 1, 0, 0, &second)?;
@@ -458,8 +473,37 @@ mod tests {
         let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
         assert_eq!(metadata["maxOrder"], 1);
         assert_eq!(metadata["equaltiles"]["tileY"], "up");
+        assert_eq!(metadata["lat"], "authalic");
+        assert_eq!(metadata["ellipsoid"], "GRS80");
+        assert_eq!(metadata.get("kind"), None);
         assert_eq!(metadata["faces"][0].get("file"), None);
         assert!(!dir.path().join("face0.pmtiles").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn has_the_permissions_of_any_other_file() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let (output, plain) = (dir.path().join("a.equat"), dir.path().join("plain"));
+        std::fs::write(&plain, b"")?;
+        let mut writer = writers(dir.path(), 0, &HealpixAuthalic::new(&Grs80))?;
+        writer.add(0, 0, 0, 0, b"one")?;
+        writer.finish_equat(&output, "test")?;
+        let mode = |p| std::fs::metadata(p).map(|m| m.permissions().mode());
+        assert_eq!(mode(&output)?, mode(&plain)?);
+        Ok(())
+    }
+
+    #[test]
+    fn tiles_cut_by_geodetic_latitude_are_refused() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let output = dir.path().join("a.equat");
+        let mut writer = writers(dir.path(), 0, &Healpix)?;
+        writer.add(0, 0, 0, 0, b"one")?;
+        assert!(writer.finish_equat(&output, "test").unwrap_err().to_string().contains("authalic"));
+        assert!(!output.exists());
         Ok(())
     }
 
@@ -468,7 +512,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let output = dir.path().join("existing.equat");
         std::fs::write(&output, b"existing")?;
-        let mut writer = FaceWriters::new(dir.path(), dir.path(), 0, 0, "test")?;
+        let mut writer = writers(dir.path(), 0, &HealpixAuthalic::new(&Grs80))?;
         writer.add(0, 0, 0, 0, b"one")?;
         writer.add(0, 0, 0, 0, b"two")?;
         assert!(
