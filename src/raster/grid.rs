@@ -54,6 +54,22 @@ impl LonLatBounds {
         (self.east - self.west) >= 359.5
     }
 
+    /// Whether two geographic bounding boxes may overlap (accounting for global longitude wrap).
+    pub fn overlaps(&self, other: &LonLatBounds) -> bool {
+        if self.north < other.south || self.south > other.north {
+            return false;
+        }
+        if self.is_global_lon() || other.is_global_lon() {
+            return true;
+        }
+        if self.east >= other.west && self.west <= other.east {
+            return true;
+        }
+        // Check +/- 360 degree wrapped overlap.
+        (self.east + 360.0 >= other.west && self.west + 360.0 <= other.east)
+            || (self.east - 360.0 >= other.west && self.west - 360.0 <= other.east)
+    }
+
     pub fn contains(&self, lon: f64, lat: f64) -> bool {
         if lat < self.south || lat > self.north {
             return false;
@@ -125,6 +141,104 @@ pub trait ImagerySource: Send + Sync {
     fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
         let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
         self.sample(lon, lat, mode)
+    }
+    /// Render a single north-up Web Mercator tile `(z, ix, iy)` of `size x size` RGBA8 pixels.
+    /// Returns `None` if all pixels are transparent (`alpha == 0`).
+    /// Implementations may precompute per-column/per-row transforms, prune mosaic panels once
+    /// per tile, and fetch GeoTIFF chunks once per tile without per-pixel locking.
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let n = (1u64 << z) as f64;
+        let s = size as f64;
+        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        let mut any = false;
+        for row in 0..size {
+            let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
+            for col in 0..size {
+                let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
+                if let Some(p) = self.sample_mercator(fx, fy, mode) {
+                    if p[3] > 0 {
+                        any = true;
+                    }
+                    let off = ((row * size + col) * 4) as usize;
+                    rgba[off..off + 4].copy_from_slice(&p);
+                }
+            }
+        }
+        if any { Some(rgba) } else { None }
+    }
+    /// Return any deferred I/O or decode error recorded during parallel sampling (e.g. corrupt
+    /// on-demand GeoTIFF chunks) so builds fail loudly instead of silently writing holes.
+    fn check_error(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// Precompute Web Mercator tile geographic bounds (`west, south, east, north`) for north-up `(z, ix, iy)`.
+#[inline]
+pub fn mercator_tile_bounds(z: u8, ix: u32, iy: u32) -> LonLatBounds {
+    let n = (1u64 << z) as f64;
+    let x0 = ix as f64 / n;
+    let x1 = (ix + 1) as f64 / n;
+    let y0 = iy as f64 / n;
+    let y1 = (iy + 1) as f64 / n;
+    let (west, south) = WebMercator.to_lon_lat(0, x0, y0);
+    let (east, north) = WebMercator.to_lon_lat(0, x1, y1);
+    LonLatBounds { west, south, east, north }
+}
+
+/// Precompute source pixel column & row arrays for a north-up Web Mercator tile `(z, ix, iy)`.
+pub fn precompute_mercator_col_row(
+    z: u8,
+    ix: u32,
+    iy: u32,
+    size: u32,
+    tf: &GeoTransform,
+    crs: GridCrs,
+    width: usize,
+    height: usize,
+) -> (Vec<f64>, Vec<f64>, bool) {
+    let n = (1u64 << z) as f64;
+    let s = size as f64;
+    let raw = tf.bounds(width, height);
+    let mut cols = Vec::with_capacity(size as usize);
+    let mut rows = Vec::with_capacity(size as usize);
+    match crs {
+        GridCrs::Geographic => {
+            let wrap_x = raw.is_global_lon();
+            for col in 0..size {
+                let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
+                let mut lon = fx * 360.0 - 180.0;
+                if wrap_x {
+                    while lon < raw.west {
+                        lon += 360.0;
+                    }
+                    while lon >= raw.east {
+                        lon -= 360.0;
+                    }
+                }
+                cols.push((lon - tf.origin_lon) / tf.pixel_lon - 0.5);
+            }
+            for row in 0..size {
+                let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
+                let lat = ((2.0 * fy - 1.0) * std::f64::consts::PI).sinh().atan().to_degrees();
+                rows.push((lat - tf.origin_lat) / tf.pixel_lat - 0.5);
+            }
+            (cols, rows, wrap_x)
+        }
+        GridCrs::WebMercator3857 => {
+            let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
+            for col in 0..size {
+                let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
+                let mx = (fx * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                cols.push((mx - tf.origin_lon) / tf.pixel_lon - 0.5);
+            }
+            for row in 0..size {
+                let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
+                let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
+                rows.push((my - tf.origin_lat) / tf.pixel_lat - 0.5);
+            }
+            (cols, rows, wrap_x)
+        }
     }
 }
 
@@ -276,6 +390,42 @@ impl ImagerySource for RgbaGrid {
                 self.sample_pixel(col, row, wrap_x, mode)
             }
         }
+    }
+
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let (cols, rows, wrap_x) = precompute_mercator_col_row(z, ix, iy, size, &self.transform, self.crs, self.width, self.height);
+        let h_isize = self.height as isize;
+        let w_isize = self.width as isize;
+        // Quick vertical bounds rejection before allocating the tile buffer.
+        let r_min = rows.iter().copied().fold(f64::INFINITY, f64::min).floor() as isize;
+        let r_max = rows.iter().copied().fold(f64::NEG_INFINITY, f64::max).floor() as isize + 1;
+        if r_max < 0 || r_min >= h_isize {
+            return None;
+        }
+        if !wrap_x {
+            let c_min = cols.iter().copied().fold(f64::INFINITY, f64::min).floor() as isize;
+            let c_max = cols.iter().copied().fold(f64::NEG_INFINITY, f64::max).floor() as isize + 1;
+            if c_max < 0 || c_min >= w_isize {
+                return None;
+            }
+        }
+        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        let mut any = false;
+        let sz = size as usize;
+        for r in 0..sz {
+            let sr = rows[r];
+            let row_off = r * sz * 4;
+            for c in 0..sz {
+                if let Some(p) = self.sample_pixel(cols[c], sr, wrap_x, mode) {
+                    if p[3] > 0 {
+                        any = true;
+                    }
+                    let off = row_off + c * 4;
+                    rgba[off..off + 4].copy_from_slice(&p);
+                }
+            }
+        }
+        if any { Some(rgba) } else { None }
     }
 }
 
@@ -468,14 +618,71 @@ impl ImagerySource for ImageryMosaic {
     }
 
     fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
-        for (_b, g) in &self.grids {
-            if let Some(p) = g.sample_mercator(fx, fy, mode) {
-                if p[3] > 0 {
-                    return Some(p);
+        let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+        for (b, g) in &self.grids {
+            if b.contains(lon, lat) {
+                if let Some(p) = g.sample_mercator(fx, fy, mode) {
+                    if p[3] > 0 {
+                        return Some(p);
+                    }
                 }
             }
         }
         None
+    }
+
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let tb = mercator_tile_bounds(z, ix, iy);
+        // Select candidate panels once per tile (preserving first-panel-wins order).
+        let mut cands: Vec<usize> = Vec::new();
+        for (i, (b, _)) in self.grids.iter().enumerate() {
+            if b.overlaps(&tb) {
+                cands.push(i);
+            }
+        }
+        match cands.as_slice() {
+            [] => None,
+            [only] => self.grids[*only].1.render_tile_mercator(z, ix, iy, size, mode),
+            many => {
+                // Multi-panel boundary tile: precompute lon/lat once per column/row and check only candidates.
+                let n = (1u64 << z) as f64;
+                let s = size as f64;
+                let sz = size as usize;
+                let fxs: Vec<f64> = (0..size).map(|c| (ix as f64 + (c as f64 + 0.5) / s) / n).collect();
+                let fys: Vec<f64> = (0..size).map(|r| (iy as f64 + ((size - 1 - r) as f64 + 0.5) / s) / n).collect();
+                let lons: Vec<f64> = fxs.iter().map(|&fx| fx * 360.0 - 180.0).collect();
+                let lats: Vec<f64> = fys.iter().map(|&fy| ((2.0 * fy - 1.0) * std::f64::consts::PI).sinh().atan().to_degrees()).collect();
+                let mut rgba = vec![0u8; sz * sz * 4];
+                let mut any = false;
+                for r in 0..sz {
+                    let lat = lats[r];
+                    let fy = fys[r];
+                    let row_off = r * sz * 4;
+                    for c in 0..sz {
+                        let lon = lons[c];
+                        let fx = fxs[c];
+                        for &ci in many {
+                            let (b, g) = &self.grids[ci];
+                            if b.contains(lon, lat) {
+                                let p = match g.crs {
+                                    GridCrs::Geographic => g.sample(lon, lat, mode),
+                                    GridCrs::WebMercator3857 => g.sample_mercator(fx, fy, mode),
+                                };
+                                if let Some(p) = p {
+                                    if p[3] > 0 {
+                                        any = true;
+                                        let off = row_off + c * 4;
+                                        rgba[off..off + 4].copy_from_slice(&p);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if any { Some(rgba) } else { None }
+            }
+        }
     }
 }
 
@@ -513,14 +720,67 @@ impl ImagerySource for BoxedImageryMosaic {
     }
 
     fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
-        for (_b, s) in &self.sources {
-            if let Some(p) = s.sample_mercator(fx, fy, mode) {
-                if p[3] > 0 {
-                    return Some(p);
+        let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
+        for (b, s) in &self.sources {
+            if b.contains(lon, lat) {
+                if let Some(p) = s.sample_mercator(fx, fy, mode) {
+                    if p[3] > 0 {
+                        return Some(p);
+                    }
                 }
             }
         }
         None
+    }
+
+    fn render_tile_mercator(&self, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
+        let tb = mercator_tile_bounds(z, ix, iy);
+        let mut cands: Vec<usize> = Vec::new();
+        for (i, (b, _)) in self.sources.iter().enumerate() {
+            if b.overlaps(&tb) {
+                cands.push(i);
+            }
+        }
+        match cands.as_slice() {
+            [] => None,
+            [only] => self.sources[*only].1.render_tile_mercator(z, ix, iy, size, mode),
+            many => {
+                // Composite per-panel rendered tiles in priority order so each panel still uses
+                // its own per-tile chunk fetch and column/row transform fast path.
+                let mut out: Option<Vec<u8>> = None;
+                for &ci in many {
+                    let Some(panel) = self.sources[ci].1.render_tile_mercator(z, ix, iy, size, mode) else {
+                        continue;
+                    };
+                    match &mut out {
+                        None => out = Some(panel),
+                        Some(dst) => {
+                            let mut all_opaque = true;
+                            for (d, s) in dst.chunks_exact_mut(4).zip(panel.chunks_exact(4)) {
+                                if d[3] == 0 {
+                                    if s[3] > 0 {
+                                        d.copy_from_slice(s);
+                                    } else {
+                                        all_opaque = false;
+                                    }
+                                }
+                            }
+                            if all_opaque {
+                                break;
+                            }
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    fn check_error(&self) -> anyhow::Result<()> {
+        for (_, s) in &self.sources {
+            s.check_error()?;
+        }
+        Ok(())
     }
 }
 

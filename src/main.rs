@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use cosmotiler::core::body::{self, ReferenceBody};
 use cosmotiler::core::bundle::{self, DemEncoding, DemFormat, ImageFormat};
 use cosmotiler::core::projection::{Healpix, HealpixAuthalic, TileProjection, WebMercator};
-use cosmotiler::raster::geotiff::{TiledGeoTiff, geotiff_dimensions, read_dem_geotiff_on, read_imagery_file_on};
+use cosmotiler::raster::geotiff::{OverviewTarget, TiledGeoTiff, geotiff_dimensions, read_dem_geotiff_on, read_imagery_file_for_zoom_on, read_imagery_file_on};
 use cosmotiler::raster::grid::{BoxedImageryMosaic, DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
 use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_with};
 use cosmotiler::vector::props::Props;
@@ -955,6 +955,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
         .map(|(w, h)| (w as u64).saturating_mul(h as u64).saturating_mul(4))
         .sum();
     let use_streaming = spill_memory.is_some() || est_rgba_bytes > budget as u64;
+    let ov_target = Some(OverviewTarget::for_zoom(opts.max_order, opts.tile_size));
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), maps_earth(ref_body, &inputs))?;
     let st = if use_streaming {
         let per_file_cache = (budget / inputs.len().max(1)).max(4 << 20);
@@ -962,7 +963,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
             .par_iter()
             .map(|p| -> Result<Box<dyn ImagerySource>> {
                 if geotiff_dimensions(p).is_some() {
-                    Ok(Box::new(TiledGeoTiff::open_on(p, ref_body, per_file_cache)?))
+                    Ok(Box::new(TiledGeoTiff::open_for_zoom_on(p, ref_body, per_file_cache, ov_target)?))
                 } else {
                     Ok(Box::new(read_imagery_file_on(p, ref_body)?))
                 }
@@ -997,7 +998,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
     } else {
         let grids = inputs
             .par_iter()
-            .map(|p| read_imagery_file_on(p, ref_body))
+            .map(|p| read_imagery_file_for_zoom_on(p, ref_body, ov_target))
             .collect::<Result<Vec<_>>>()?;
         let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
         eprintln!(

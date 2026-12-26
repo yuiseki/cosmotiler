@@ -575,3 +575,128 @@ fn tiled_geotiff_streaming_matches_in_memory_exact_output() {
         assert!(status.success(), "go-pmtiles verify failed with {status}");
     }
 }
+
+#[test]
+fn tiled_geotiff_propagates_corrupt_chunk_error_instead_of_transparent_hole() {
+    use cosmotiler::core::body::Wgs84;
+    use cosmotiler::core::projection::WebMercator;
+    use cosmotiler::raster::geotiff::TiledGeoTiff;
+    use cosmotiler::raster::tiler::build_imagery_with;
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGB8;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("truncated.tif");
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(f).unwrap();
+        let mut img = enc.new_image::<RGB8>(64, 32).unwrap();
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[360.0 / 64.0, 180.0 / 32.0, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, -180.0, 90.0, 0.0][..]).unwrap();
+        img.write_data(&vec![100u8; 64 * 32 * 3]).unwrap();
+    }
+    // Truncate pixel payload (leaving IFD intact or cutting mid-strip) so chunk decode fails.
+    let mut bytes = std::fs::read(&path).unwrap();
+    // Corrupt the last quarter of the pixel data by truncating the file if IFD is at start,
+    // or if IFD is at end, overwrite strip byte counts with a huge value. Simply truncate by 10 bytes
+    // after opening: open_on succeeds, then chunk read fails.
+    let tiled = TiledGeoTiff::open_on(&path, &Wgs84, 1 << 20).unwrap();
+    bytes.truncate(16);
+    std::fs::write(&path, &bytes).unwrap();
+    // Clear any cached decoder by reopening? Wait: open_on put 1 decoder in the pool, and truncating
+    // the file on disk makes subsequent read_chunk fail with UnexpectedEof!
+    let out = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let opts = RasterOptions { min_order: 0, max_order: 1, tile_size: 16, resampling: Resampling::Nearest, ..Default::default() };
+    let res = build_imagery_with(&WebMercator, true, &tiled, ImageFormat::Png, &opts, &out.path().join("corrupt.pmtiles"), cache.path());
+    assert!(res.is_err(), "expected error on truncated GeoTIFF chunk read, got Ok");
+}
+
+#[test]
+fn tiled_geotiff_f32_uses_consistent_file_scale_across_dark_and_bright_chunks() {
+    use cosmotiler::core::body::Wgs84;
+    use cosmotiler::raster::geotiff::TiledGeoTiff;
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGB32Float;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f32_255.tif");
+    let (w, h) = (8u32, 8u32);
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(f).unwrap();
+        let mut img = enc.new_image::<RGB32Float>(w, h).unwrap();
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[360.0 / w as f64, 180.0 / h as f64, 0.0][..]).unwrap();
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, -180.0, 90.0, 0.0][..]).unwrap();
+        // Top rows dark (1.0 in 0..255 space), bottom rows bright (200.0 in 0..255 space).
+        let mut pixels = Vec::with_capacity((w * h * 3) as usize);
+        for r in 0..h {
+            let v = if r < 4 { 1.0f32 } else { 200.0f32 };
+            for _c in 0..w {
+                pixels.extend_from_slice(&[v, v, v]);
+            }
+        }
+        img.write_data(&pixels).unwrap();
+    }
+    let tiled = TiledGeoTiff::open_on(&path, &Wgs84, 1 << 20).unwrap();
+    // Top pixel must be scaled by 1.0 (value ~1), NOT 255.0 (value 255)!
+    let dark = tiled.sample(-90.0, 60.0, Resampling::Nearest).unwrap();
+    assert_eq!(dark, [1, 1, 1, 255], "dark chunk was mis-scaled: {dark:?}");
+    let bright = tiled.sample(-90.0, -60.0, Resampling::Nearest).unwrap();
+    assert_eq!(bright, [200, 200, 200, 255]);
+}
+
+#[test]
+fn cog_local_overview_ifd_selected_for_low_zoom() {
+    use cosmotiler::core::body::Wgs84;
+    use cosmotiler::raster::geotiff::{OverviewTarget, TiledGeoTiff};
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGB8;
+    use tiff::tags::Tag;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("multi_ifd_cog.tif");
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut enc = TiffEncoder::new(f).unwrap();
+        // IFD 0: 64x32 (5.625 deg/px)
+        {
+            let mut img = enc.new_image::<RGB8>(64, 32).unwrap();
+            img.encoder().write_tag(Tag::ModelPixelScaleTag, &[360.0 / 64.0, 180.0 / 32.0, 0.0][..]).unwrap();
+            img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, -180.0, 90.0, 0.0][..]).unwrap();
+            img.write_data(&vec![10u8; 64 * 32 * 3]).unwrap();
+        }
+        // IFD 1: 32x16 overview (11.25 deg/px)
+        {
+            let mut img = enc.new_image::<RGB8>(32, 16).unwrap();
+            img.encoder().write_tag(Tag::NewSubfileType, 1u32).unwrap();
+            img.write_data(&vec![20u8; 32 * 16 * 3]).unwrap();
+        }
+        // IFD 2: 16x8 overview (22.5 deg/px)
+        {
+            let mut img = enc.new_image::<RGB8>(16, 8).unwrap();
+            img.encoder().write_tag(Tag::NewSubfileType, 1u32).unwrap();
+            img.write_data(&vec![30u8; 16 * 8 * 3]).unwrap();
+        }
+    }
+
+    // Requesting coarse zoom (e.g. target 25 deg/px) should pick IFD 2 (16x8).
+    let coarse = TiledGeoTiff::open_for_zoom_on(&path, &Wgs84, 1 << 20, Some(OverviewTarget { deg_per_px: 25.0, m_per_px: 1e7 })).unwrap();
+    assert_eq!(coarse.ifd_index(), 2);
+    assert_eq!((coarse.width, coarse.height), (16, 8));
+    assert_eq!(coarse.sample(0.0, 0.0, Resampling::Nearest), Some([30, 30, 30, 255]));
+
+    // Requesting medium zoom (target 12 deg/px) should pick IFD 1 (32x16).
+    let med = TiledGeoTiff::open_for_zoom_on(&path, &Wgs84, 1 << 20, Some(OverviewTarget { deg_per_px: 12.0, m_per_px: 1e6 })).unwrap();
+    assert_eq!(med.ifd_index(), 1);
+    assert_eq!((med.width, med.height), (32, 16));
+    assert_eq!(med.sample(0.0, 0.0, Resampling::Nearest), Some([20, 20, 20, 255]));
+
+    // Requesting fine zoom (target 1 deg/px) should stay on IFD 0 (64x32).
+    let fine = TiledGeoTiff::open_for_zoom_on(&path, &Wgs84, 1 << 20, Some(OverviewTarget { deg_per_px: 1.0, m_per_px: 1e5 })).unwrap();
+    assert_eq!(fine.ifd_index(), 0);
+    assert_eq!((fine.width, fine.height), (64, 32));
+    assert_eq!(fine.sample(0.0, 0.0, Resampling::Nearest), Some([10, 10, 10, 255]));
+}

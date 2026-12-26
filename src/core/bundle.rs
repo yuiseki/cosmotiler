@@ -317,7 +317,7 @@ type TileDedupMap = HashMap<Box<[u8]>, (u64, u32), BuildHasherDefault<TileBytesH
 type PtrDedupMap = HashMap<usize, (u64, u32), BuildHasherDefault<TileBytesHasher>>;
 
 /// Maximum compressed tile size (bytes) eligible for scratch-file deduplication.
-const SCRATCH_DEDUP_MAX_BYTES: usize = 1024;
+const SCRATCH_DEDUP_MAX_BYTES: usize = 8192;
 /// Maximum distinct small tiles kept in the scratch deduplication table (~40 MB worst case).
 const SCRATCH_DEDUP_MAX_ENTRIES: usize = 262_144;
 

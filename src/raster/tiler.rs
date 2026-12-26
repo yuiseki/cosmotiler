@@ -1,8 +1,9 @@
 //! Inverse-projection raster tiler (HEALPix or Web Mercator XYZ) with 2x2 pyramid downsampling
 //! for Imagery and DEM.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use rayon::prelude::*;
@@ -176,6 +177,7 @@ pub fn build_imagery_with(
     let min_z = opts.min_order;
     let enc_opts = ImageryEncodeOptions { quality: opts.quality, lossless: opts.lossless, webp_method: opts.webp_method };
     let global = b.is_global_lon() && b.south <= -85.0 && b.north >= 85.0;
+    let uniform_cache: Mutex<HashMap<[u8; 4], Arc<[u8]>>> = Mutex::new(HashMap::new());
 
     let mut total_tiles = 0u64;
     let roots = tiles_for_bounds_in(proj, min_z, b);
@@ -192,6 +194,7 @@ pub fn build_imagery_with(
             max_z,
             size,
             opts.resampling,
+            &uniform_cache,
             &mut writers,
             &mut total_tiles,
             face,
@@ -199,6 +202,7 @@ pub fn build_imagery_with(
             ix,
             iy,
         )?;
+        src.check_error()?;
     }
 
     let faces = writers.finish()?;
@@ -211,6 +215,59 @@ pub fn build_imagery_with(
 
 /// Depth of each parallel leaf subtree (`2^3 x 2^3 = 64` max RGBA tiles in RAM at once, ~16 MiB at 256px).
 const IMAGERY_SUBTREE_DEPTH: u8 = 3;
+
+enum EncodedTile {
+    Owned(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+/// Returns `Some(px)` if every pixel in `rgba` is identical to `px` (fast early exit on first mismatch).
+#[inline]
+fn uniform_pixel(rgba: &[u8]) -> Option<[u8; 4]> {
+    if rgba.len() < 4 {
+        return None;
+    }
+    let first: [u8; 4] = [rgba[0], rgba[1], rgba[2], rgba[3]];
+    let first_u32 = u32::from_ne_bytes(first);
+    for chunk in rgba.chunks_exact(4) {
+        if u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) != first_u32 {
+            return None;
+        }
+    }
+    Some(first)
+}
+
+fn encode_imagery_cached(
+    rgba: &[u8],
+    size: u32,
+    format: ImageFormat,
+    enc_opts: ImageryEncodeOptions,
+    uniform_cache: &Mutex<HashMap<[u8; 4], Arc<[u8]>>>,
+) -> Result<EncodedTile> {
+    if let Some(px) = uniform_pixel(rgba) {
+        if let Some(hit) = uniform_cache.lock().unwrap().get(&px) {
+            return Ok(EncodedTile::Shared(Arc::clone(hit)));
+        }
+        let encoded = encode_imagery_with(rgba, size, format, enc_opts)?;
+        let arc: Arc<[u8]> = Arc::from(encoded);
+        let mut guard = uniform_cache.lock().unwrap();
+        if guard.len() < 4096 {
+            guard.insert(px, Arc::clone(&arc));
+        }
+        return Ok(EncodedTile::Shared(arc));
+    }
+    Ok(EncodedTile::Owned(encode_imagery_with(rgba, size, format, enc_opts)?))
+}
+
+fn write_encoded_tile(writers: &mut FaceWriters, face: u8, z: u8, x: u32, y: u32, tile: &EncodedTile) -> Result<()> {
+    match tile {
+        EncodedTile::Owned(bytes) => writers.add(face, z, x, y, bytes),
+        EncodedTile::Shared(arc) => {
+            let id = FaceWriters::tile_id(z, x, y)?;
+            writers.add_shared(face, id, z, x, y, arc.as_ptr() as usize, arc.as_ref())
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn process_imagery_subtree(
@@ -225,6 +282,7 @@ fn process_imagery_subtree(
     max_z: u8,
     size: u32,
     resampling: Resampling,
+    uniform_cache: &Mutex<HashMap<[u8; 4], Arc<[u8]>>>,
     writers: &mut FaceWriters,
     total_tiles: &mut u64,
     face: u8,
@@ -258,20 +316,21 @@ fn process_imagery_subtree(
                 Some(((f, cx, cy), rgba))
             })
             .collect();
+        src.check_error()?;
         if rendered.is_empty() {
             return Ok(None);
         }
         let mut level: BTreeMap<(u8, u32, u32), Vec<u8>> = rendered.into_iter().collect();
         for cur_z in (z..=max_z).rev() {
             if cur_z >= min_z {
-                let encoded: Vec<((u8, u32, u32), Vec<u8>)> = level
+                let encoded: Vec<((u8, u32, u32), EncodedTile)> = level
                     .par_iter()
-                    .map(|(&k, rgba)| Ok((k, encode_imagery_with(rgba, size, format, enc_opts)?)))
+                    .map(|(&k, rgba)| Ok((k, encode_imagery_cached(rgba, size, format, enc_opts, uniform_cache)?)))
                     .collect::<Result<_>>()?;
                 let y_max = (1u32 << cur_z) - 1;
-                for ((f, cx, cy), bytes) in encoded {
+                for ((f, cx, cy), tile) in encoded {
                     let y = if xyz { y_max - cy } else { cy };
-                    writers.add(f, cur_z, cx, y, &bytes)?;
+                    write_encoded_tile(writers, f, cur_z, cx, y, &tile)?;
                     *total_tiles += 1;
                 }
             }
@@ -283,20 +342,20 @@ fn process_imagery_subtree(
     }
 
     // Recurse depth-first post-order so at most 4 child RGBA tiles live at each level.
-    let tl = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, writers, total_tiles, face, z + 1, ix * 2, iy * 2 + 1)?;
-    let tr = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, writers, total_tiles, face, z + 1, ix * 2 + 1, iy * 2 + 1)?;
-    let bl = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, writers, total_tiles, face, z + 1, ix * 2, iy * 2)?;
-    let br = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, writers, total_tiles, face, z + 1, ix * 2 + 1, iy * 2)?;
+    let tl = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2, iy * 2 + 1)?;
+    let tr = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2 + 1, iy * 2 + 1)?;
+    let bl = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2, iy * 2)?;
+    let br = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2 + 1, iy * 2)?;
     if tl.is_none() && tr.is_none() && bl.is_none() && br.is_none() {
         return Ok(None);
     }
     let out = downsample_imagery_quad([tl.as_deref(), tr.as_deref(), bl.as_deref(), br.as_deref()], size);
     drop((tl, tr, bl, br));
     if z >= min_z {
-        let bytes = encode_imagery_with(&out, size, format, enc_opts)?;
+        let tile = encode_imagery_cached(&out, size, format, enc_opts, uniform_cache)?;
         let y_max = (1u32 << z) - 1;
         let y = if xyz { y_max - iy } else { iy };
-        writers.add(face, z, ix, y, &bytes)?;
+        write_encoded_tile(writers, face, z, ix, y, &tile)?;
         *total_tiles += 1;
     }
     Ok(if z > min_z { Some(out) } else { None })
@@ -311,28 +370,51 @@ fn downsample_imagery_quad(quads: [Option<&[u8]>; 4], size: u32) -> Vec<u8> {
         (quads[3], half, half),
     ];
     let mut out = vec![0u8; (size * size * 4) as usize];
+    let sz = size as usize;
+    let hf = half as usize;
     for (child_opt, ox, oy) in q {
         let Some(child) = child_opt else { continue };
-        for r in 0..half {
-            for c in 0..half {
-                let (mut ra, mut ga, mut ba, mut aa, mut w_rgb) = (0u32, 0u32, 0u32, 0u32, 0u32);
-                for dr in 0..2 {
-                    for dc in 0..2 {
-                        let idx = (((r * 2 + dr) * size + (c * 2 + dc)) * 4) as usize;
-                        let a = child[idx + 3] as u32;
-                        aa += a;
-                        w_rgb += a;
-                        ra += child[idx] as u32 * a;
-                        ga += child[idx + 1] as u32 * a;
-                        ba += child[idx + 2] as u32 * a;
-                    }
+        let opaque = child.chunks_exact(4).all(|p| p[3] == 255);
+        if opaque {
+            // Fast shift-only 2x2 box filter for fully opaque tiles (exact match with alpha-weighted average).
+            for r in 0..hf {
+                let row0 = (r * 2) * sz * 4;
+                let row1 = (r * 2 + 1) * sz * 4;
+                let dst_row = (oy as usize + r) * sz * 4 + ox as usize * 4;
+                for c in 0..hf {
+                    let i00 = row0 + c * 8;
+                    let i01 = i00 + 4;
+                    let i10 = row1 + c * 8;
+                    let i11 = i10 + 4;
+                    let dst = dst_row + c * 4;
+                    out[dst] = ((child[i00] as u32 + child[i01] as u32 + child[i10] as u32 + child[i11] as u32 + 2) >> 2) as u8;
+                    out[dst + 1] = ((child[i00 + 1] as u32 + child[i01 + 1] as u32 + child[i10 + 1] as u32 + child[i11 + 1] as u32 + 2) >> 2) as u8;
+                    out[dst + 2] = ((child[i00 + 2] as u32 + child[i01 + 2] as u32 + child[i10 + 2] as u32 + child[i11 + 2] as u32 + 2) >> 2) as u8;
+                    out[dst + 3] = 255;
                 }
-                let dst = (((oy + r) * size + (ox + c)) * 4) as usize;
-                if w_rgb > 0 {
-                    out[dst] = ((ra + w_rgb / 2) / w_rgb) as u8;
-                    out[dst + 1] = ((ga + w_rgb / 2) / w_rgb) as u8;
-                    out[dst + 2] = ((ba + w_rgb / 2) / w_rgb) as u8;
-                    out[dst + 3] = ((aa + 2) / 4) as u8;
+            }
+        } else {
+            for r in 0..half {
+                for c in 0..half {
+                    let (mut ra, mut ga, mut ba, mut aa, mut w_rgb) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                    for dr in 0..2 {
+                        for dc in 0..2 {
+                            let idx = (((r * 2 + dr) * size + (c * 2 + dc)) * 4) as usize;
+                            let a = child[idx + 3] as u32;
+                            aa += a;
+                            w_rgb += a;
+                            ra += child[idx] as u32 * a;
+                            ga += child[idx + 1] as u32 * a;
+                            ba += child[idx + 2] as u32 * a;
+                        }
+                    }
+                    let dst = (((oy + r) * size + (ox + c)) * 4) as usize;
+                    if w_rgb > 0 {
+                        out[dst] = ((ra + w_rgb / 2) / w_rgb) as u8;
+                        out[dst + 1] = ((ga + w_rgb / 2) / w_rgb) as u8;
+                        out[dst + 2] = ((ba + w_rgb / 2) / w_rgb) as u8;
+                        out[dst + 3] = ((aa + 2) / 4) as u8;
+                    }
                 }
             }
         }
@@ -351,6 +433,9 @@ fn render_imagery_tile_in(
     size: u32,
     mode: Resampling,
 ) -> Option<Vec<u8>> {
+    if mercator {
+        return src.render_tile_mercator(z, ix, iy, size, mode);
+    }
     let n = (1u64 << z) as f64;
     let s = size as f64;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
@@ -360,13 +445,8 @@ fn render_imagery_tile_in(
         let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
         for col in 0..size {
             let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
-            let sample = if mercator {
-                src.sample_mercator(fx, fy, mode)
-            } else {
-                let (lon, lat) = proj.to_lon_lat(face, fx, fy);
-                src.sample(lon, lat, mode)
-            };
-            if let Some(p) = sample {
+            let (lon, lat) = proj.to_lon_lat(face, fx, fy);
+            if let Some(p) = src.sample(lon, lat, mode) {
                 if p[3] > 0 {
                     any = true;
                 }
