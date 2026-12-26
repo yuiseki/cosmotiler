@@ -129,8 +129,8 @@ cargo build --release
 
 # Overture Maps: a folder of its files as a release lays them out (theme=base/type=water/*.parquet, ...)
 ./target/release/cosmotiler vector overture/ out/overture.pmtiles --min-zoom 0
-# ... or as a Protomaps basemap, for its styles
-./target/release/cosmotiler vector overture/ out/basemap.pmtiles --schema protomaps --download --bounds 7.40,43.72,7.45,43.76 --min-zoom 0 --max-zoom 15
+# ... or what a box needs of a release, downloaded, here as a Protomaps basemap for its styles
+./target/release/cosmotiler vector overture:latest out/monaco.pmtiles --schema protomaps --download --bounds 7.40,43.72,7.45,43.76 --min-zoom 0 --max-zoom 15
 
 # Vector (HEALPix multi-face bundle)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
@@ -153,10 +153,11 @@ cargo build --release
 
 - **Zoom range**: Vector tiles default to `4..=14` (up to `--max-zoom 16`). `--min-order` / `--max-order` are aliases for `--min-zoom` / `--max-zoom`.
 - **GeoJSON / GeoJSONSeq**: Inputs ending in `.geojson`, `.geojsonl`, `.ndjson`, or `.json` are read as GeoJSON (`FeatureCollection` / `Feature`) or streaming NDJSON (with optional RFC 8142 `\x1e` prefixes). Properties `layer`, `kind`, `kind_detail`, `class` (with landcover normalization), `name`/`NAME`, `ref`, `min_order`, and `max_order` map into schema layers (override with `--layer` / `--kind`).
-- **Overture Maps**: A folder is read as Overture Maps, with the `overture` schema unless `--schema protomaps` is given. Give one theme's folder (`overture/theme=buildings`) for that theme alone. One `.parquet` file with a `type` column, as Protomaps' `download-overture.sh` makes, is read too. Files are read from disk; downloading a release is not implemented.
-- **`--bounds W,S,E,N`**: For Overture Maps, the box of the map in degrees: only tiles that meet it are written (Web Mercator), and only what of Natural Earth meets it is read. Without it, Natural Earth is drawn for the whole world.
+- **Overture Maps**: A folder is read as Overture Maps, with the `overture` schema unless `--schema protomaps` is given. Give one theme's folder (`overture/theme=buildings`) for that theme alone. One `.parquet` file with a `type` column, as Protomaps' `download-overture.sh` makes, is read too. `overture:2026-12-16.0` or `overture:latest` is a release to download, with `--download` and `--bounds`.
+- **`--bounds W,S,E,N`**: For Overture Maps, the box of the map in degrees: only rows and records of Natural Earth that meet it are read, and only tiles that meet it are written (Web Mercator; HEALPix tiles are not left out, so features much larger than the box are cut in full). Without it, Natural Earth is drawn for the whole world.
 - **`--cache DIR`**: Scratch directory for disk-backed stores (use a fast SSD; default `$XDG_CACHE_HOME/cosmotiler` or `~/.cache/cosmotiler`).
 - **`--download`**: Fetches what the schema reads beside OpenStreetMap (Natural Earth, water polygons, lake centerlines, land cover, QRank) from the addresses Planetiler's profiles use. A file that is already there is used, however old: delete it to get a new one. An interrupted download resumes. An option given by hand, or `none`, comes first: `--download --water-polygons none` skips that 0.8 GB file.
+- **`--download` of Overture Maps**: Finds the files of the release that meet `--bounds` in its [STAC](https://stac.overturemaps.org) index and copies only their row groups that do, with HTTP range requests, for the types the schema reads. Monaco takes 155 MB of a release of over 600 GB for `--schema protomaps`. They are kept under `overture/<release>/<bounds>` in `--sources` and used again; the index holds the newest releases only.
 - **`--sources DIR`**: Where `--download` keeps the files (default `sources` under `--cache`). The names are Planetiler's, so its own `data/sources` works too.
 - **`--spill-memory SIZE`**: Keeps up to `SIZE` (e.g. `40G`) of compact tile pieces in RAM before spilling to bucket files under `--cache`.
 - **`--water-polygons FILE.parquet|none`**: Takes the sea from water polygons (Planetiler's `water_polygons.parquet`, made from the whole planet's coastlines) instead of from the extract's coastlines, which cannot say where the sea ends: land beyond an extract but within its header's bounds has no coastline in the file and would be filled with sea. Only row groups that meet the bounds are read (0.07 s for Japan, 1.5 s for the planet).

@@ -287,6 +287,10 @@ pub trait Schema: Sync {
     fn reads_overture(&self) -> bool {
         false
     }
+    /// The types of Overture Maps the schema reads; all of them when none are named.
+    fn overture_types(&self) -> Option<&'static [&'static str]> {
+        None
+    }
     /// What a row of Overture Maps gives; its features are drawn as its geometry is, or as a part
     /// of its line.
     fn overture(&self, record: &crate::vector::sources::overture::Record<'_>) -> Vec<crate::vector::sources::overture::Part> {

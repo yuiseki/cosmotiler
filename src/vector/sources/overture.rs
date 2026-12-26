@@ -8,16 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use parquet::file::metadata::RowGroupMetaData;
 use parquet::file::reader::FileReader;
 use parquet::file::serialized_reader::SerializedFileReader;
+use parquet::file::statistics::Statistics;
 use parquet::record::Field;
 use parquet::schema::types::Type;
 use rayon::prelude::*;
 
 use crate::schema::{Class, Draw, Props, PropsInterner, PropsTable, Schema};
 use crate::spill::Spill;
-use crate::vector::geom::{Feature, Geom, Pt, area_world};
-use crate::vector::sources::osm::{BlockOut, cut_features, intern_and_spill};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, area_world};
+use crate::vector::sources::osm::{BlockOut, cut_features_within, intern_and_spill};
 
 /// The columns that are not attributes: the geometry, and the box that finds it.
 const GEOMETRY: &str = "geometry";
@@ -236,13 +238,17 @@ fn open(path: &Path) -> Result<SerializedFileReader<File>> {
 
 /// Read every file under `path` and cut what the schema makes of its rows into tile pieces of
 /// zoom `min` to `max`, spilled to `out`, after `extra`, features from elsewhere (Natural Earth).
-pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, path: &Path, min: u8, max: u8, extra: Vec<Feature>, out: &mut Spill) -> Result<(PropsTable, Stats)> {
-    let sources = sources(path)?;
+/// With `within`, only the rows whose box meets it.
+#[allow(clippy::too_many_arguments)]
+pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, path: &Path, min: u8, max: u8, extra: Vec<Feature>, within: Option<Rect>, out: &mut Spill) -> Result<(PropsTable, Stats)> {
+    let mut sources = sources(path)?;
+    let wanted = |kind: &str| schema.overture_types().is_none_or(|t| t.contains(&kind));
+    sources.retain(|s| s.kind.as_deref().is_none_or(wanted));
     let mut groups: Vec<(&Source, usize)> = vec![];
     let mut unknown = std::collections::BTreeSet::new();
     for s in &sources {
         let file = open(&s.path)?;
-        groups.extend((0..file.num_row_groups()).map(|g| (s, g)));
+        groups.extend((0..file.num_row_groups()).filter(|&g| within.is_none_or(|b| group_meets(file.metadata().row_group(g), b))).map(|g| (s, g)));
         let columns = file.metadata().file_metadata().schema().get_fields();
         if s.kind.is_none() && !columns.iter().any(|c| c.name() == TYPE) {
             bail!("{}: not Overture Maps: neither a folder of its path (type=water) nor a column `{TYPE}` says of what type it is", s.path.display());
@@ -255,11 +261,13 @@ pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProject
     }
     let mut stats = Stats { files: sources.len(), ..Default::default() };
     let mut interner = PropsInterner::default();
+    // Tiles of other projections are not left out by a box.
+    let tiles = within.filter(|_| proj.faces() == 1).map(|r| [r.x0, r.y0, r.x1, r.y1]);
     let cut = |fs: &[Feature]| -> Vec<BlockOut> {
         fs.par_chunks(512)
             .map(|fs| {
                 let mut o = BlockOut::default();
-                cut_features(schema, proj, fs, min, max, &mut o);
+                cut_features_within(schema, proj, fs, min, max, tiles, &mut o);
                 o
             })
             .collect()
@@ -275,7 +283,7 @@ pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProject
         let read: Vec<(Vec<BlockOut>, u64)> = window
             .par_iter()
             .map(|(s, g)| {
-                let (features, rows) = read_group(schema, s, *g).with_context(|| format!("in {}, row group {g}", s.path.display()))?;
+                let (features, rows) = read_group(schema, s, *g, within).with_context(|| format!("in {}, row group {g}", s.path.display()))?;
                 Ok((cut(&features), rows))
             })
             .collect::<Result<_>>()?;
@@ -291,18 +299,43 @@ pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProject
     Ok((interner.into_table(), stats))
 }
 
+/// Whether a row group may hold rows that meet the box: unless its statistics show it beyond.
+pub(crate) fn group_meets(g: &RowGroupMetaData, b: Rect) -> bool {
+    let bound = |name: &str, min: bool| -> Option<f64> {
+        let c = g.columns().iter().find(|c| matches!(c.column_path().parts(), [b, n] if b == BBOX && n == name))?;
+        match c.statistics()? {
+            Statistics::Float(s) => if min { s.min_opt() } else { s.max_opt() }.map(|v| f64::from(*v)),
+            Statistics::Double(s) => if min { s.min_opt() } else { s.max_opt() }.copied(),
+            _ => None,
+        }
+    };
+    !(bound("xmin", true).is_some_and(|v| v > b.x1)
+        || bound("xmax", false).is_some_and(|v| v < b.x0)
+        || bound("ymin", true).is_some_and(|v| v > b.y1)
+        || bound("ymax", false).is_some_and(|v| v < b.y0))
+}
+
 /// The features the schema makes of a row group's rows, and the number of rows.
-fn read_group(schema: &dyn Schema, s: &Source, g: usize) -> Result<(Vec<Feature>, u64)> {
+fn read_group(schema: &dyn Schema, s: &Source, g: usize, within: Option<Rect>) -> Result<(Vec<Feature>, u64)> {
     let file = open(&s.path)?;
     let group = file.get_row_group(g)?;
     let root = file.metadata().file_metadata().schema();
-    let fields: Vec<Arc<Type>> = root.get_fields().iter().filter(|f| f.name() != BBOX).cloned().collect();
+    let fields: Vec<Arc<Type>> = root.get_fields().iter().filter(|f| f.name() != BBOX || within.is_some()).cloned().collect();
     let wanted = Type::group_type_builder(root.name()).with_fields(fields).build()?;
     let mut out = vec![];
     let mut rows = 0;
     for row in group.get_row_iter(Some(wanted))? {
-        rows += 1;
         let mut columns = row?.into_columns();
+        let bbox = columns.iter().position(|(n, _)| n == BBOX).map(|at| columns.remove(at).1);
+        if let (Some(b), Some(bbox)) = (within, bbox) {
+            let side = |name| child(&bbox, name).and_then(as_f64);
+            if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (side("xmin"), side("ymin"), side("xmax"), side("ymax"))
+                && (x0 > b.x1 || x1 < b.x0 || y0 > b.y1 || y1 < b.y0)
+            {
+                continue;
+            }
+        }
+        rows += 1;
         let Some(at) = columns.iter().position(|(n, _)| n == GEOMETRY) else { bail!("no column `{GEOMETRY}`") };
         let Field::Bytes(wkb) = columns.remove(at).1 else { continue };
         let geoms = crate::vector::sources::gpkg::wkb(wkb.data())?;

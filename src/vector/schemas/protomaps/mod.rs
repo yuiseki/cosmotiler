@@ -365,6 +365,9 @@ impl Schema for Protomaps {
     fn reads_overture(&self) -> bool {
         true
     }
+    fn overture_types(&self) -> Option<&'static [&'static str]> {
+        Some(&overture::TYPES)
+    }
     fn overture(&self, r: &crate::vector::sources::overture::Record<'_>) -> Vec<crate::vector::sources::overture::Part> {
         overture::make(r, &self.cx())
     }

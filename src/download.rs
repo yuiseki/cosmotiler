@@ -9,7 +9,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use ureq::http::header;
 
 use crate::vector::schema::Schema;
@@ -33,6 +33,11 @@ pub struct Sources {
 impl Sources {
     pub fn new(dir: PathBuf) -> Self {
         Sources { dir }
+    }
+
+    /// The folder of what the schema reads of a release of Overture Maps within a box.
+    pub fn fetch_overture(&self, schema: &dyn Schema, release: &str, within: crate::vector::geom::Rect) -> Result<PathBuf> {
+        crate::vector::sources::overture_release::fetch(&self.dir, release, schema.overture_types(), within)
     }
 
     /// What the schema reads Natural Earth from, and the (address, file) pairs it takes; none if
@@ -89,6 +94,111 @@ fn table_url(table: &str) -> String {
     format!("{NATURAL_EARTH}/{scale}/{}/{table}.zip", if cultural { "cultural" } else { "physical" })
 }
 
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent(concat!("cosmotiler/", env!("CARGO_PKG_VERSION")))
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_body(Some(BODY_TIME))
+        .build()
+        .into()
+}
+
+/// A file read in parts, by HTTP range requests.
+pub struct Remote {
+    agent: ureq::Agent,
+    url: String,
+    pub len: u64,
+}
+
+impl Remote {
+    pub fn open(url: &str) -> Result<Remote> {
+        let mut r = Remote { agent: agent(), url: url.to_string(), len: u64::MAX };
+        // The answer to any range says how long the whole is.
+        r.len = r.asked(0, 1)?.1;
+        Ok(r)
+    }
+
+    /// `len` bytes from `from` on.
+    pub fn range(&self, from: u64, len: u64) -> Result<Vec<u8>> {
+        if len == 0 {
+            return Ok(vec![]);
+        }
+        let (bytes, whole) = self.asked(from, len)?;
+        if whole != self.len {
+            bail!("{} changed while it was read", self.url);
+        }
+        Ok(bytes)
+    }
+
+    /// The text at `url`.
+    pub fn text(url: &str) -> Result<String> {
+        let agent = agent();
+        let bytes = again(|| {
+            let mut res = agent.get(url).call().map_err(|e| Stop::Again(e.into()))?;
+            status(res.status().as_u16(), 200)?;
+            read_all(res.body_mut().as_reader(), None)
+        })
+        .with_context(|| format!("reading {url}"))?;
+        String::from_utf8(bytes).with_context(|| format!("{url} is not text"))
+    }
+
+    fn asked(&self, from: u64, len: u64) -> Result<(Vec<u8>, u64)> {
+        let to = from + len - 1;
+        again(|| {
+            let mut res = self.agent.get(&self.url).header(header::RANGE, format!("bytes={from}-{to}")).call().map_err(|e| Stop::Again(e.into()))?;
+            if res.status().as_u16() == 200 {
+                return Err(Stop::Final(anyhow::anyhow!("the server does not send parts of a file")));
+            }
+            status(res.status().as_u16(), 206)?;
+            // "bytes 1000-1999/2000"
+            let sent = res.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            let whole = sent.strip_prefix(&format!("bytes {from}-{to}/")).and_then(|n| n.parse().ok());
+            let whole = whole.ok_or_else(|| Stop::Final(anyhow::anyhow!("asked for bytes {from}-{to}, was sent {sent:?}")))?;
+            Ok((read_all(res.body_mut().as_reader(), Some(len))?, whole))
+        })
+        .with_context(|| format!("reading {}", self.url))
+    }
+}
+
+/// `f` again, a few times, while what stops it may pass.
+fn again<T>(mut f: impl FnMut() -> Result<T, Stop>) -> Result<T> {
+    let mut failed = 0;
+    loop {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(Stop::Final(e)) => return Err(e),
+            Err(Stop::Again(e)) => {
+                failed += 1;
+                if failed >= TRIES {
+                    return Err(e);
+                }
+                eprintln!("  {e:#}; trying again");
+                std::thread::sleep(Duration::from_secs(1 << failed));
+            }
+        }
+    }
+}
+
+fn status(got: u16, want: u16) -> Result<(), Stop> {
+    match got {
+        s if s == want => Ok(()),
+        s @ (408 | 429 | 500..=599) => Err(Stop::Again(anyhow::anyhow!("the server answered {s}"))),
+        s => Err(Stop::Final(anyhow::anyhow!("the server answered {s}"))),
+    }
+}
+
+/// All of a body, which is `len` bytes when that is known.
+fn read_all(body: impl Read, len: Option<u64>) -> Result<Vec<u8>, Stop> {
+    let mut out = Vec::with_capacity(len.unwrap_or(0) as usize);
+    body.take(len.map_or(u64::MAX, |l| l + 1)).read_to_end(&mut out).map_err(|e| Stop::Again(e.into()))?;
+    match len {
+        Some(l) if l != out.len() as u64 => Err(Stop::Again(anyhow::anyhow!("{} bytes of {l} came", out.len()))),
+        _ => Ok(out),
+    }
+}
+
 /// Downloads `url` to `to` unless it is there; whether it did.
 pub fn fetch(url: &str, to: &Path) -> Result<bool> {
     if to.exists() {
@@ -110,14 +220,7 @@ pub fn fetch(url: &str, to: &Path) -> Result<bool> {
         return Ok(false);
     }
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .user_agent(concat!("cosmotiler/", env!("CARGO_PKG_VERSION")))
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_recv_body(Some(BODY_TIME))
-        .build()
-        .into();
+    let agent = agent();
     let t = Instant::now();
     eprintln!("downloading {url}");
     let mut failed = 0;

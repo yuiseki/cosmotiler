@@ -680,6 +680,12 @@ type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
 /// Features to tile pieces, with properties deduplicated locally to the batch of features.
 /// Each layer is cut with the schema's buffer around its tiles.
 pub(crate) fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, o: &mut BlockOut) {
+    cut_features_within(schema, proj, features, min, max, None, o)
+}
+
+/// [`cut_features`], for no more than the Web Mercator tiles that meet a box (west, south, east,
+/// north) when one is given.
+pub(crate) fn cut_features_within(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, within: Option<[f64; 4]>, o: &mut BlockOut) {
     let mut seen: FastMap<&Props, u32> = FastMap::with_capacity_and_hasher(features.len().min(4096), Default::default());
     let mut few_of: FastMap<u32, Option<(usize, u8, u8, fn(u8) -> f64, u32)>> = FastMap::default();
     let mut ffs = Vec::with_capacity(2);
@@ -696,6 +702,9 @@ pub(crate) fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projecti
             }
         };
         o.across_faces += crate::tiler::project_one_into(proj, f, id, &mut ffs);
+        if let Some(b) = within {
+            ffs = ffs.iter().flat_map(|ff| crate::vector::within::for_tiles(ff, b, min, max)).collect();
+        }
         // Where the schema tells polygons of few points apart: the properties their pieces carry.
         let few = match f.geom {
             Geom::Area(_) => *few_of.entry(id).or_insert_with(|| {

@@ -300,6 +300,7 @@ name = "cosmotiler"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "cdshealpix",
  "flate2",
  "i_overlay",

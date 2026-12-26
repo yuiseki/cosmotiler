@@ -8,6 +8,7 @@ repository = "https://github.com/yuiseki/cosmotiler"
 
 [dependencies]
 anyhow = "1.0.105"
+bytes = "1.12"
 cdshealpix = "0.10.2"
 i_overlay = { version = "9.3.0", default-features = false }
 libdeflater = "1.27.1"

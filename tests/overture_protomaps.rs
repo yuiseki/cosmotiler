@@ -29,7 +29,7 @@ fn draw_from(input: &str) -> Vec<Drawn> {
     let dir = tempfile::tempdir().unwrap();
     let s = Protomaps::new();
     let mut spill = Spill::create(dir.path()).unwrap();
-    let (props, _) = overture::read(&s, &WebMercator, Path::new(input), 0, 15, vec![], &mut spill).unwrap();
+    let (props, _) = overture::read(&s, &WebMercator, Path::new(input), 0, 15, vec![], None, &mut spill).unwrap();
     let mut out = vec![];
     for b in spill.finish().unwrap().iter() {
         let tiler::Tiled { tiles, props: tp } = tiler::group(b.read().unwrap(), &props);

@@ -18,7 +18,7 @@ fn tiles(max: u8) -> BTreeMap<(&'static str, u8), Vec<Props>> {
     let dir = tempfile::tempdir().unwrap();
     let s = schema::by_name("overture").unwrap();
     let mut spill = Spill::create(dir.path()).unwrap();
-    let (props, st) = overture::read(s, &WebMercator, Path::new(MONACO), 0, max, vec![], &mut spill).unwrap();
+    let (props, st) = overture::read(s, &WebMercator, Path::new(MONACO), 0, max, vec![], None, &mut spill).unwrap();
     assert_eq!(st.files, 15);
     let mut out: BTreeMap<_, Vec<Props>> = BTreeMap::new();
     for b in spill.finish().unwrap().iter() {

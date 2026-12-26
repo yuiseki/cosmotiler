@@ -12,6 +12,9 @@ use crate::vector::props::Props;
 use crate::vector::schema::Draw;
 use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, items};
 
+/// The types the layers read.
+pub const TYPES: [&str; 10] = ["building", "building_part", "land", "land_use", "land_cover", "water", "infrastructure", "segment", "place", "division"];
+
 /// The name an object has, whatever its language.
 fn name<'a>(r: &'a Record<'_>) -> Option<&'a str> {
     r.get("names").and_then(|n| child(n, "primary")).and_then(as_str)
