@@ -161,6 +161,9 @@ cargo build --release
 # Vector (HEALPix multi-face bundle)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
 
+# Vector (one .equat archive, with no intermediate face PMTiles)
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.equat --projection healpix [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
+
 # Imagery (single or multi-file GeoTIFF mosaic: Geographic, Equirectangular, or EPSG:3857)
 ./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 6] [--format webp|png|jpg] [--quality 85] [--webp-method 4] [--lossless] [--center lon,lat[,zoom]] [--spill-memory 512M]
 ./target/release/cosmotiler imagery WAC_HAPKE_3BAND_*.TIF out/moon.pmtiles --min-zoom 0 --max-zoom 6 --format webp

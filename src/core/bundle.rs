@@ -14,6 +14,8 @@ use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, TileId
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
+mod equat;
+
 
 /// Encoded image format for imagery tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -677,12 +679,20 @@ pub fn write_index(dir: &Path, faces: &[FaceSummary], min: u8, max: u8, source: 
 
 /// The catalog next to the archives for any EqualTiles bundle specification.
 pub fn write_index_with_spec(dir: &Path, faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<()> {
+    std::fs::write(dir.join("index.json"), catalog(faces, spec, source)?.to_string())?;
+    Ok(())
+}
+
+fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Value> {
     let made = std::process::Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%S.000Z"]).output()?.stdout;
     let mut index = Map::new();
     index.insert("made".into(), json!(String::from_utf8_lossy(&made).trim()));
     index.insert("source".into(), json!(source));
     index.insert("attribution".into(), json!(spec.attribution));
-    index.insert("kind".into(), json!(spec.kind.kind_str()));
+    // The SPEC knows vector tiles by there being no kind: readers skip a kind they do not know.
+    if !matches!(spec.kind, TileKind::VectorMlt { .. }) {
+        index.insert("kind".into(), json!(spec.kind.kind_str()));
+    }
     index.insert("format".into(), json!(spec.kind.format_str()));
     index.insert("minOrder".into(), json!(spec.min_order));
     index.insert("maxOrder".into(), json!(spec.max_order));
@@ -710,6 +720,5 @@ pub fn write_index_with_spec(dir: &Path, faces: &[FaceSummary], spec: &BundleSpe
     );
     index.insert("tiles".into(), json!(faces.iter().map(|f| f.tiles).sum::<u64>()));
     index.insert("bytes".into(), json!(faces.iter().map(|f| f.bytes).sum::<u64>()));
-    std::fs::write(dir.join("index.json"), Value::Object(index).to_string())?;
-    Ok(())
+    Ok(Value::Object(index))
 }

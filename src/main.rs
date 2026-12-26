@@ -114,7 +114,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--tile-size 256] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]"
             );
@@ -246,7 +246,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -259,7 +259,17 @@ fn run_vector(args: &[String]) -> Result<()> {
     }
     let release = overture_release::named(input);
     let (mut input, out) = (PathBuf::from(input), PathBuf::from(out));
+    let equat = out.extension().is_some_and(|ext| ext == "equat");
+    if equat && mercator {
+        bail!(".equat output requires --projection healpix");
+    }
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), true)?;
+    if equat && proj.authalic_body().is_none() {
+        bail!(".equat output holds tiles cut by authalic latitude only: leave out --latitude geodetic, or give a directory");
+    }
+    if equat && out.is_dir() {
+        bail!("{} is a directory, not a file to write", out.display());
+    }
     if mercator {
         if out.extension().is_none_or(|e| e != "pmtiles") {
             bail!("with --projection mercator the output is one archive: give a path ending in .pmtiles");
@@ -267,7 +277,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(d)?;
         }
-    } else {
+    } else if !equat {
         std::fs::create_dir_all(&out)?;
     }
 
@@ -449,7 +459,14 @@ fn run_vector(args: &[String]) -> Result<()> {
     } else if center.is_some() {
         bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
     }
-    let writers = if mercator { bundle::FaceWriters::xyz(&out, &cache, spec)? } else { bundle::FaceWriters::with_spec(&out, &cache, spec)? };
+    let writers = if mercator {
+        bundle::FaceWriters::xyz(&out, &cache, spec)?
+    } else if equat {
+        let parent = out.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+        bundle::FaceWriters::with_spec(parent, &cache, spec)?
+    } else {
+        bundle::FaceWriters::with_spec(&out, &cache, spec)?
+    };
     let d_writers_create = t.elapsed();
     let (ns_bread, ns_group, ns_tile_post, ns_encode, ns_gzip, ns_send) = (
         AtomicU64::new(0),
@@ -669,19 +686,25 @@ fn run_vector(args: &[String]) -> Result<()> {
     let d_buckets_free = t_bf.elapsed();
     eprintln!("tiles encoded {}", cosmotiler::mem());
     let t_wf = Instant::now();
-    let summary = writers.finish()?;
+    let source = format!("{} (cosmotiler {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
+    let (summary, output_bytes) = if equat {
+        (Vec::new(), writers.finish_equat(&out, &source)?)
+    } else {
+        let summary = writers.finish()?;
+        let bytes = summary.iter().map(|face| face.bytes).sum();
+        (summary, bytes)
+    };
     let d_writers_finish = t_wf.elapsed();
     eprintln!(
         "group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}",
         n_buckets,
         tiles,
         features,
-        summary.iter().map(|f| f.bytes).sum::<u64>(),
+        output_bytes,
         t.elapsed()
     );
-    let source = format!("{} (cosmotiler {})", input.file_name().unwrap().to_string_lossy(), env!("CARGO_PKG_VERSION"));
     let t_wi = Instant::now();
-    if !mercator {
+    if !mercator && !equat {
         bundle::write_index_with_spec(&out, &summary, &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()).with_projection(proj), &source)?;
     }
     let d_write_index = t_wi.elapsed();
