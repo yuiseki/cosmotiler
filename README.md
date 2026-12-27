@@ -170,6 +170,8 @@ On 8 threads unless noted:
 
 ## Quick Start
 
+Tested on Linux (x86-64) and macOS (Apple silicon). A few tiles may differ between the two in the last digit of their rounding.
+
 ```sh
 cargo build --release
 
