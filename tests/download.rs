@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cosmotiler::download::{self, Sources};
 use cosmotiler::schema;
@@ -17,6 +18,8 @@ enum Do {
     /// As `Serve`, but the connection closes after this many bytes.
     Cut(&'static str, usize),
     Status(u16),
+    /// As `Cut`, but the connection stays open, and silent.
+    Hang(&'static str, usize),
 }
 
 fn body() -> Vec<u8> {
@@ -45,18 +48,21 @@ fn serve(plan: Vec<Do>) -> (String, Arc<Mutex<Vec<String>>>) {
                     continue;
                 }
                 Do::Serve(e) => (e, usize::MAX),
-                Do::Cut(e, n) => (e, n),
+                Do::Cut(e, n) | Do::Hang(e, n) => (e, n),
             };
             let from = get("range:")
-                .filter(|_| get("if-range:").as_deref() == Some(etag))
-                .and_then(|v| v.strip_prefix("bytes=")?.strip_suffix('-')?.parse::<usize>().ok());
-            let part = &all[from.unwrap_or(0)..];
+                .filter(|_| get("if-range:").is_none_or(|e| e == etag))
+                .and_then(|v| v.strip_prefix("bytes=")?.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap_or(all.len() - 1))));
+            let part = from.map_or(&all[..], |(a, b)| &all[a..=b]);
             let status = match from {
-                Some(f) => format!("206 Partial Content\r\nContent-Range: bytes {f}-{}/{}", all.len() - 1, all.len()),
+                Some((a, b)) => format!("206 Partial Content\r\nContent-Range: bytes {a}-{b}/{}", all.len()),
                 None => "200 OK".to_string(),
             };
             let _ = write!(s, "HTTP/1.1 {status}\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", part.len());
             let _ = s.write_all(&part[..part.len().min(cut)]);
+            if let Do::Hang(..) = plan[n.min(plan.len() - 1)] {
+                std::mem::forget(s);
+            }
         }
     });
     (url, seen)
@@ -94,6 +100,25 @@ fn a_connection_that_closes_early_is_resumed_from_there() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert!(seen[1].contains("range: bytes="), "{}", seen[1]);
+}
+
+#[test]
+fn a_connection_that_goes_silent_is_given_up_and_resumed_from_there() {
+    let idle = Duration::from_millis(500);
+    let t = Instant::now();
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("file.bin");
+    let (url, seen) = serve(vec![Do::Hang("\"a\"", 70_000), Do::Serve("\"a\"")]);
+    download::fetch_within(&url, &to, idle).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), body());
+    assert!(seen.lock().unwrap()[1].contains("range: bytes=70000-"), "{}", seen.lock().unwrap()[1]);
+
+    // The parts of a file too, of which the first asks for its length.
+    let (url, seen) = serve(vec![Do::Serve("\"a\""), Do::Hang("\"a\"", 1_000), Do::Serve("\"a\"")]);
+    let got = download::Remote::open_within(&url, idle).unwrap().range(500, 50_000).unwrap();
+    assert_eq!(got, body()[500..50_500]);
+    assert!(seen.lock().unwrap()[2].contains("range: bytes=1500-50499"), "{}", seen.lock().unwrap()[2]);
+    assert!(t.elapsed() < Duration::from_secs(20));
 }
 
 #[test]

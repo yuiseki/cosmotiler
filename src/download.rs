@@ -18,6 +18,8 @@ use crate::vector::schema::Schema;
 const TRIES: u32 = 4;
 /// A connection is given up after this long and the rest asked for again, so that none hangs.
 const BODY_TIME: Duration = Duration::from_secs(600);
+/// So is one that brings nothing for this long.
+const IDLE: Duration = Duration::from_secs(30);
 
 const NATURAL_EARTH: &str = "https://naciscdn.org/naturalearth";
 const WATER_POLYGONS: &str = "https://planetiler.onthegomap.com/water_polygons.parquet";
@@ -110,11 +112,17 @@ pub struct Remote {
     agent: ureq::Agent,
     url: String,
     pub len: u64,
+    idle: Duration,
 }
 
 impl Remote {
     pub fn open(url: &str) -> Result<Remote> {
-        let mut r = Remote { agent: agent(), url: url.to_string(), len: u64::MAX };
+        Self::open_within(url, IDLE)
+    }
+
+    /// As `open`, with connections given up when they bring nothing for `idle`.
+    pub fn open_within(url: &str, idle: Duration) -> Result<Remote> {
+        let mut r = Remote { agent: agent(), url: url.to_string(), len: u64::MAX, idle };
         // The answer to any range says how long the whole is.
         r.len = r.asked(0, 1)?.1;
         Ok(r)
@@ -136,9 +144,11 @@ impl Remote {
     pub fn text(url: &str) -> Result<String> {
         let agent = agent();
         let bytes = again(|| {
-            let mut res = agent.get(url).call().map_err(|e| Stop::Again(e.into()))?;
+            let res = agent.get(url).call().map_err(|e| Stop::Again(e.into()))?;
             status(res.status().as_u16(), 200)?;
-            read_all(res.body_mut().as_reader(), None)
+            let mut out = vec![];
+            Steady::new(res.into_body().into_reader(), IDLE).read_to_end(&mut out).map_err(|e| Stop::Again(e.into()))?;
+            Ok(out)
         })
         .with_context(|| format!("reading {url}"))?;
         String::from_utf8(bytes).with_context(|| format!("{url} is not text"))
@@ -146,8 +156,11 @@ impl Remote {
 
     fn asked(&self, from: u64, len: u64) -> Result<(Vec<u8>, u64)> {
         let to = from + len - 1;
-        again(|| {
-            let mut res = self.agent.get(&self.url).header(header::RANGE, format!("bytes={from}-{to}")).call().map_err(|e| Stop::Again(e.into()))?;
+        // What came before a connection failed is kept, and only the rest asked for again.
+        let mut out = Vec::with_capacity(len as usize);
+        let whole = again(|| {
+            let from = from + out.len() as u64;
+            let res = self.agent.get(&self.url).header(header::RANGE, format!("bytes={from}-{to}")).call().map_err(|e| Stop::Again(e.into()))?;
             if res.status().as_u16() == 200 {
                 return Err(Stop::Final(anyhow::anyhow!("the server does not send parts of a file")));
             }
@@ -156,9 +169,15 @@ impl Remote {
             let sent = res.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
             let whole = sent.strip_prefix(&format!("bytes {from}-{to}/")).and_then(|n| n.parse().ok());
             let whole = whole.ok_or_else(|| Stop::Final(anyhow::anyhow!("asked for bytes {from}-{to}, was sent {sent:?}")))?;
-            Ok((read_all(res.body_mut().as_reader(), Some(len))?, whole))
+            let left = len - out.len() as u64;
+            Steady::new(res.into_body().into_reader(), self.idle).take(left).read_to_end(&mut out).map_err(|e| Stop::Again(e.into()))?;
+            if out.len() as u64 != len {
+                return Err(Stop::Again(anyhow::anyhow!("{} bytes of {len} came", out.len())));
+            }
+            Ok(whole)
         })
-        .with_context(|| format!("reading {}", self.url))
+        .with_context(|| format!("reading {}", self.url))?;
+        Ok((out, whole))
     }
 }
 
@@ -189,18 +208,58 @@ fn status(got: u16, want: u16) -> Result<(), Stop> {
     }
 }
 
-/// All of a body, which is `len` bytes when that is known.
-fn read_all(body: impl Read, len: Option<u64>) -> Result<Vec<u8>, Stop> {
-    let mut out = Vec::with_capacity(len.unwrap_or(0) as usize);
-    body.take(len.map_or(u64::MAX, |l| l + 1)).read_to_end(&mut out).map_err(|e| Stop::Again(e.into()))?;
-    match len {
-        Some(l) if l != out.len() as u64 => Err(Stop::Again(anyhow::anyhow!("{} bytes of {l} came", out.len()))),
-        _ => Ok(out),
+/// A body that fails when nothing comes for a while: a connection may stay open and silent, which
+/// the HTTP client only bounds for the body as a whole. A thread reads it, and is left behind when
+/// it is stuck.
+struct Steady {
+    from: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    idle: Duration,
+    buf: std::io::Cursor<Vec<u8>>,
+}
+
+impl Steady {
+    fn new(mut body: impl Read + Send + 'static, idle: Duration) -> Steady {
+        let (to, from) = std::sync::mpsc::sync_channel(4);
+        std::thread::spawn(move || {
+            loop {
+                let mut b = vec![0u8; 256 << 10];
+                let r = body.read(&mut b).map(|n| {
+                    b.truncate(n);
+                    b
+                });
+                let end = !matches!(&r, Ok(b) if !b.is_empty());
+                if to.send(r).is_err() || end {
+                    break;
+                }
+            }
+        });
+        Steady { from, idle, buf: Default::default() }
+    }
+}
+
+impl Read for Steady {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use std::sync::mpsc::RecvTimeoutError;
+        if self.buf.position() == self.buf.get_ref().len() as u64 {
+            self.buf = std::io::Cursor::new(match self.from.recv_timeout(self.idle) {
+                Ok(r) => r?,
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("nothing came for {:.0?}", self.idle)));
+                }
+            });
+        }
+        self.buf.read(out)
     }
 }
 
 /// Downloads `url` to `to` unless it is there; whether it did.
 pub fn fetch(url: &str, to: &Path) -> Result<bool> {
+    fetch_within(url, to, IDLE)
+}
+
+/// As `fetch`, with connections given up when they bring nothing for `idle`.
+pub fn fetch_within(url: &str, to: &Path, idle: Duration) -> Result<bool> {
     if to.exists() {
         return Ok(false);
     }
@@ -226,7 +285,7 @@ pub fn fetch(url: &str, to: &Path) -> Result<bool> {
     let mut failed = 0;
     loop {
         let before = file.metadata()?.len();
-        match attempt(&agent, url, &mut file, &etag_path) {
+        match attempt(&agent, url, &mut file, &etag_path, idle) {
             Ok(()) => break,
             Err(Stop::Final(e)) => {
                 if file.metadata()?.len() == 0 {
@@ -258,7 +317,7 @@ enum Stop {
 }
 
 /// One request for what the file does not hold yet.
-fn attempt(agent: &ureq::Agent, url: &str, file: &mut File, etag_path: &Path) -> Result<(), Stop> {
+fn attempt(agent: &ureq::Agent, url: &str, file: &mut File, etag_path: &Path, idle: Duration) -> Result<(), Stop> {
     let fin = |e: std::io::Error| Stop::Final(e.into());
     let mut have = file.metadata().map_err(fin)?.len();
     // Only a file with a strong etag can be told to be the same one.
@@ -267,7 +326,7 @@ fn attempt(agent: &ureq::Agent, url: &str, file: &mut File, etag_path: &Path) ->
     if let Some(e) = &etag {
         req = req.header(header::RANGE, format!("bytes={have}-")).header(header::IF_RANGE, e);
     }
-    let mut res = req.call().map_err(|e| Stop::Again(e.into()))?;
+    let res = req.call().map_err(|e| Stop::Again(e.into()))?;
     let head = |k: header::HeaderName| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
     let total: Option<u64> = match res.status().as_u16() {
         206 => {
@@ -296,7 +355,7 @@ fn attempt(agent: &ureq::Agent, url: &str, file: &mut File, etag_path: &Path) ->
         s => return Err(Stop::Final(anyhow::anyhow!("the server answered {s}"))),
     };
     file.seek(SeekFrom::Start(have)).map_err(fin)?;
-    let mut body = res.body_mut().as_reader();
+    let mut body = Steady::new(res.into_body().into_reader(), idle);
     let mut buf = vec![0u8; 1 << 20];
     let mut told = Instant::now();
     loop {
