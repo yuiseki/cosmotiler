@@ -27,15 +27,27 @@ fn every_code_agrees_with_proj_both_ways() {
     println!("{} codes, {:.2} mm at most", codes.len(), worst * 1000.0);
 }
 
+/// The two put these places at the same point, there and back. Their coefficients may differ in
+/// the last digit: a platform's `sin` or `atanh` need not give the same one at build and run time.
+fn assert_same(a: Projection, b: Projection, places: &[(f64, f64)]) {
+    for &(lon, lat) in places {
+        let ((ax, ay), (bx, by)) = (a.forward(lon, lat).unwrap(), b.forward(lon, lat).unwrap());
+        assert!((ax - bx).hypot(ay - by) < 1e-6, "{lon} {lat}: {ax} {ay}, {bx} {by}");
+        let ((alon, alat), (blon, blat)) = (a.inverse(ax, ay), b.inverse(ax, ay));
+        assert!((alon - blon).hypot(alat - blat) < 1e-11, "{lon} {lat}: {alon} {alat}, {blon} {blat}");
+    }
+}
+
 #[test]
 fn projections_by_parameters() {
     let utm54 = Projection::from_epsg(32654).unwrap();
     let keys = Keys { geographic: Some(4326), method: Some(1), origin_lon: 141.0, scale: Some(0.9996), easting: 500_000.0, ..Keys::default() };
-    assert_eq!(Projection::from_keys(&keys).unwrap(), utm54);
+    let japan = [(141.0, 0.0), (139.7, 35.7), (143.9, 44.0), (138.1, -20.0)];
+    assert_same(Projection::from_keys(&keys).unwrap(), utm54, &japan);
     // By the code of the zone alone.
-    assert_eq!(Projection::from_keys(&Keys { geographic: Some(4326), projection: Some(16054), ..Keys::default() }).unwrap(), utm54);
+    assert_same(Projection::from_keys(&Keys { geographic: Some(4326), projection: Some(16054), ..Keys::default() }).unwrap(), utm54, &japan);
     let polar = Keys { geographic: Some(4326), method: Some(15), pole_lon: Some(-45.0), origin_lat: 70.0, ..Keys::default() };
-    assert_eq!(Projection::from_keys(&polar).unwrap(), Projection::from_epsg(3413).unwrap());
+    assert_same(Projection::from_keys(&polar).unwrap(), Projection::from_epsg(3413).unwrap(), &[(-45.0, 70.0), (10.0, 80.0), (140.0, 65.0)]);
     // On a sphere: Mars.
     let mars = Keys { semi_major: Some(3_396_190.0), method: Some(15), origin_lat: -90.0, ..Keys::default() };
     let (x, y) = Projection::from_keys(&mars).unwrap().forward(90.0, -80.0).unwrap();
