@@ -3,6 +3,7 @@
 
 pub mod core;
 pub mod download;
+pub mod os;
 pub mod raster;
 pub mod vector;
 
@@ -13,16 +14,13 @@ pub use crate::vector::schemas::{equaltiles, openmaptiles, protomaps, shortbread
 pub use crate::vector::{geom, linemerge, polymerge, project, props, schema, schemas, spill, tiler};
 pub use crate::vector::sources::{coast, geojson, geoparquet, gpkg, lake_centerlines, members, natural_earth, nodes, osm, overture, qrank, water_polygons};
 
-/// Resident, peak and anonymous memory of this process, from /proc (Linux), for logs.
+/// Resident, peak and anonymous memory of this process, for logs.
 pub fn mem() -> String {
-    let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let get = |k: &str| {
-        s.lines()
-            .find(|l| l.starts_with(k))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0)
-            >> 10
-    };
-    format!("[memory {} MB, peak {} MB, anonymous {} MB]", get("VmRSS:"), get("VmHWM:"), get("RssAnon:"))
+    match os::memory() {
+        Some(m) => {
+            let [now, peak, anonymous] = m.map(|b| b >> 20);
+            format!("[memory {now} MB, peak {peak} MB, anonymous {anonymous} MB]")
+        }
+        None => "[memory unknown]".to_string(),
+    }
 }

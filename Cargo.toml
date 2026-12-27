@@ -11,6 +11,7 @@ anyhow = "1.0.105"
 bytes = "1.12"
 cdshealpix = "0.10.2"
 i_overlay = { version = "9.3.0", default-features = false }
+libc = "0.2"
 libdeflater = "1.27.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 memmap2 = "0.9.12"

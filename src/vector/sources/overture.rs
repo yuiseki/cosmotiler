@@ -401,7 +401,11 @@ pub fn sources(path: &Path) -> Result<Vec<Source>> {
     fn walk(p: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         if p.is_dir() {
             for e in std::fs::read_dir(p).with_context(|| format!("reading {}", p.display()))? {
-                walk(&e?.path(), out)?;
+                let e = e?;
+                // Hidden files are not data: macOS keeps a file's attributes in `._name` beside it.
+                if !e.file_name().as_encoded_bytes().starts_with(b".") {
+                    walk(&e.path(), out)?;
+                }
             }
         } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
             out.push(p.to_path_buf());

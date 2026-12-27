@@ -252,3 +252,23 @@ fn utm_is_placed() {
     }
     assert!(last[0] == last[1]);
 }
+
+/// macOS lets a process have 256 files open unless it asks for more.
+#[cfg(unix)]
+#[test]
+fn more_files_than_may_be_open_at_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = (0..100).map(|i| dir.path().join(format!("{i:03}.tif"))).collect();
+    for (i, f) in files.iter().enumerate() {
+        tif(f, (8, 8), 0.1, (i as f64, 10.0), &[(1024, 2), (2048, 4326)]);
+    }
+    let o = Command::new("sh")
+        .args(["-c", r#"ulimit -S -n 64 && exec "$0" "$@""#, env!("CARGO_BIN_EXE_cosmotiler"), "imagery"])
+        .args(&files)
+        .arg(dir.path().join("out.pmtiles"))
+        .args(["--max-zoom", "1", "--format", "png", "--spill-memory", "1M", "--cache"])
+        .arg(dir.path().join("cache"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}

@@ -102,3 +102,16 @@ fn the_command_reads_a_folder_as_overture_maps() {
         assert!(!o.status.success() && err.contains(says), "{input}: {err}");
     }
 }
+
+/// macOS puts `._name` beside a file on disks that cannot hold its attributes.
+#[test]
+fn hidden_files_are_not_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let ty = dir.path().join("theme=places/type=place");
+    std::fs::create_dir_all(&ty).unwrap();
+    for f in ["a.parquet", "._a.parquet", ".DS_Store"] {
+        std::fs::write(ty.join(f), b"").unwrap();
+    }
+    let found = overture::sources(dir.path()).unwrap();
+    assert_eq!(found.iter().map(|s| s.path.clone()).collect::<Vec<_>>(), [ty.join("a.parquet")]);
+}

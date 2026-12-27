@@ -511,7 +511,7 @@ pub fn sweep(cache: &Path) -> Result<u64> {
             None
         };
         let Some(pid) = pid else { continue };
-        if pid == std::process::id() || Path::new(&format!("/proc/{pid}")).exists() {
+        if crate::os::alive(pid) {
             continue;
         }
         let p = e.path();

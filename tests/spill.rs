@@ -57,6 +57,20 @@ fn scratch_files_of_dead_runs_are_swept() {
     assert_eq!(left, vec![format!("nodes-{}-0.bin", std::process::id()), "unrelated.txt".to_string()]);
 }
 
+/// Two runs may share a cache, and not every system has /proc to look for the other in.
+#[test]
+fn scratch_files_of_another_live_run_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let pieces = dir.path().join(format!("pieces-{}-0", other.id()));
+    std::fs::create_dir(&pieces).unwrap();
+    let live = cosmotiler::spill::sweep(dir.path()).unwrap();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(live == 0 && pieces.exists());
+    assert_eq!(cosmotiler::spill::sweep(dir.path()).unwrap(), 1);
+}
+
 #[test]
 fn multiple_add_calls_and_boundary_coords_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
