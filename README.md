@@ -191,6 +191,8 @@ cargo build --release
 
 # Vector (one .equat archive, with no intermediate face PMTiles)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.equat --projection healpix [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
+# Every second order only (0, 2, ... 10); the catalog says so in "levels": {"step": 2}
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco.equat --projection healpix --min-zoom 0 --max-zoom 10 --order-step 2
 
 # Imagery (single or multi-file GeoTIFF mosaic: Geographic, Equirectangular, EPSG:3857, UTM and other Transverse Mercator, or Polar Stereographic)
 ./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 6] [--format webp|png|jpg] [--quality 85] [--webp-method 4] [--lossless] [--center lon,lat[,zoom]] [--spill-memory 512M]

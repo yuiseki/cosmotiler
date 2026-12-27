@@ -102,6 +102,8 @@ pub struct Spill {
     limit: usize,
     /// Keep what is buffered at the end in memory rather than writing it out.
     keep: bool,
+    /// Only pieces of the orders `first`, `first + step`, ... are kept.
+    orders: (u8, u8),
     on_disk: std::collections::BTreeSet<(u8, u8, u32)>,
     done: bool,
     pub pieces: u64,
@@ -141,6 +143,7 @@ impl Spill {
             buffered: 0,
             limit: BUFFER_LIMIT,
             keep: false,
+            orders: (0, 1),
             on_disk: Default::default(),
             done: false,
             pieces: 0,
@@ -178,8 +181,18 @@ impl Spill {
         self.block_bits
     }
 
+    /// Keep only the pieces of every `step`-th order from `first` up; the others are dropped here.
+    pub fn with_order_step(mut self, first: u8, step: u8) -> Self {
+        self.orders = (first, step.max(1));
+        self
+    }
+
     pub fn add(&mut self, pieces: Vec<Piece>) -> Result<()> {
+        let (first, step) = self.orders;
         for ((k, face, ix, iy), f) in pieces {
+            if step > 1 && k.wrapping_sub(first) % step != 0 {
+                continue;
+            }
             let bkey = bucket_of(self.block_bits, k, face, ix, iy);
             let buf = self.buffers.entry(bkey).or_default();
             let before = buf.len();

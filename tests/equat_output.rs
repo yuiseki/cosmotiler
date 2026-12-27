@@ -45,3 +45,35 @@ fn an_equat_file_is_refused_before_the_input_is_read() {
         assert!(!out.exists());
     }
 }
+
+#[test]
+fn an_order_step_leaves_out_the_orders_between() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = input(dir.path());
+    let made = |name: &str, more: &[&str]| {
+        let out = dir.path().join(name);
+        let r = vector(&input, &out, &[&["--projection", "healpix", "--min-zoom", "1", "--max-zoom", "9"], more].concat());
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let index: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("index.json")).unwrap()).unwrap();
+        index
+    };
+    for passthrough in [&[][..], &["--geojson-passthrough"]] {
+        let name = |s: &str| format!("{s}{}", passthrough.len());
+        let every = made(&name("every"), passthrough);
+        let second = made(&name("second"), &[passthrough, &["--order-step", "2"]].concat());
+        assert_eq!(every.get("levels"), None);
+        assert_eq!(second["levels"]["step"], 2);
+        assert_eq!((&second["minOrder"], &second["maxOrder"]), (&every["minOrder"], &every["maxOrder"]));
+        assert!(second["tiles"].as_u64().unwrap() < every["tiles"].as_u64().unwrap());
+    }
+    // An .equat file says it too, and the step has to lead from the first order to the last.
+    let equat = dir.path().join("a.equat");
+    assert!(vector(&input, &equat, &["--projection", "healpix", "--min-zoom", "0", "--max-zoom", "8", "--order-step", "2"]).status.success());
+    for (args, why) in [
+        (&["--projection", "healpix", "--min-zoom", "0", "--max-zoom", "9", "--order-step", "2"][..], "does not lead from order 0 to order 9"),
+        (&["--projection", "healpix", "--min-zoom", "0", "--max-zoom", "8", "--order-step", "0"], "does not lead"),
+    ] {
+        let r = vector(&input, &equat, args);
+        assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains(why), "{}", String::from_utf8_lossy(&r.stderr));
+    }
+}

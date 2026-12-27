@@ -66,6 +66,8 @@ impl PropertyNames {
 
 pub struct Options<'a> {
     pub orders: RangeInclusive<u8>,
+    /// Tiles in every `order_step`-th of them only.
+    pub order_step: u8,
     pub default_layer: &'a str,
     pub attribution: String,
     pub profile: MltProfile,
@@ -203,6 +205,7 @@ pub fn run(
         options.attribution,
         &names,
     )
+    .with_order_step(options.order_step)
     .with_projection(projection);
     let mut writer = FaceWriters::with_spec(&bundle_dir, cache, spec.clone())?;
     for bucket in spill.finish()?.iter() {

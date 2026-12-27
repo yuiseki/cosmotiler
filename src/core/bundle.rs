@@ -135,6 +135,8 @@ pub struct BundleSpec {
     pub kind: TileKind,
     pub min_order: u8,
     pub max_order: u8,
+    /// The spacing of the orders that hold tiles, from `min_order` up: 1 for every order.
+    pub order_step: u8,
     pub attribution: String,
     /// Optional geographic bounds `[min_lon, min_lat, max_lon, max_lat]` written to XYZ PMTiles headers.
     pub bounds: Option<[f64; 4]>,
@@ -168,6 +170,12 @@ impl Ellipsoid {
 }
 
 impl BundleSpec {
+    /// Tiles in every `step`-th order only.
+    pub fn with_order_step(mut self, step: u8) -> Self {
+        self.order_step = step;
+        self
+    }
+
     pub fn vector_mlt(min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
         Self::vector_mlt_layers(min_order, max_order, attribution, crate::vector::schema::default_schema().layers())
     }
@@ -182,6 +190,7 @@ impl BundleSpec {
             },
             min_order,
             max_order,
+            order_step: 1,
             attribution: attribution.into(),
             bounds: None,
             center: None,
@@ -195,6 +204,7 @@ impl BundleSpec {
             kind: TileKind::Imagery { format, tile_size },
             min_order,
             max_order,
+            order_step: 1,
             attribution: attribution.into(),
             bounds: None,
             center: None,
@@ -208,6 +218,7 @@ impl BundleSpec {
             kind: TileKind::Dem { encoding, format, tile_size },
             min_order,
             max_order,
+            order_step: 1,
             attribution: attribution.into(),
             bounds: None,
             center: None,
@@ -725,6 +736,9 @@ fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Val
     index.insert("format".into(), json!(spec.kind.format_str()));
     index.insert("minOrder".into(), json!(spec.min_order));
     index.insert("maxOrder".into(), json!(spec.max_order));
+    if spec.order_step > 1 {
+        index.insert("levels".into(), json!({ "step": spec.order_step }));
+    }
     if let Some(e) = &spec.authalic {
         for (k, v) in e.json() {
             index.insert(k, v);

@@ -117,7 +117,7 @@ fn main() -> Result<()> {
         Some("-h" | "--help") | None => {
             eprintln!(
                 "usage:\n  \
-                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
+                 cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--order-step 1] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]\n  \
                  {}\n  \
                  cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]",
                 imagery_options::USAGE
@@ -193,6 +193,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut schema_opt: Option<&'static dyn Schema> = None;
     let mut geojson_passthrough = false;
     let mut spill_memory = 0usize;
+    let mut order_step = 1u8;
     let mut natural_earth: Option<String> = None;
     let mut landcover: Option<String> = None;
     let mut qrank: Option<String> = None;
@@ -207,6 +208,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         match args[i].as_str() {
             "--min-order" | "--min-zoom" => { min = args.get(i + 1).context("--min-zoom N")?.parse()?; i += 1; }
             "--max-order" | "--max-zoom" => { max = args.get(i + 1).context("--max-zoom N")?.parse()?; i += 1; }
+            "--order-step" => { order_step = args.get(i + 1).context("--order-step N")?.parse()?; i += 1; }
             "--layer" => { layer_opt = Some(args.get(i + 1).context("--layer NAME")?.clone()); i += 1; }
             "--kind" => { kind_opt = Some(args.get(i + 1).context("--kind NAME")?.clone()); i += 1; }
             "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
@@ -253,13 +255,19 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
+        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--order-step 1] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--profile]")
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
     }
     if min > max {
         bail!("--min-zoom {min} is above --max-zoom {max}");
+    }
+    if order_step == 0 || (max - min) % order_step != 0 {
+        bail!("--order-step {order_step} does not lead from order {min} to order {max}");
+    }
+    if order_step > 1 && mercator {
+        bail!("--order-step requires --projection healpix");
     }
     if sources.is_some() && !download {
         bail!("--sources is the folder --download uses: give --download too");
@@ -356,12 +364,13 @@ fn run_vector(args: &[String]) -> Result<()> {
 
     let t_total = Instant::now();
     let t = Instant::now();
-    let mut spill = if spill_memory > 0 { Spill::in_memory(&cache, spill_memory)? } else { Spill::create(&cache)? };
+    let mut spill = if spill_memory > 0 { Spill::in_memory(&cache, spill_memory)? } else { Spill::create(&cache)? }.with_order_step(min, order_step);
     if geojson_passthrough {
         return geojson_passthrough::run(
             &input, &out, &cache, proj, spill,
             geojson_passthrough::Options {
                 orders: min..=max,
+                order_step,
                 default_layer: layer_opt.as_deref().unwrap_or("features"),
                 attribution,
                 profile: mlt_profile,
@@ -477,7 +486,7 @@ fn run_vector(args: &[String]) -> Result<()> {
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
-    let mut spec = bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()).with_projection(proj);
+    let mut spec = bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()).with_order_step(order_step).with_projection(proj);
     if mercator {
         if let Some(cb) = clip_bounds {
             spec = spec.with_bounds(cb);
@@ -749,7 +758,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     );
     let t_wi = Instant::now();
     if !mercator && !equat {
-        bundle::write_index_with_spec(&out, &summary, &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()).with_projection(proj), &source)?;
+        bundle::write_index_with_spec(&out, &summary, &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()).with_order_step(order_step).with_projection(proj), &source)?;
     }
     let d_write_index = t_wi.elapsed();
     let d_total = t_total.elapsed();
