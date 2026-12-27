@@ -435,7 +435,10 @@ impl FaceWriters {
 
     /// The archive's metadata.
     pub fn metadata(&self, face: u8) -> Value {
-        let (min, max) = (self.spec.min_order, self.spec.max_order);
+        self.metadata_of(face, (self.spec.min_order, self.spec.max_order))
+    }
+
+    fn metadata_of(&self, face: u8, (min, max): (u8, u8)) -> Value {
         let mut meta = Map::new();
         let name = match &self.xyz {
             Some(f) => f.strip_suffix(".pmtiles").unwrap_or(f).to_string(),
@@ -561,14 +564,14 @@ impl FaceWriters {
         self.open.values().map(|s| s.dedup_hits).sum()
     }
 
-    fn create(&self, face: u8) -> Result<PmTilesStreamWriter<BufWriter<File>, CallerKey<u128>>> {
-        let (min, max) = (self.spec.min_order, self.spec.max_order);
+    /// An archive of tiles from zoom `min` to zoom `max`.
+    fn create(&self, face: u8, (min, max): (u8, u8)) -> Result<PmTilesStreamWriter<BufWriter<File>, CallerKey<u128>>> {
         let path = self.dir.join(self.file_name(face));
         let mut writer = PmTilesWriter::new(self.spec.kind.tile_type())
             .min_zoom(min)
             .max_zoom(max)
             .center_zoom(min)
-            .metadata(self.metadata(face).to_string());
+            .metadata(self.metadata_of(face, (min, max)).to_string());
         if self.xyz.is_some() {
             let mut default_cz = min;
             if let Some([min_lon, min_lat, max_lon, max_lat]) = self.spec.bounds {
@@ -610,7 +613,7 @@ impl FaceWriters {
                 let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
                 s.chunks.par_iter_mut().for_each(|c| c.sort_unstable_by_key(|e| e.id));
                 let apart = uniform_last_zoom(&s.chunks, &map)?;
-                let mut w = self.create(face)?;
+                let mut w = self.create(face, zooms_held(&s.chunks)?.unwrap_or((self.spec.min_order, self.spec.max_order)))?;
                 let mut add = |e: TileEntry| -> Result<()> {
                     let data = &map[e.off()..e.off() + e.len()];
                     let key = (Some(e.id) != apart).then(|| XxHash3_128::oneshot(data));
@@ -654,6 +657,15 @@ impl FaceWriters {
             .collect::<Result<_>>()?;
         Ok(out)
     }
+}
+
+/// The lowest and the highest zoom that hold tiles, of sorted chunks. They may be fewer than were
+/// asked for, and `go-pmtiles verify` wants the header to say those there are.
+fn zooms_held(chunks: &[Vec<TileEntry>]) -> Result<Option<(u8, u8)>> {
+    let zoom = |id: u64| -> Result<u8> { Ok(TileCoord::from(TileId::new(id)?).z()) };
+    let first = chunks.iter().filter_map(|c| c.first()).map(|e| e.id).min();
+    let last = chunks.iter().filter_map(|c| c.last()).map(|e| e.id).max();
+    first.zip(last).map(|(a, b)| Ok((zoom(a)?, zoom(b)?))).transpose()
 }
 
 /// The first tile of the last zoom, if every tile of that zoom is the same and there are lower

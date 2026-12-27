@@ -117,3 +117,25 @@ fn web_mercator_tile_range_matches_tokyo_bounds() {
     assert!(WebMercator::tile_in_bounds((14, 0, 14552, (1 << 14) - 1 - 6451), bounds));
     assert!(!WebMercator::tile_in_bounds((14, 0, 14358, (1 << 14) - 1 - 6506), bounds));
 }
+
+/// `go-pmtiles verify` refuses an archive whose header names zooms that hold no tile.
+#[test]
+fn an_archive_names_the_zooms_that_hold_tiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pmtiles");
+    let spec = archive::BundleSpec::vector_mlt(0, 14, "Test").with_bounds([139.0, 35.0, 140.0, 36.0]).with_center(139.5, 35.5, Some(1));
+    let mut w = FaceWriters::xyz(&path, dir.path(), spec).unwrap();
+    for (z, x, y) in [(6, 56, 25), (4, 14, 6), (5, 28, 12)] {
+        w.add(0, z, x, y, &archive::gzip(&[z]).unwrap()).unwrap();
+    }
+    w.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    // min_zoom, max_zoom, center_zoom.
+    assert_eq!((data[100], data[101], data[118]), (4, 6, 4));
+    let at = |o: usize| u64::from_le_bytes(data[o..o + 8].try_into().unwrap()) as usize;
+    let mut json = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&data[at(24)..at(24) + at(32)]), &mut json).unwrap();
+    let m: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!((&m["minzoom"], &m["maxzoom"]), (&4.into(), &6.into()));
+    assert_eq!((&m["vector_layers"][0]["minzoom"], &m["vector_layers"][0]["maxzoom"]), (&4.into(), &6.into()));
+}
