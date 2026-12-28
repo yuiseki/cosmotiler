@@ -25,6 +25,9 @@ fn number(s: Option<&str>) -> Option<f64> {
     s.and_then(|x| x.trim().parse::<f64>().ok())
 }
 
+/// Nearly every building: at zoom 13 they are merged first.
+static MIN_PX: [(u8, f64); 1] = [(u8::MAX, 0.1)];
+
 pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     if g != Geom::Polygon {
         return;
@@ -53,5 +56,5 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     if let Some(c) = colour {
         p.set("colour", c, 14);
     }
-    out.push((Class { layer: layer("building"), props: p, min: 13, max: u8::MAX, min_px: None }, Draw::Polygon));
+    out.push((Class { layer: layer("building"), props: p, min: 13, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Polygon));
 }

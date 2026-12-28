@@ -6,6 +6,7 @@
 //! (`tests/fixtures/shortbread.spec.yml`).
 
 use crate::vector::props::Props;
+use crate::vector::tiler::TileGeom;
 use crate::vector::schema::{Class, Draw, Made, Schema, Shape, Tags};
 
 /// Shortbread's layers, in the order they are written into a tile.
@@ -689,6 +690,10 @@ impl Schema for Shortbread {
     }
     fn ocean(&self) -> Option<Class> {
         Some(ocean())
+    }
+    /// `shortbread.yml` merges nothing. The sea is cut into pieces only to be drawn in parallel.
+    fn keeps_apart(&self, l: u8, _zoom: u8, _props: &Props, _geom: &TileGeom) -> bool {
+        LAYERS[l as usize] != "ocean"
     }
     fn measures_area(&self) -> bool {
         true

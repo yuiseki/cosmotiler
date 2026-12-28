@@ -85,6 +85,9 @@ fn quantize(val: f64, step: f64) -> f64 {
 pub fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> Vec<TileFeature> {
     let l = layer("buildings");
     let mut seen = std::collections::HashSet::new();
+    // The properties of each height rounded, once: buildings of the same are merged after.
+    let mut rounded: std::collections::HashMap<Props, u32> = std::collections::HashMap::new();
+    let mut of: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let mut out = Vec::with_capacity(features.len());
     for mut f in features {
         if f.layer != l {
@@ -96,6 +99,12 @@ pub fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> 
                 continue;
             }
         } else if zoom < 15 {
+            if let Some(&id) = of.get(&f.props) {
+                f.props = id;
+                out.push(f);
+                continue;
+            }
+            let own = f.props;
             let p = props.get(f.props);
             let h = p.float("height").filter(|&x| x > 0.0);
             let mh = p.float("min_height").filter(|&x| x > 0.0);
@@ -114,8 +123,16 @@ pub fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'_>) -> 
                     let min = p.min_of("min_height").unwrap_or(0);
                     q.set("min_height", quantize(mh, step), min);
                 }
-                f.props = props.add(q);
+                f.props = match rounded.get(&q) {
+                    Some(&id) => id,
+                    None => {
+                        let id = props.add(q.clone());
+                        rounded.insert(q, id);
+                        id
+                    }
+                };
             }
+            of.insert(own, f.props);
         }
         out.push(f);
     }

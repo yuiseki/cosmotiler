@@ -24,7 +24,7 @@ pub use crate::vector::schemas::openmaptiles::OpenMapTiles;
 pub use crate::vector::schemas::overture::Overture;
 pub use crate::vector::schemas::protomaps::Protomaps;
 pub use crate::vector::schemas::shortbread::Shortbread;
-use crate::vector::tiler::TileFeature;
+use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// What a feature is: its layer, properties and zoom range (`max` [`u8::MAX`]: to the run's
 /// highest).
@@ -193,6 +193,13 @@ pub trait Schema: Sync {
     fn buffer_px_of(&self, layer: u8, zoom: u8, drawn: Drawn) -> f64 {
         let _ = drawn;
         self.buffer_px_at(layer, zoom)
+    }
+    /// Whether a line or polygon of `layer` with these properties stays a feature of its own in a
+    /// tile at `zoom`; by default, those of the same properties become one. A schema that follows
+    /// a Planetiler profile merges what the profile merges, and no more.
+    fn keeps_apart(&self, layer: u8, zoom: u8, props: &Props, geom: &TileGeom) -> bool {
+        let _ = (layer, zoom, props, geom);
+        false
     }
     /// What a node gives.
     fn node(&self, tags: &[(&str, &str)]) -> Made;

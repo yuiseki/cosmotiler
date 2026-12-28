@@ -229,10 +229,10 @@ fn ring_px2(r: &[[i32; 2]]) -> f64 {
     (twice as f64 / 2.0).abs() / 256.0
 }
 
-/// A ring's box, in square pixels.
-fn box_px2(r: &[[i32; 2]]) -> f64 {
+/// The box of rings, in square pixels.
+fn box_px2<'a>(rings: impl Iterator<Item = &'a [[i32; 2]]>) -> f64 {
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for p in r {
+    for p in rings.flatten() {
         (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
     }
     if x0 > x1 { 0.0 } else { (x1 - x0) as f64 * (y1 - y0) as f64 / 256.0 }
@@ -258,10 +258,22 @@ pub fn merge_polygons(features: Vec<TileFeature>, layer_name: &str, min_area: f6
     crate::vector::polymerge::merge_layer(features, layer(layer_name), |_| true, min_area, min_hole_area, min_dist, buffer)
 }
 
-/// The polygons of a layer whose box is at least `min_area` square pixels, as Protomaps'
-/// `Area.filterArea` (which measures a feature's box: here each polygon's).
-pub fn filter_boxes(features: Vec<TileFeature>, layer_name: &str, min_area: f64) -> Vec<TileFeature> {
-    keep_polygons(features, layer_name, |poly| (min_area <= 0.0 || box_px2(&poly[0]) >= min_area).then(|| poly.clone()))
+/// The features of a layer whose box is at least `min_area` square pixels, as Protomaps'
+/// `Area.filterArea`.
+pub fn filter_boxes(mut features: Vec<TileFeature>, layer_name: &str, min_area: f64) -> Vec<TileFeature> {
+    let l = layer(layer_name);
+    features.retain(|f| match &f.geom {
+        TileGeom::Polygons(ps) if f.layer == l => box_px2(ps.iter().map(|p| p[0].as_slice())) >= min_area,
+        _ => true,
+    });
+    features
+}
+
+/// The features of a layer that have the same properties brought together, where the tiler has
+/// kept them apart.
+fn bring_together(features: Vec<TileFeature>, layer_name: &str) -> Vec<TileFeature> {
+    let l = layer(layer_name);
+    crate::vector::tiler::merge_unless(features, |f| f.layer != l)
 }
 
 fn keep_polygons(features: Vec<TileFeature>, layer_name: &str, keep: impl Fn(&Vec<Vec<[i32; 2]>>) -> Option<Vec<Vec<[i32; 2]>>>) -> Vec<TileFeature> {
@@ -429,6 +441,15 @@ impl Schema for Protomaps {
                         || c.props.str("network").is_some_and(|n| n.starts_with("US:") || n.starts_with("NL:"))))
         })
     }
+    /// What the layers' `postProcess` do not merge. Land use, and buildings below zoom 15, are
+    /// merged by [`Schema::tile`], which first drops the small or rounds the heights.
+    fn keeps_apart(&self, layer: u8, _zoom: u8, _props: &Props, geom: &TileGeom) -> bool {
+        match LAYERS[layer as usize] {
+            "roads" | "boundaries" | "water" | "landcover" => false,
+            "earth" => matches!(geom, TileGeom::Lines(_)),
+            _ => true,
+        }
+    }
     fn geojson_layer(&self) -> &'static str {
         "landuse"
     }
@@ -474,18 +495,21 @@ impl Schema for Protomaps {
                 } / 256.0;
                 fs = filter_boxes(fs, "landuse", min);
                 if zoom <= 6 {
+                    fs = bring_together(fs, "landuse");
                     fs = merge_polygons(fs, "landuse", 3.125, 3.125, 0.5, 0.5);
                 }
-            }
-            if (mask & L_BUILDINGS) != 0 {
-                fs = merge_polygons(fs, "buildings", 3.125, 3.125, 0.5, 0.5);
             }
         }
         if (mask & L_BOUNDARIES) != 0 {
             fs = merge_lines(fs, "boundaries", LineMerge::line_strings(0.0, if zoom < 6 { 0.2 } else { 0.4 }));
         }
         if (mask & L_BUILDINGS) != 0 {
+            // The heights are rounded first: buildings merge if they are then the same.
             fs = buildings::tile(zoom, fs, props);
+            if zoom < 15 {
+                fs = bring_together(fs, "buildings");
+                fs = merge_polygons(fs, "buildings", 3.125, 3.125, 0.5, 0.5);
+            }
         }
         if (mask & L_POIS) != 0 {
             fs = pois::tile(zoom, fs, props);

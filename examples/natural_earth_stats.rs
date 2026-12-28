@@ -17,6 +17,7 @@ fn main() -> Result<()> {
                 match g {
                     Geom::Point(_) => pts += 1,
                     Geom::Line(_) => lines += 1,
+                    Geom::Lines(ls) => lines += ls.len(),
                     Geom::Area(_) => areas += 1,
                 }
             }

@@ -59,6 +59,16 @@ pub(super) fn few_points(p: &Props) -> Option<FewPoints> {
     is_wood(p).then(|| FewPoints { below: 300, min: 8, max: 13, tolerance_px: |z| if z < 10 { 0.25 } else { 0.1 }, props: p.clone().with(FEW_POINTS, 1i64) })
 }
 
+/// Whether [`tile`] leaves a polygon of these properties alone at `zoom`.
+pub(super) fn keeps_apart(zoom: u8, p: &Props) -> bool {
+    match zoom {
+        7 => false,
+        8 | 9 => !is_wood(p),
+        10..=13 => p.get(FEW_POINTS).is_none(),
+        _ => true,
+    }
+}
+
 /// Land cover of a tile from zoom 7 to 13, as Planetiler's `Landcover.postProcess`: polygons of
 /// the same class and subclass that overlap merged, and what is left under 4 square pixels
 /// dropped. At zoom 7 all of them; at zooms 8 and 9 wood and forest, those of few points and the
@@ -68,14 +78,7 @@ pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'
         return features;
     }
     let me = layer("landcover");
-    let which = |f: &TileFeature| {
-        let p = props.get(f.props);
-        match zoom {
-            7 => true,
-            8 | 9 => is_wood(p),
-            _ => p.get(FEW_POINTS).is_some(),
-        }
-    };
+    let which = |f: &TileFeature| !keeps_apart(zoom, props.get(f.props));
     let mut fs = polymerge::merge_layer(features, me, which, 4.0, 0.0, 0.0, 0.0);
     if zoom >= 8 {
         // The class's own properties back in place of those that told wood of few points apart.

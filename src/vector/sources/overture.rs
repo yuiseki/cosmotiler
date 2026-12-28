@@ -826,7 +826,7 @@ fn read_group_flat(
         let draw = match geoms.first() {
             None => continue,
             Some(Geom::Point(_)) => Draw::Point,
-            Some(Geom::Line(_)) => Draw::Line,
+            Some(Geom::Line(_) | Geom::Lines(_)) => Draw::Line,
             Some(Geom::Area(_)) => Draw::Polygon,
         };
         let made = schema.overture_flat(kind, draw, &cols, r);
@@ -836,13 +836,7 @@ fn read_group_flat(
             out.push(Feature { class, geom });
         } else {
             for (class, part) in made {
-                out.extend(geoms.iter().filter_map(|g| {
-                    let geom = match (part, g) {
-                        (Some([a, b]), Geom::Line(l)) => Geom::Line(part_of_line(l, a, b)?),
-                        _ => g.clone(),
-                    };
-                    Some(Feature { class: class.clone(), geom })
-                }));
+                out.extend(drawn(&geoms, part).into_iter().map(|geom| Feature { class: class.clone(), geom }));
             }
         }
     }
@@ -913,7 +907,7 @@ fn read_group(schema: &dyn Schema, file: &SerializedFileReader<PreadFile>, s: &S
         let (draw, size) = match geoms.first() {
             None => continue,
             Some(Geom::Point(_)) => (Draw::Point, 0.0),
-            Some(Geom::Line(_)) => (
+            Some(Geom::Line(_) | Geom::Lines(_)) => (
                 Draw::Line,
                 if needs_size {
                     geoms.iter().map(|g| if let Geom::Line(l) = g { length_world(l) } else { 0.0 }).sum()
@@ -925,16 +919,19 @@ fn read_group(schema: &dyn Schema, file: &SerializedFileReader<PreadFile>, s: &S
         };
         let made = schema.overture(&Record { kind, columns: &columns, draw, size });
         for (class, part) in made {
-            out.extend(geoms.iter().filter_map(|g| {
-                let geom = match (part, g) {
-                    (Some([a, b]), Geom::Line(l)) => Geom::Line(part_of_line(l, a, b)?),
-                    _ => g.clone(),
-                };
-                Some(Feature { class: class.clone(), geom })
-            }));
+            out.extend(drawn(&geoms, part).into_iter().map(|geom| Feature { class: class.clone(), geom }));
         }
     }
     Ok((out, rows))
+}
+
+/// The geometries a row is drawn as: its own, or the part of its line, several lines as one.
+fn drawn(geoms: &[Geom], part: Option<[f64; 2]>) -> Vec<Geom> {
+    let of = |g: &Geom| match (part, g) {
+        (Some([a, b]), Geom::Line(l)) => Some(Geom::Line(part_of_line(l, a, b)?)),
+        _ => Some(g.clone()),
+    };
+    crate::vector::geom::one_of(geoms.iter().filter_map(of).collect())
 }
 
 /// A line from `a` to `b`, fractions of its length in degrees (as Protomaps, with JTS, measures

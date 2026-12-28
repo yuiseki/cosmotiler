@@ -232,13 +232,12 @@ fn drawn(draw: Draw, pts: &[Pt], polys: &[Polygon]) -> Geom {
 }
 
 /// The features `made` of an object of this id are, into `fs`: each as it is [`drawn`], and the
-/// lines the schema keeps for the object ([`Draw::KeptLines`]) one feature a line.
+/// lines the schema keeps for the object ([`Draw::KeptLines`]) as one.
 fn draw_into(schema: &dyn Schema, id: i64, made: Made, pts: &[Pt], polys: &[Polygon], fs: &mut Vec<Feature>) {
     for (class, draw) in made {
         if draw == Draw::KeptLines {
-            for line in schema.kept_lines(id).unwrap_or_default() {
-                fs.push(Feature { class: class.clone(), geom: Geom::Line(line.clone()) });
-            }
+            let lines = schema.kept_lines(id).unwrap_or_default().iter().cloned().map(Geom::Line).collect();
+            fs.extend(crate::vector::geom::one_of(lines).into_iter().map(|geom| Feature { class: class.clone(), geom }));
         } else {
             fs.push(Feature { geom: drawn(draw, pts, polys), class });
         }

@@ -50,7 +50,7 @@ use mlt_core::{FeatureWriter, GeometryType, LayerWriter, PropKind};
 use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
-use crate::schema::{Props, PropsLookup};
+use crate::schema::{Props, PropsLookup, Schema};
 use crate::vector::props::{KEYS, PropsRef, Val, key_id};
 
 pub const EXTENT: f64 = 4096.0;
@@ -128,15 +128,20 @@ pub fn project_one_into(proj: &dyn TileProjection, f: &Feature, id: u32, out: &m
             let q = proj.to_face(p[0], p[1]);
             push(q.face, FaceGeom::Point([q.x, q.y]));
         }
-        Geom::Line(l) => {
+        Geom::Line(_) | Geom::Lines(_) => {
+            let ls = match &f.geom {
+                Geom::Lines(ls) => ls.as_slice(),
+                Geom::Line(l) => std::slice::from_ref(l),
+                _ => unreachable!(),
+            };
             if proj.faces() == 1 {
-                let lines: Vec<Vec<Pt>> = proj.project_line(l, TOL).into_iter().map(|(_, pts)| pts).collect();
+                let lines: Vec<Vec<Pt>> = ls.iter().flat_map(|l| proj.project_line(l, TOL)).map(|(_, pts)| pts).collect();
                 if !lines.is_empty() {
                     push(0, FaceGeom::Lines(lines));
                 }
             } else {
                 let mut by_face: BTreeMap<u8, Vec<Vec<Pt>>> = BTreeMap::new();
-                for (face, pts) in proj.project_line(l, TOL) {
+                for (face, pts) in ls.iter().flat_map(|l| proj.project_line(l, TOL)) {
                     by_face.entry(face).or_default().push(pts);
                 }
                 for (face, lines) in by_face {
@@ -585,16 +590,23 @@ pub fn group<P: PropsLookup + ?Sized>(pieces: Vec<Piece>, props: &P) -> Tiled {
     Tiled { tiles: groups.into_iter().collect(), props: table }
 }
 
+/// Same as [`group`], but the features `schema` keeps apart ([`Schema::keeps_apart`]) are not
+/// merged.
+pub fn group_for<P: PropsLookup + ?Sized>(pieces: Vec<Piece>, props: &P, schema: &dyn Schema) -> Tiled {
+    let (groups, table) = group_vec_with_order(pieces, props, Some(schema), false, true);
+    Tiled { tiles: groups.into_iter().collect(), props: table }
+}
+
 /// Same as [`group`], returning the already-sorted `Vec` of tiles without building an intermediate
 /// `BTreeMap`.
 pub fn group_vec<P: PropsLookup + ?Sized>(pieces: Vec<Piece>, props: &P) -> (Vec<(TileKey, Vec<TileFeature>)>, Vec<Props>) {
-    group_vec_with_order(pieces, props, false, true)
+    group_vec_with_order(pieces, props, None, false, true)
 }
 
 /// Same as [`group_vec`], skipping the sort when `already_sorted` is true (pieces are already
 /// sorted by [`TileKey`]) and optionally running sequentially when called inside an outer parallel
-/// loop.
-pub fn group_vec_with_order<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P, already_sorted: bool, parallel: bool) -> (Vec<(TileKey, Vec<TileFeature>)>, Vec<Props>) {
+/// loop. The features `schema` keeps apart are not merged; without one, all are.
+pub fn group_vec_with_order<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P, schema: Option<&dyn Schema>, already_sorted: bool, parallel: bool) -> (Vec<(TileKey, Vec<TileFeature>)>, Vec<Props>) {
     use std::hash::Hash;
 
     // Properties as written at each Norder (each attribute from its own zoom), one entry per
@@ -697,11 +709,15 @@ pub fn group_vec_with_order<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, pro
             _ => groups.push((key, vec![f])),
         }
     }
+    let merged = |zoom: u8, fs: Vec<TileFeature>| match schema {
+        Some(s) => merge_unless(fs, |f| s.keeps_apart(f.layer, zoom, &table[f.props as usize], &f.geom)),
+        None => merge(fs),
+    };
     if parallel && groups.len() > 1 {
-        groups.par_iter_mut().for_each(|(_, fs)| *fs = merge(std::mem::take(fs)));
+        groups.par_iter_mut().for_each(|(key, fs)| *fs = merged(key.0, std::mem::take(fs)));
     } else {
-        for (_, fs) in &mut groups {
-            *fs = merge(std::mem::take(fs));
+        for (key, fs) in &mut groups {
+            *fs = merged(key.0, std::mem::take(fs));
         }
     }
     (groups, table)
@@ -709,6 +725,11 @@ pub fn group_vec_with_order<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, pro
 
 /// Features of one tile with the same layer and properties become one.
 pub fn merge(fs: Vec<TileFeature>) -> Vec<TileFeature> {
+    merge_unless(fs, |_| false)
+}
+
+/// Same as [`merge`], but the features `apart` picks stay as they are, in their order.
+pub fn merge_unless(fs: Vec<TileFeature>, apart: impl Fn(&TileFeature) -> bool) -> Vec<TileFeature> {
     if fs.len() <= 1 {
         return fs;
     }
@@ -716,6 +737,10 @@ pub fn merge(fs: Vec<TileFeature>) -> Vec<TileFeature> {
     let mut lines: Vec<(u8, u32, Vec<Vec<[i32; 2]>>)> = Vec::new();
     let mut polys: Vec<(u8, u32, Vec<Vec<Vec<[i32; 2]>>>)> = Vec::new();
     for f in fs {
+        if !matches!(f.geom, TileGeom::Point(_)) && apart(&f) {
+            out.push(f);
+            continue;
+        }
         match f.geom {
             TileGeom::Lines(ls) => lines.push((f.layer, f.props, ls)),
             TileGeom::Polygons(ps) => polys.push((f.layer, f.props, ps)),

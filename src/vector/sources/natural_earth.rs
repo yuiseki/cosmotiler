@@ -205,6 +205,7 @@ fn bbox_of(gs: &[Geom]) -> Option<Rect> {
         match g {
         Geom::Point(p) => add(p),
         Geom::Line(l) => l.iter().for_each(&mut add),
+        Geom::Lines(ls) => ls.iter().flatten().for_each(&mut add),
         Geom::Area(ps) => ps.iter().flat_map(|(o, _)| o).for_each(&mut add),
         }
     }
@@ -226,11 +227,8 @@ pub fn draw_records(records: Vec<Record>, within: Option<Rect>, made: &dyn Fn(&[
         }
         let tags: Vec<(&str, &str)> = r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         for (class, draw) in made(&tags, &r.geom) {
-            for g in &r.geom {
-                if matches!((draw, g), (Draw::Polygon, Geom::Area(_)) | (Draw::Line, Geom::Line(_)) | (Draw::Point, Geom::Point(_))) {
-                    out.push(Feature { class: class.clone(), geom: g.clone() });
-                }
-            }
+            let drawn = r.geom.iter().filter(|g| matches!((draw, g), (Draw::Polygon, Geom::Area(_)) | (Draw::Line, Geom::Line(_)) | (Draw::Point, Geom::Point(_))));
+            out.extend(crate::vector::geom::one_of(drawn.cloned().collect()).into_iter().map(|geom| Feature { class: class.clone(), geom }));
         }
     }
     out

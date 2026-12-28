@@ -34,7 +34,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Made, Member, Schema, Shape};
 use crate::vector::sources::lake_centerlines::Centerlines;
-use crate::vector::tiler::TileFeature;
+use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// The merging of lines and polygons in Planetiler's OpenMapTiles profile (planetiler-openmaptiles,
 /// BSD-3-Clause: each layer's `postProcess`), for the layers other than `transportation_name` and
@@ -281,7 +281,7 @@ fn each_with_mask(t: &[(&str, &str)], m: u32, g: Geom, shape: Shape, rels: &[Mem
             park::make(t, g, shape, out);
         }
         if g == Geom::Polygon && (m & K_WATER_ANY) != 0 {
-            water::make(t, g, out);
+            water::make(t, g, shape, out);
         }
         if g == Geom::Line && (m & K_WATERWAY) != 0 {
             waterway::make(t, g, out);
@@ -430,6 +430,18 @@ impl Schema for OpenMapTiles {
             matches!(c.layer, L_PARK | L_WATER_NAME | L_PLACE | L_POI)
                 || (has_gb_ie && matches!(c.layer, L_TRANSPORTATION | L_TRANSPORTATION_NAME))
         })
+    }
+    /// What the layers' `postProcess` do not merge.
+    fn keeps_apart(&self, layer: u8, zoom: u8, props: &Props, geom: &TileGeom) -> bool {
+        match layer {
+            L_WATER | L_BUILDING | L_BOUNDARY | L_TRANSPORTATION_NAME => false,
+            L_WATERWAY => !(6..=11).contains(&zoom),
+            L_LANDCOVER => landcover::keeps_apart(zoom, props),
+            L_LANDUSE => props.str("class") != Some("residential"),
+            L_PARK => zoom > 4,
+            L_TRANSPORTATION => matches!(geom, TileGeom::Polygons(_)) || matches!(props.int("oneway"), Some(1 | -1)),
+            _ => true,
+        }
     }
     fn geojson_layer(&self) -> &'static str {
         "landuse"

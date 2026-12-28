@@ -3,7 +3,7 @@
 use super::util::{brunnel, is, truthy, v};
 use super::{Geom, layer};
 use crate::vector::props::Props;
-use crate::vector::schema::{Class, Draw, Made};
+use crate::vector::schema::{Class, Draw, Made, Shape};
 
 /// Polygons smaller than 2 pixels below zoom 11, 1 pixel up to 13.
 static MIN_PX: [(u8, f64); 2] = [(10, 2.0), (13, 1.0)];
@@ -32,13 +32,17 @@ fn class(t: &[(&str, &str)]) -> &'static str {
     }
 }
 
-pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
+pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
     if g != Geom::Polygon || !mapped(t) || v(t, "natural") == Some("bay") {
         return;
     }
     let mut p = Props::new().with("class", class(t)).with("intermittent", truthy(t, "intermittent") as i64);
     if let Some(b) = brunnel(truthy(t, "bridge"), truthy(t, "tunnel"), false) {
         p.set("brunnel", b, 12);
+    }
+    // Waters are merged only with themselves.
+    if shape.id != 0 {
+        p.set("id", shape.id, 0);
     }
     out.push((Class { layer: layer("water"), props: p, min: 6, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Polygon));
 }

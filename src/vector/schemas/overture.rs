@@ -10,7 +10,7 @@ use parquet::record::Field;
 
 use crate::vector::schema::{Class, Draw, Made, Props, Schema, Shape, TileProps, layer_index};
 use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, items, key, set, set_new, zoom_for_size};
-use crate::vector::tiler::TileFeature;
+use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// The types, by theme.
 const LAYERS: [&str; 15] = [
@@ -83,6 +83,10 @@ impl Schema for Overture {
     }
     fn relation(&self, _tags: &[(&str, &str)], _shape: Shape) -> Made {
         vec![]
+    }
+    /// Overture's profiles merge nothing.
+    fn keeps_apart(&self, _layer: u8, _zoom: u8, _props: &Props, _geom: &TileGeom) -> bool {
+        true
     }
     fn geojson_layer(&self) -> &'static str {
         "place"

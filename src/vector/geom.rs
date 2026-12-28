@@ -15,7 +15,25 @@ pub type Polygon = (Vec<Pt>, Vec<Vec<Pt>>);
 pub enum Geom {
     Point(Pt),
     Line(Vec<Pt>),
+    /// The lines of one object (a MultiLineString).
+    Lines(Vec<Vec<Pt>>),
     Area(Vec<Polygon>),
+}
+
+/// The geometries of one object, its lines together in one: they are one feature in a tile.
+pub fn one_of(geoms: Vec<Geom>) -> Vec<Geom> {
+    if geoms.iter().filter(|g| matches!(g, Geom::Line(_))).count() < 2 {
+        return geoms;
+    }
+    let (mut lines, mut out) = (vec![], vec![]);
+    for g in geoms {
+        match g {
+            Geom::Line(l) => lines.push(l),
+            other => out.push(other),
+        }
+    }
+    out.push(Geom::Lines(lines));
+    out
 }
 
 /// A classified vector feature ready for projection and tiling.

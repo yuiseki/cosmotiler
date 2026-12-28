@@ -225,7 +225,7 @@ fn ingest_feature(val: &Value, min: u8, max: u8, opts: &Options, batch: &mut Vec
         stats.skipped += 1;
         return;
     };
-    let geoms = parse_geometry(geom_val);
+    let geoms = crate::vector::geom::one_of(parse_geometry(geom_val));
     if geoms.is_empty() {
         stats.skipped += 1;
         return;
