@@ -505,6 +505,9 @@ fn build_offset_ring(ring: &[IntPoint<i32>], offset: i32, edges: &mut Vec<Offset
     all_outer || (!has_loop && out.len() <= 12 && is_simple_ccw_ring(out))
 }
 
+/// The most points of a ring whose raw offset is filled by its winding.
+const MAX_RAW_OFFSET: usize = 16;
+
 struct IntScratch {
     union_overlay: Overlay<i32>,
     contour_overlay: Overlay<i32>,
@@ -580,20 +583,25 @@ fn offset_and_union_chunk(
                 if in_ring.len() < 3 {
                     continue;
                 }
-                let simple_convex = build_offset_ring(in_ring, int_offset, edges, ring);
-                if ring.len() < 3 {
-                    continue;
-                }
                 added_any = true;
-                if simple_convex {
+                if build_offset_ring(in_ring, int_offset, edges, ring) {
                     union_overlay.add_contour(ring, ShapeType::Subject);
-                } else {
+                } else if in_ring.len() <= MAX_RAW_OFFSET && is_simple_ccw_ring(in_ring) {
+                    // A small simple ring, as most buildings are: the winding of its raw offset is
+                    // right (tests/polymerge_reference.rs finds it wrong from some 30 points on).
                     contour_overlay.clear();
                     contour_overlay.add_contour(ring, ShapeType::Subject);
                     contour_overlay.overlay_into(OverlayRule::Subject, FillRule::Positive, flat_buf);
                     for r in &flat_buf.ranges {
                         union_overlay.add_contour(&flat_buf.points[r.clone()], ShapeType::Subject);
                     }
+                } else {
+                    // A large ring, or one that touches or crosses itself: filling its raw offset
+                    // by the winding loses inlets that should close.
+                    let Ok(outlined) = std::slice::from_ref(in_ring).outline(&style_pos) else {
+                        return None;
+                    };
+                    union_overlay.add_source(&outlined, ShapeType::Subject);
                 }
             } else {
                 contours.clear();
@@ -801,6 +809,35 @@ fn grow_and_union_hierarchical(
     Some(level.pop().unwrap_or_default())
 }
 
+/// A ring without the points an overlay has split its straight edges at: those within two units
+/// (a five-hundredth of a pixel) of the line from the point kept before to the one after. Rounded
+/// to the grid they would be corners.
+fn without_splits(r: &[IntPoint<i32>]) -> Vec<IntPoint<i32>> {
+    const TOLERANCE: f64 = 2.0;
+    let on_the_way = |a: IntPoint<i32>, b: IntPoint<i32>, c: IntPoint<i32>| {
+        let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
+        let (ex, ey) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let (l2, along, across) = (dx * dx + dy * dy, dx * ex + dy * ey, dx * ey - dy * ex);
+        along >= 0.0 && along <= l2 && across * across <= TOLERANCE * TOLERANCE * l2
+    };
+    let mut out: Vec<IntPoint<i32>> = Vec::with_capacity(r.len());
+    // The points left out since the last one kept: each has to stay near the edge that is made.
+    let mut left: Vec<IntPoint<i32>> = vec![];
+    for (i, &b) in r.iter().enumerate() {
+        let c = r[(i + 1) % r.len()];
+        if let Some(&a) = out.last()
+            && on_the_way(a, b, c)
+            && left.iter().all(|&p| on_the_way(a, p, c))
+        {
+            left.push(b);
+        } else {
+            out.push(b);
+            left.clear();
+        }
+    }
+    out
+}
+
 /// Merge a multi-polygon group entirely in `i_overlay`'s integer engine, avoiding float adapter
 /// setup, float round-trips, redundant per-polygon overlays for convex polygons, and double
 /// overlays on single-contour unbuffering.
@@ -842,20 +879,17 @@ fn merge_group_int(
         if grown.is_empty() {
             return true;
         }
-        if grown.len() == 1 && grown[0].len() == 1 {
-            // Single contour without holes: run one reusable overlay instead of i_overlay's
-            // two-stage (per-contour + outer) outline overlay.
-            INT_SCRATCH.with(|cell| {
-                let mut sc = cell.borrow_mut();
-                let IntScratch { union_overlay, edges, ring, .. } = &mut *sc;
-                build_offset_ring(&grown[0][0], -int_offset, edges, ring);
-                if ring.len() < 3 {
-                    return Vec::new();
-                }
-                union_overlay.clear();
-                union_overlay.add_contour(ring, ShapeType::Subject);
-                union_overlay.overlay(OverlayRule::Subject, FillRule::Positive)
+        // A single contour whose offset is known to be simple needs no outline of its own.
+        let simple = (grown.len() == 1 && grown[0].len() == 1)
+            .then(|| {
+                INT_SCRATCH.with(|cell| {
+                    let IntScratch { edges, ring, .. } = &mut *cell.borrow_mut();
+                    build_offset_ring(&grown[0][0], -int_offset, edges, ring).then(|| vec![vec![ring.clone()]])
+                })
             })
+            .flatten();
+        if let Some(shape) = simple {
+            shape
         } else {
             let style_neg = IntOutlineStyle::new(-int_offset).line_join(join).math(MathMode::Float);
             if grown.len() >= 4 {
@@ -901,6 +935,7 @@ fn merge_group_int(
     for s in merged {
         let mut grid: Poly = Vec::with_capacity(s.len());
         for r in s {
+            let r = without_splits(&r);
             let mut q: Vec<[i32; 2]> = Vec::with_capacity(r.len() + 1);
             for p in r {
                 let v = [unscale_round(p.x), unscale_round(p.y)];

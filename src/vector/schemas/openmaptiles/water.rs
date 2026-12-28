@@ -5,8 +5,8 @@ use super::{Geom, layer};
 use crate::vector::props::Props;
 use crate::vector::schema::{Class, Draw, Made, Shape};
 
-/// Polygons smaller than 2 pixels below zoom 11, 1 pixel up to 13.
-static MIN_PX: [(u8, f64); 2] = [(10, 2.0), (13, 1.0)];
+/// Polygons smaller than 2 pixels up to zoom 11, 1 pixel up to 13.
+static MIN_PX: [(u8, f64); 2] = [(11, 2.0), (13, 1.0)];
 
 /// Whether a polygon is water in OpenMapTiles' table (`osm_water_polygon`).
 pub fn mapped(t: &[(&str, &str)]) -> bool {

@@ -249,8 +249,11 @@ fn min_zoom_for_class(class: &str) -> Option<u8> {
     })
 }
 
+/// Every line, however short: they are merged first, and the short ones left out then.
+static ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
+
 fn line(p: Props, min: u8) -> (Class, Draw) {
-    (Class { layer: layer("transportation"), props: p, min, max: u8::MAX, min_px: None }, Draw::Line)
+    (Class { layer: layer("transportation"), props: p, min, max: u8::MAX, min_px: Some(&ANY_SIZE) }, Draw::Line)
 }
 
 fn link(h: Option<&str>) -> bool {
