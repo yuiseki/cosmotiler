@@ -7,7 +7,7 @@
 
 use crate::vector::props::Props;
 use crate::vector::tiler::TileGeom;
-use crate::vector::schema::{Class, Draw, Made, Schema, Shape, Tags};
+use crate::vector::schema::{Class, Draw, Drawn, Made, Schema, Shape, Tags, planetiler_tolerance_px};
 
 /// Shortbread's layers, in the order they are written into a tile.
 pub const LAYERS: [&str; 26] = [
@@ -690,6 +690,9 @@ impl Schema for Shortbread {
     }
     fn ocean(&self) -> Option<Class> {
         Some(ocean())
+    }
+    fn tolerance_px(&self, _layer: u8, zoom: u8, max_zoom: u8, _props: &Props, _drawn: Drawn) -> f64 {
+        planetiler_tolerance_px(zoom, max_zoom, None)
     }
     /// `shortbread.yml` merges nothing. The sea is cut into pieces only to be drawn in parallel.
     fn keeps_apart(&self, l: u8, _zoom: u8, _props: &Props, _geom: &TileGeom) -> bool {

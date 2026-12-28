@@ -230,3 +230,43 @@ fn land_cover_merges_by_zoom_and_by_the_number_of_points_of_wood() {
     assert_eq!(parts(14, false), vec![2, 2]);
     assert_eq!(parts(6, false), vec![2, 2]);
 }
+
+fn road(tags: &[(&str, &str)], length_world: f64) -> Vec<(u8, u8, Props)> {
+    let made = omt().way(tags, schema::Shape { length_world, ..schema::Shape::line() });
+    made.into_iter().filter(|(c, _)| c.layer == layer("transportation")).map(|(c, _)| (c.min, c.max, c.props)).collect()
+}
+
+/// Planetiler's `setAttrWithMinSize(brunnel, 4, 4, 12)`: otherwise every short bridge cuts its
+/// road in pieces at low zooms.
+#[test]
+fn a_bridge_is_told_apart_from_the_zoom_it_is_4_pixels_long_at() {
+    let tags = [("highway", "primary"), ("bridge", "yes"), ("layer", "1")];
+    // The world is 256 pixels at zoom 0: 1/1024 of it is 4 pixels at zoom 4, 1/65536 at zoom 10.
+    for (length, brunnel, level) in [(1.0 / 1024.0, 4, 9), (1.0 / 65536.0, 10, 10), (1.0 / 1e7, 12, 12)] {
+        let [(_, _, p)] = &road(&tags, length)[..] else { panic!() };
+        assert_eq!((p.min_of("brunnel"), p.min_of("layer")), (Some(brunnel), Some(level)), "{length}");
+    }
+    assert!(omt().needs_area_for(&omt().way(&tags, schema::Shape::line())), "the length has to be measured");
+}
+
+#[test]
+fn a_trunk_road_is_a_motorway_at_zoom_5() {
+    let seen: Vec<_> = road(&[("highway", "trunk")], 0.001).into_iter().map(|(a, b, p)| (a, b, p.str("class").unwrap().to_string())).collect();
+    assert_eq!(seen, vec![(5, 5, "motorway".to_string()), (6, u8::MAX, "trunk".to_string())]);
+    let long = road(&[("highway", "trunk")], 0.01);
+    assert_eq!((long.len(), long[0].0), (1, 6));
+    // A link starts at zoom 9.
+    let link = road(&[("highway", "trunk_link")], 0.001);
+    assert_eq!((link.len(), link[0].0), (1, 9));
+}
+
+#[test]
+fn outlines_are_simplified_as_far_as_the_profile_says() {
+    let of = |l: &str, z: u8, class: &str| omt().tolerance_px(layer(l), z, 14, &Props::new().with("class", class), schema::Drawn::Polygon);
+    assert_eq!([of("landcover", 9, "wood"), of("landcover", 10, "wood"), of("landcover", 11, "wood"), of("landcover", 14, "wood")], [0.25, 0.25, 0.1, 0.0625]);
+    assert_eq!([of("landuse", 12, "residential"), of("landuse", 12, "school"), of("building", 13, ""), of("building", 14, "")], [0.25, 0.1, 0.25, 0.0625]);
+    let pm = schema::by_name("protomaps").unwrap();
+    let at = |l: &str, z: u8, d| pm.tolerance_px(schema::layer_index(pm, l).unwrap(), z, 15, &Props::new(), d);
+    use schema::Drawn::{Line, Polygon};
+    assert_eq!([at("water", 12, Polygon), at("water", 12, Line), at("roads", 12, Line), at("landuse", 12, Polygon), at("roads", 15, Line)], [0.2, 0.0, 0.0, 0.1, 0.0625]);
+}

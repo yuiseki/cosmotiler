@@ -8,7 +8,7 @@
 
 use parquet::record::Field;
 
-use crate::vector::schema::{Class, Draw, Made, Props, Schema, Shape, TileProps, layer_index};
+use crate::vector::schema::{Class, Draw, Drawn, Made, Props, Schema, Shape, TileProps, layer_index, planetiler_tolerance_px};
 use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, items, key, set, set_new, zoom_for_size};
 use crate::vector::tiler::{TileFeature, TileGeom};
 
@@ -83,6 +83,9 @@ impl Schema for Overture {
     }
     fn relation(&self, _tags: &[(&str, &str)], _shape: Shape) -> Made {
         vec![]
+    }
+    fn tolerance_px(&self, _layer: u8, zoom: u8, max_zoom: u8, _props: &Props, _drawn: Drawn) -> f64 {
+        planetiler_tolerance_px(zoom, max_zoom, None)
     }
     /// Overture's profiles merge nothing.
     fn keeps_apart(&self, _layer: u8, _zoom: u8, _props: &Props, _geom: &TileGeom) -> bool {

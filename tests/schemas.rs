@@ -146,11 +146,11 @@ fn openmaptiles_reads_ways_with_their_route_and_boundary_relations() {
     let s = OpenMapTiles::new();
 
     // A motorway of the Interstate network: network and ref from the relation, from zoom 4;
-    // layer only from zoom 9.
+    // layer only from zoom 9 (the road is long enough).
     let route = [("type", "route"), ("route", "road"), ("network", "US:I"), ("ref", "95")];
     assert!(s.reads_members(&route));
     let rels = [Member { id: 1, role: "", tags: &route }];
-    let made = s.way_in(&[("highway", "motorway"), ("ref", "I 95"), ("layer", "1"), ("oneway", "yes")], Shape::line(), &rels);
+    let made = s.way_in(&[("highway", "motorway"), ("ref", "I 95"), ("layer", "1"), ("oneway", "yes")], Shape { length_world: 0.01, ..Shape::line() }, &rels);
     let roads = of(&made, "transportation");
     assert_eq!(roads.len(), 1);
     let (p, min) = &roads[0];

@@ -102,3 +102,19 @@ fn point_on_surface_terminates_on_degenerate_flat_and_thin_polygons() {
     let p2 = point_on_surface(&[(thin, vec![])]);
     assert!(p2[0].is_finite() && p2[1].is_finite());
 }
+
+#[test]
+fn a_ring_simplified_away_is_still_a_triangle() {
+    // A square a tenth of the tolerance wide: a line by Douglas-Peucker alone.
+    let ring = [[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.05, 0.1], [0.0, 0.1], [0.0, 0.0]];
+    assert_eq!(simplify(&ring, 1.0).len(), 2);
+    assert_eq!(simplify_ring_scaled(&ring, 1.0, 1.0), vec![[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.0]]);
+    // One larger than the tolerance is simplified as any line, small or of many points.
+    for n in [12usize, 200] {
+        let side = |a: [f64; 2], b: [f64; 2]| (0..n).map(move |i| i as f64 / n as f64).map(move |t| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        let (a, b, c, d) = ([0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]);
+        let mut ring: Vec<[f64; 2]> = side(a, b).chain(side(b, c)).chain(side(c, d)).chain(side(d, a)).collect();
+        ring.push(a);
+        assert_eq!(simplify_ring_scaled(&ring, 2.0, 0.1), vec![[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0], [0.0, 0.0]], "{n}");
+    }
+}

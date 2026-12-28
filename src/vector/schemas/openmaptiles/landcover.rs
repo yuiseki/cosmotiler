@@ -78,10 +78,10 @@ fn is_wood(p: &Props) -> bool {
 }
 
 /// Wood and forest are told apart by whether their outline has fewer than 300 points, once
-/// simplified as Planetiler does for land cover (0.25 pixels below zoom 10, 0.1 from there),
+/// simplified as Planetiler does for land cover (0.25 pixels up to zoom 10, 0.1 above),
 /// at the zooms where [`tile`] merges by it.
 pub(super) fn few_points(p: &Props) -> Option<FewPoints> {
-    is_wood(p).then(|| FewPoints { below: 300, min: 8, max: 13, tolerance_px: |z| if z < 10 { 0.25 } else { 0.1 }, props: p.clone().with(FEW_POINTS, 1i64) })
+    is_wood(p).then(|| FewPoints { below: 300, min: 8, max: 13, tolerance_px: |z| if z <= 10 { 0.25 } else { 0.1 }, props: p.clone().with(FEW_POINTS, 1i64) })
 }
 
 /// Whether [`tile`] leaves a polygon of these properties alone at `zoom`.

@@ -249,6 +249,19 @@ fn min_zoom_for_class(class: &str) -> Option<u8> {
     })
 }
 
+/// The zoom an attribute is written from when it is only for features at least `px` pixels large
+/// (Planetiler's `setAttrWithMinSize`): from `from` if the feature is large enough there, and at
+/// `always` whatever its size.
+fn zoom_for_size(size_world: f64, px: f64, from: u8, always: u8) -> u8 {
+    let zoom = (px / (size_world * 256.0)).log2().ceil();
+    zoom.clamp(f64::from(from), f64::from(always)) as u8
+}
+
+/// Trunk roads shorter than this are motorways at zoom 5, to join the motorways around them. The
+/// profile means 500 m, but compares pixels of zoom 0 with a length where the world is 1: it comes
+/// to 128 km, so to nearly every way, and zoom 5 has the trunk roads.
+const TRUNK_AS_MOTORWAY_WORLD: f64 = 500.0 / (40_075_016.685_578_49 / 256.0);
+
 /// Every line, however short: they are merged first, and the short ones left out then.
 static ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
 
@@ -304,13 +317,15 @@ pub fn min_zoom(t: &[(&str, &str)], class: &str, routes: &[Route<'_>]) -> Option
     min
 }
 
-fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], out: &mut Made) {
+fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], shape: Shape, out: &mut Made) {
     if truthy(t, "area") {
         return;
     }
     let Some(class) = highway_class(t) else { return };
     let hw = v(t, "highway");
     let Some(min) = min_zoom(t, class, routes) else { return };
+    // Planetiler's size of a feature: a closed way's is that of its area.
+    let size = if shape.polygon { shape.area_world.sqrt() } else { shape.length_world };
     let ramp_tag = truthy(t, "ramp");
     let expressway = truthy(t, "expressway") && hw != Some("motorway") && !(ramp_tag || link(hw));
     let mut p = Props::new().with("class", class);
@@ -321,14 +336,14 @@ fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], out: &mut Made) {
         p.set("network", NETWORKS[n as usize], 0);
     }
     if let Some(b) = brunnel(truthy(t, "bridge"), truthy(t, "tunnel"), truthy(t, "ford")) {
-        p.set("brunnel", b, 0);
+        p.set("brunnel", b, zoom_for_size(size, 4.0, 4, 12));
     }
     if expressway {
         p.set("expressway", 1i64, 8);
     }
     let l = long(t, "layer");
     if l != 0 {
-        p.set("layer", l, 9);
+        p.set("layer", l, zoom_for_size(size, 4.0, 9, 12));
     }
     for k in ["bicycle", "foot", "horse", "mtb_scale"] {
         if let Some(x) = v(t, k).filter(|s| !s.is_empty()) {
@@ -380,7 +395,15 @@ fn highway_line(t: &[(&str, &str)], routes: &[Route<'_>], out: &mut Made) {
             p.set("indoor", 1i64, 0);
         }
     }
-    out.push(line(p, min));
+    let trunk = class.strip_suffix("_construction").unwrap_or(class) == "trunk";
+    if trunk && (5..=6).contains(&min) && shape.length_world < TRUNK_AS_MOTORWAY_WORLD {
+        let as_motorway = p.clone().with("class", if class == "trunk" { "motorway" } else { "motorway_construction" });
+        let (class, draw) = line(as_motorway, 5);
+        out.push((Class { max: 5, ..class }, draw));
+        out.push(line(p, 6));
+    } else {
+        out.push(line(p, min));
+    }
 }
 
 fn railway_line(t: &[(&str, &str)], out: &mut Made) {
@@ -417,6 +440,11 @@ fn railway_line(t: &[(&str, &str)], out: &mut Made) {
         p.set("layer", l, 9);
     }
     out.push(line(p, min));
+}
+
+/// Whether how long a road is decides from which zoom it, or some of its attributes, are written.
+pub(super) fn depends_on_size(c: &Class) -> bool {
+    c.min < 12 && (c.props.get("brunnel").is_some() || c.props.get("layer").is_some() || c.props.str("class").is_some_and(|c| c.starts_with("trunk")))
 }
 
 /// Attributes common to aerial ways and ferries.
@@ -457,7 +485,7 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>
             // A closed pier is drawn as a polygon.
             let pier_polygon = v(t, "man_made") == Some("pier") && shape.polygon;
             if highway && !pier_polygon {
-                highway_line(t, &routes(t, rels, shape.at, ne), out);
+                highway_line(t, &routes(t, rels, shape.at, ne), shape, out);
             }
             railway_line(t, out);
             if matches!(v(t, "aerialway"), Some("chair_lift" | "drag_lift" | "platter" | "t-bar" | "gondola" | "cable_car" | "j-bar" | "mixed_lift")) {

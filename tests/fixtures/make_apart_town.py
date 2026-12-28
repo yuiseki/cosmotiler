@@ -83,6 +83,29 @@ for i in range(12):
     node(-1400 + i * 90, 1060, {"shop": "bakery", "name": f"Bakery {i % 3}"})
 node(0, 0, {"place": "town", "name": "Apart", "population": "12000"})
 
+
+# Outlines and lines of many points, north of the town, for how far each is simplified.
+def blob(x, y, r, n, tags):
+    at = [(2 * math.pi * i / n, r * (1 + 0.12 * math.sin(14 * math.pi * i / n) + random.uniform(-0.05, 0.05))) for i in range(n)]
+    return way([(x + d * math.cos(a), y + d * math.sin(a)) for a, d in at], tags, True)
+
+
+for k, tags in enumerate([
+    {"natural": "water"}, {"natural": "wood"}, {"landuse": "residential"}, {"landuse": "farmland"},
+    {"leisure": "park"}, {"landuse": "commercial"}, {"landuse": "meadow"},
+]):
+    blob(-1900 + k * 640, 1500, 230, 400, tags)
+    blob(-1900 + k * 640, 1950, 120, 200, tags)
+# Winding roads with a bridge of 40 m in the middle: below zoom 12 it is too short to be one.
+for k, tags in enumerate([
+    {"highway": "primary", "ref": "B 2"}, {"highway": "secondary"}, {"highway": "tertiary"},
+    {"highway": "residential"}, {"waterway": "river", "name": "Bend"}, {"railway": "rail"},
+]):
+    pts = [node(-2200 + i * 10, 2150 + k * 70 + 25 * math.sin(i / 9) + random.uniform(-2, 2)) for i in range(450)]
+    way(pts[:223], tags)
+    way(pts[222:227], {**tags, "layer": "1", **({"bridge": "yes"} if "waterway" not in tags else {"tunnel": "yes"})})
+    way(pts[226:], tags)
+
 with open(out, "w") as f:
     f.write('<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6" generator="cosmotiler tests">\n')
     f.write(' <bounds minlat="50.01" minlon="10.03" maxlat="50.06" maxlon="10.10"/>\n')

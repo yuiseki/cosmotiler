@@ -32,7 +32,7 @@ pub mod util;
 use std::sync::{Mutex, OnceLock};
 
 use crate::vector::props::{Props, TileProps};
-use crate::vector::schema::{Made, Member, Schema, Shape};
+use crate::vector::schema::{Drawn, Made, Member, Schema, Shape, planetiler_tolerance_px};
 use crate::vector::sources::lake_centerlines::Centerlines;
 use crate::vector::tiler::{TileFeature, TileGeom};
 
@@ -429,7 +429,17 @@ impl Schema for OpenMapTiles {
         made.iter().any(|(c, _)| {
             matches!(c.layer, L_PARK | L_WATER_NAME | L_PLACE | L_POI)
                 || (has_gb_ie && matches!(c.layer, L_TRANSPORTATION | L_TRANSPORTATION_NAME))
+                || (c.layer == L_TRANSPORTATION && transportation::depends_on_size(c))
         })
+    }
+    fn tolerance_px(&self, layer: u8, zoom: u8, max_zoom: u8, props: &Props, _drawn: Drawn) -> f64 {
+        let own = match layer {
+            L_LANDCOVER if zoom <= 10 => Some(0.25),
+            L_LANDUSE if props.str("class") == Some("residential") => Some(0.25),
+            L_BUILDING => Some(0.25),
+            _ => None,
+        };
+        planetiler_tolerance_px(zoom, max_zoom, own)
     }
     /// What the layers' `postProcess` do not merge.
     fn keeps_apart(&self, layer: u8, zoom: u8, props: &Props, geom: &TileGeom) -> bool {

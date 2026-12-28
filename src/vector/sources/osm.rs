@@ -22,7 +22,7 @@ use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::{EncodedNodeBlock, NodeStore};
 use crate::spill::Spill;
 use crate::schema::{Draw, Drawn, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
-use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, point_on_surface};
+use crate::vector::geom::{area_m2, area_world, bbox_area_world, length_world, centroid, centroid_if_convex, point_on_surface};
 use crate::tiler::Piece;
 
 #[derive(Debug, Default)]
@@ -724,7 +724,7 @@ pub(crate) fn cut_features_within(schema: &dyn Schema, proj: &dyn crate::core::p
                 crate::tiler::FaceGeom::Lines(_) => Drawn::Line,
                 crate::tiler::FaceGeom::Polygons(_) => Drawn::Polygon,
             };
-            crate::tiler::pieces_of_buffered_into(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }, &mut simp_buf, &mut o.pieces);
+            crate::tiler::pieces_of_buffered_into(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }, |k| schema.tolerance_px(ff.layer, k, max, &f.class.props, drawn), &mut simp_buf, &mut o.pieces);
         }
         if let Some((below, lo, hi, tolerance_px, few_id)) = few
             && o.pieces.len() > from
@@ -1135,11 +1135,11 @@ pub fn read_schema_with_ocean(
                                     };
                                     fs.push(Feature { class, geom });
                                 } else {
-                                    let polys: Vec<Polygon> = if made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
-                                    // Re-classify with computed polygon area / `at` only when the schema needs it.
+                                    let polys: Vec<Polygon> = if closed || made.iter().any(|(_, d)| *d != Draw::Line) { vec![(ccw(pts.clone(), true), vec![])] } else { vec![] };
+                                    // Re-classify with the computed area, length and place only when the schema needs it.
                                     let made = if schema.needs_area_for(&made) {
                                         let (m2, world, bbox) = if polys.is_empty() { (0.0, 0.0, 0.0) } else { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) };
-                                        schema.way_in(&t, Shape { area_world: world, bbox_world: bbox, at: pts.first().copied(), ..shape(m2) }, &rel_members)
+                                        schema.way_in(&t, Shape { area_world: world, bbox_world: bbox, length_world: length_world(&pts), at: pts.first().copied(), ..shape(m2) }, &rel_members)
                                     } else {
                                         made
                                     };

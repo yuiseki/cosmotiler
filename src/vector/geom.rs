@@ -330,6 +330,74 @@ pub fn simplify_scaled(pts: &[Pt], s: f64, tol: f64) -> Vec<Pt> {
     out
 }
 
+/// Scale the closed ring `pts` by `s` and simplify it as Planetiler does a polygon's rings: by
+/// Douglas-Peucker, but with the point farthest from the ring's first always kept, and one more
+/// before it, so that a small ring becomes a triangle rather than nothing. `tol` of 0 takes out
+/// only points exactly on a line.
+pub fn simplify_ring_scaled_into(pts: &[Pt], s: f64, tol: f64, out: &mut Vec<Pt>) {
+    out.clear();
+    out.extend(pts.iter().map(|p| [p[0] * s, p[1] * s]));
+    let n = out.len();
+    if n <= 4 {
+        return;
+    }
+    let mut small = [false; 64];
+    let mut large = vec![];
+    let keep: &mut [bool] = if n <= small.len() {
+        &mut small[..n]
+    } else {
+        large.resize(n, false);
+        &mut large
+    };
+    keep[0] = true;
+    keep[n - 1] = true;
+    // The farthest point between two, if farther than `min` (squared).
+    let farthest = |i: usize, j: usize, min: f64| {
+        let (mut best, mut bd) = (0, min);
+        for k in i + 1..j {
+            let d = seg_dist2(out[k], out[i], out[j]);
+            if d > bd {
+                bd = d;
+                best = k;
+            }
+        }
+        best
+    };
+    let mid = farthest(0, n - 1, -1.0);
+    keep[mid] = true;
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(32);
+    stack.push((mid, n - 1));
+    if mid > 1 {
+        let before = farthest(0, mid, -1.0);
+        keep[before] = true;
+        stack.push((before, mid));
+        stack.push((0, before));
+    }
+    while let Some((i, j)) = stack.pop() {
+        let k = farthest(i, j, tol * tol);
+        if k != 0 {
+            keep[k] = true;
+            stack.push((k, j));
+            stack.push((i, k));
+        }
+    }
+    let mut to = 0;
+    for from in 0..n {
+        if keep[from] {
+            out[to] = out[from];
+            to += 1;
+        }
+    }
+    out.truncate(to);
+}
+
+/// [`simplify_ring_scaled_into`] a ring of its own.
+pub fn simplify_ring_scaled(pts: &[Pt], s: f64, tol: f64) -> Vec<Pt> {
+    let mut out = Vec::with_capacity(pts.len());
+    simplify_ring_scaled_into(pts, s, tol, &mut out);
+    out
+}
+
 fn seg_dist2(p: Pt, a: Pt, b: Pt) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l2 = dx * dx + dy * dy;
@@ -972,6 +1040,17 @@ pub fn bbox_area_world(polys: &[(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)]) -> f64 {
         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
     }
     if x0 > x1 { 0.0 } else { (x1 - x0) * (y1 - y0) }
+}
+
+/// A line's length in Web Mercator with the world a 1 by 1 square, from longitude/latitude in
+/// degrees.
+pub fn length_world(pts: &[[f64; 2]]) -> f64 {
+    pts.windows(2)
+        .map(|w| {
+            let (a, b) = (merc(&w[0]), merc(&w[1]));
+            (a[0] - b[0]).hypot(a[1] - b[1])
+        })
+        .sum()
 }
 
 /// A polygon's area in Web Mercator with the world a 1 by 1 square (as Planetiler's

@@ -47,14 +47,15 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{FeatureWriter, GeometryType, LayerWriter, PropKind};
 
-use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_scaled, simplify_scaled_into};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup, Schema};
 use crate::vector::props::{KEYS, PropsRef, Val, key_id};
 
 pub const EXTENT: f64 = 4096.0;
-/// Simplification tolerance, in pixels of the tile's 4096 grid.
+/// Simplification tolerance, in pixels of the tile's 4096 grid, where no schema gives one
+/// ([`Schema::tolerance_px`]).
 pub const SIMPLIFY_PX: f64 = 0.5;
 /// Areas smaller than this, in square pixels of the 4096 grid, are left out at the maximum zoom.
 pub const MIN_AREA_PX: f64 = 4.0;
@@ -318,7 +319,7 @@ pub fn simplified_points(f: &FaceFeature, k: u8, tolerance_px: f64) -> usize {
     let FaceGeom::Polygons(polys) = &f.geom else { return 0 };
     let s = (1u64 << k) as f64 * EXTENT;
     let tol = tolerance_px * EXTENT / 256.0;
-    polys.iter().map(|(outer, holes)| simplify_scaled(outer, s, tol).len() + holes.iter().map(|h| simplify_scaled(h, s, tol).len()).sum::<usize>()).sum()
+    polys.iter().map(|(outer, holes)| simplify_ring_scaled(outer, s, tol).len() + holes.iter().map(|h| simplify_ring_scaled(h, s, tol).len()).sum::<usize>()).sum()
 }
 
 /// The points of the rings of a polygon feature as they are; 0 for other features.
@@ -355,13 +356,15 @@ pub fn pieces_of_buffered_by<'a>(f: &'a FaceFeature, min_order: u8, max_order: u
 }
 
 /// Same as [`pieces_of_buffered_by`], appending directly into `out` while hoisting `bbox` out of
-/// the zoom loop and reusing `simp_buf` for single-part ways.
+/// the zoom loop and reusing `simp_buf` for single-part ways, and with the simplification of each
+/// zoom, in pixels of a 256-pixel tile.
 pub fn pieces_of_buffered_into(
     f: &FaceFeature,
     min_order: u8,
     max_order: u8,
     min_px: Option<&'static [(u8, f64)]>,
     buffer_px: impl Fn(u8) -> f64,
+    tolerance_px: impl Fn(u8) -> f64,
     simp_buf: &mut Vec<Pt>,
     out: &mut Vec<Piece>,
 ) {
@@ -400,7 +403,7 @@ pub fn pieces_of_buffered_into(
                 if min_length.is_none() && fb_span * s < 1.0 {
                     continue;
                 }
-                simplify_scaled_into(raw, s, SIMPLIFY_PX, simp_buf);
+                simplify_scaled_into(raw, s, tolerance_px(k) * EXTENT / 256.0, simp_buf);
                 let Some(b) = bbox(simp_buf) else { continue };
                 match min_length {
                     None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => continue,
@@ -455,7 +458,8 @@ pub fn pieces_of_buffered_into(
                 if fb_area * s * s < min_area {
                     continue;
                 }
-                simplify_scaled_into(outer, s, SIMPLIFY_PX, simp_buf);
+                let tolerance = tolerance_px(k) * EXTENT / 256.0;
+                simplify_ring_scaled_into(outer, s, tolerance, simp_buf);
                 if simp_buf.len() < 4 {
                     continue;
                 }
@@ -472,7 +476,7 @@ pub fn pieces_of_buffered_into(
                     if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
                         continue;
                     }
-                    let sh = simplify_scaled(h, s, SIMPLIFY_PX);
+                    let sh = simplify_ring_scaled(h, s, tolerance);
                     if sh.len() < 4 {
                         continue;
                     }
@@ -576,7 +580,7 @@ pub fn pieces_of_buffered_into(
                     Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
                     None => None,
                 };
-                for (key, geom) in cut_buffered(f, k, min_area, min_length, buffer) {
+                for (key, geom) in cut_simplified(f, k, min_area, min_length, buffer, tolerance_px(k) * EXTENT / 256.0) {
                     out.push((key, TileFeature { layer: f.layer, props: f.props, geom }));
                 }
             }
@@ -900,6 +904,11 @@ pub fn cut_sized(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>)
 /// written into that tile too, in the tile's coordinates (below 0 or above 4096). Tiles end at
 /// the face's edge: nothing is written across it.
 pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>, m: f64) -> Vec<(TileKey, TileGeom)> {
+    cut_simplified(f, k, min_area, min_length, m, SIMPLIFY_PX)
+}
+
+/// [`cut_buffered`], simplified with a tolerance of `tolerance` units of the 4096 grid.
+pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>, m: f64, tolerance: f64) -> Vec<(TileKey, TileGeom)> {
     let n = (1u64 << k) as f64;
     let s = n * EXTENT; // face units to pixels of Norder k
     let px = |p: &Pt| [p[0] * s, p[1] * s];
@@ -923,7 +932,7 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
                 if min_length.is_none() && (fb.x1 - fb.x0).max(fb.y1 - fb.y0) * s < 1.0 {
                     return out;
                 }
-                let l = simplify_scaled(raw, s, SIMPLIFY_PX);
+                let l = simplify_scaled(raw, s, tolerance);
                 let Some(b) = bbox(&l) else { return out };
                 match min_length {
                     None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => return out,
@@ -965,7 +974,7 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
                 if min_length.is_none() && (fb.x1 - fb.x0).max(fb.y1 - fb.y0) * s < 1.0 {
                     continue;
                 }
-                let l = simplify_scaled(raw, s, SIMPLIFY_PX);
+                let l = simplify_scaled(raw, s, tolerance);
                 let Some(b) = bbox(&l) else { continue };
                 match min_length {
                     None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => continue,
@@ -1007,7 +1016,7 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
                 if (fb.x1 - fb.x0) * (fb.y1 - fb.y0) * s * s < min_area {
                     return out;
                 }
-                let o = simplify_scaled(outer, s, SIMPLIFY_PX);
+                let o = simplify_ring_scaled(outer, s, tolerance);
                 if o.len() < 4 {
                     return out;
                 }
@@ -1023,7 +1032,7 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
                     if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
                         continue;
                     }
-                    let sh = simplify_scaled(h, s, SIMPLIFY_PX);
+                    let sh = simplify_ring_scaled(h, s, tolerance);
                     if sh.len() < 4 {
                         continue;
                     }
@@ -1072,7 +1081,7 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
                 if (fb.x1 - fb.x0) * (fb.y1 - fb.y0) * s * s < min_area {
                     continue;
                 }
-                let o = simplify_scaled(outer, s, SIMPLIFY_PX);
+                let o = simplify_ring_scaled(outer, s, tolerance);
                 if o.len() < 4 {
                     continue;
                 }
@@ -1088,7 +1097,7 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
                     if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
                         continue;
                     }
-                    let sh = simplify_scaled(h, s, SIMPLIFY_PX);
+                    let sh = simplify_ring_scaled(h, s, tolerance);
                     if sh.len() < 4 {
                         continue;
                     }
@@ -1559,8 +1568,8 @@ mod tests {
         let got = cut_sized(&f, 4, MIN_AREA_PX, None);
         assert_eq!(got.len(), 1);
         let s = (1u64 << 4) as f64 * EXTENT;
-        let o = simplify_scaled(&outer, s, SIMPLIFY_PX);
-        let h = simplify_scaled(&hole, s, SIMPLIFY_PX);
+        let o = simplify_ring_scaled(&outer, s, SIMPLIFY_PX);
+        let h = simplify_ring_scaled(&hole, s, SIMPLIFY_PX);
         let mut per = BTreeMap::new();
         cut_area(4, &o, &[h], SUBDIVIDE_FROM, &mut per);
         let expected: Vec<(TileKey, TileGeom)> = per.into_iter().map(|((ix, iy), ps)| ((4, 0, ix, iy), TileGeom::Polygons(ps))).collect();

@@ -1,315 +1,390 @@
-schema	zoom	layer	attributes	features	parts	size
-shortbread	9	streets	kind=motorway	12	12	6.40
-shortbread	9	streets	kind=primary	12	12	6.40
-shortbread	9	streets	kind=secondary	12	12	6.40
-shortbread	10	land	kind=commercial	6	6	13.59
-shortbread	10	land	kind=farmland	6	6	22.97
-shortbread	10	land	kind=forest	6	6	20.51
-shortbread	10	land	kind=residential	6	6	22.97
-shortbread	10	street_labels	kind=motorway	8	8	12.28
-shortbread	10	streets	kind=motorway	12	12	12.53
-shortbread	10	streets	kind=primary	12	12	12.53
-shortbread	10	streets	kind=rail	12	12	12.48
-shortbread	10	streets	kind=secondary	12	12	12.48
-shortbread	10	water_lines	kind=river	8	8	12.23
-shortbread	11	land	kind=commercial	6	6	56.27
-shortbread	11	land	kind=farmland	6	6	88.59
-shortbread	11	land	kind=forest	6	6	79.52
-shortbread	11	land	kind=meadow	6	6	63.38
-shortbread	11	land	kind=park	6	6	35.65
-shortbread	11	land	kind=residential	6	6	90.11
-shortbread	11	street_labels	kind=motorway	8	8	24.57
-shortbread	11	streets	kind=motorway	12	12	25.25
-shortbread	11	streets	kind=primary	12	12	25.25
-shortbread	11	streets	kind=rail	12	12	25.25
-shortbread	11	streets	kind=secondary	12	12	25.25
-shortbread	11	water_lines	kind=river	8	8	24.57
-shortbread	11	water_polygons	kind=water	6	6	15.84
-shortbread	12	land	kind=commercial	6	6	225.09
-shortbread	12	land	kind=farmland	6	6	357.86
-shortbread	12	land	kind=forest	6	6	322.21
-shortbread	12	land	kind=meadow	6	6	254.72
-shortbread	12	land	kind=park	6	6	143.20
-shortbread	12	land	kind=residential	6	6	357.86
-shortbread	12	street_labels	kind=motorway	8	8	49.13
-shortbread	12	street_labels	kind=primary	8	8	49.13
-shortbread	12	streets	kind=motorway	12	12	50.38
-shortbread	12	streets	kind=primary	12	12	50.38
-shortbread	12	streets	kind=rail	12	12	50.38
-shortbread	12	streets	kind=residential	24	24	100.76
-shortbread	12	streets	kind=secondary	12	12	50.33
-shortbread	12	water_lines	kind=river	8	8	49.13
-shortbread	12	water_polygons	kind=water	12	12	72.72
-shortbread	13	land	kind=cemetery	6	6	397.11
-shortbread	13	land	kind=commercial	6	6	893.50
-shortbread	13	land	kind=farmland	6	6	1435.70
-shortbread	13	land	kind=forest	6	6	1292.50
-shortbread	13	land	kind=meadow	12	12	1583.30
-shortbread	13	land	kind=park	6	6	575.87
-shortbread	13	land	kind=residential	6	6	1429.59
-shortbread	13	street_labels	kind=motorway	8	8	98.27
-shortbread	13	street_labels	kind=primary	8	8	98.27
-shortbread	13	street_labels	kind=secondary	8	8	98.32
-shortbread	13	streets	kind=footway	14	14	102.27
-shortbread	13	streets	kind=motorway	14	14	102.27
-shortbread	13	streets	kind=primary	14	14	102.27
-shortbread	13	streets	kind=rail	14	14	102.32
-shortbread	13	streets	kind=residential	28	28	204.60
-shortbread	13	streets	kind=secondary	14	14	102.32
-shortbread	13	streets	kind=service	14	14	102.32
-shortbread	13	streets	kind=taxiway	14	14	102.27
-shortbread	13	water_lines	kind=river	8	8	98.32
-shortbread	13	water_polygons	kind=water	12	12	290.11
-shortbread	14	addresses		30	30	0.00
-shortbread	14	buildings		632	634	2753.13
-shortbread	14	land	kind=cemetery	6	6	1594.55
-shortbread	14	land	kind=commercial	6	6	3584.68
-shortbread	14	land	kind=farmland	6	6	5732.43
-shortbread	14	land	kind=forest	6	6	5170.00
-shortbread	14	land	kind=meadow	12	12	5328.65
-shortbread	14	land	kind=park	6	6	2294.93
-shortbread	14	land	kind=residential	6	6	5732.43
-shortbread	14	pois		24	24	0.00
-shortbread	14	street_labels	kind=motorway	13	13	203.09
-shortbread	14	street_labels	kind=primary	13	13	203.09
-shortbread	14	street_labels	kind=secondary	13	13	203.09
-shortbread	14	streets	kind=footway,oneway=false	13	13	203.09
-shortbread	14	streets	kind=motorway,oneway=true	13	13	203.09
-shortbread	14	streets	kind=primary,oneway=false	13	13	203.09
-shortbread	14	streets	kind=rail,oneway=false	13	13	203.09
-shortbread	14	streets	kind=residential,oneway=false	13	13	203.15
-shortbread	14	streets	kind=residential,oneway=true	13	13	203.09
-shortbread	14	streets	kind=secondary,oneway=false	13	13	203.09
-shortbread	14	streets	kind=service,oneway=false	13	13	203.09
-shortbread	14	streets	kind=taxiway,oneway=false	13	13	203.09
-shortbread	14	water_lines	kind=ditch	13	13	203.09
-shortbread	14	water_lines	kind=river	13	13	203.15
-shortbread	14	water_lines	kind=stream	13	13	203.09
-shortbread	14	water_polygons	kind=water	12	12	1165.04
-openmaptiles	9	landuse	class=residential	1	3	5.74
-openmaptiles	9	transportation	class=motorway	1	5	6.38
-openmaptiles	9	transportation	class=primary	1	5	6.38
-openmaptiles	9	transportation	class=secondary	1	5	6.38
-openmaptiles	10	aeroway	class=taxiway	8	8	12.28
-openmaptiles	10	landuse	class=residential	1	3	22.97
-openmaptiles	10	transportation	class=motorway	1	5	12.53
-openmaptiles	10	transportation	class=primary	1	5	12.53
-openmaptiles	10	transportation	class=rail,subclass=rail	1	5	12.46
-openmaptiles	10	transportation	class=secondary	1	5	12.46
-openmaptiles	11	aeroway	class=taxiway	8	8	24.57
-openmaptiles	11	landuse	class=residential	1	3	90.11
-openmaptiles	11	park	class=nature_reserve	6	6	90.11
-openmaptiles	11	transportation	class=motorway	1	5	25.25
-openmaptiles	11	transportation	class=primary	1	5	25.25
-openmaptiles	11	transportation	class=rail,subclass=rail	1	5	25.25
-openmaptiles	11	transportation	class=secondary	1	5	25.25
-openmaptiles	11	waterway	class=river	1	1	24.57
-openmaptiles	12	aeroway	class=apron	6	6	35.80
-openmaptiles	12	aeroway	class=taxiway	8	8	49.13
-openmaptiles	12	landuse	class=cemetery	6	6	101.06
-openmaptiles	12	landuse	class=commercial	6	6	225.09
-openmaptiles	12	landuse	class=residential	1	3	357.86
-openmaptiles	12	park	class=nature_reserve	6	6	360.91
-openmaptiles	12	transportation	class=minor	1	5	50.38
-openmaptiles	12	transportation	class=minor,oneway=1	12	12	50.38
-openmaptiles	12	transportation	class=motorway,oneway=1	12	12	50.38
-openmaptiles	12	transportation	class=primary	1	5	50.38
-openmaptiles	12	transportation	class=rail,subclass=rail	1	5	50.38
-openmaptiles	12	transportation	class=secondary	1	5	50.33
-openmaptiles	12	water	class=lake	6	6	63.58
-openmaptiles	12	water	class=pond	6	6	9.14
-openmaptiles	12	waterway	class=river	8	8	49.13
-openmaptiles	13	aeroway	class=apron	6	6	142.90
-openmaptiles	13	aeroway	class=taxiway	8	8	98.27
-openmaptiles	13	building		3	43	531.46
-openmaptiles	13	landcover	class=farmland,subclass=farmland	6	6	1435.70
-openmaptiles	13	landcover	class=grass,subclass=meadow	12	12	1583.30
-openmaptiles	13	landcover	class=grass,subclass=park	6	6	575.87
-openmaptiles	13	landcover	class=wetland,subclass=wetland	6	6	400.16
-openmaptiles	13	landcover	class=wood,subclass=wood	1	3	1292.50
-openmaptiles	13	landuse	class=cemetery	6	6	397.11
-openmaptiles	13	landuse	class=commercial	6	6	893.50
-openmaptiles	13	landuse	class=residential	1	6	1429.59
-openmaptiles	13	landuse	class=school	6	6	321.75
-openmaptiles	13	park	class=nature_reserve	6	6	1429.59
-openmaptiles	13	transportation	class=minor	2	7	102.32
-openmaptiles	13	transportation	class=minor,oneway=1	14	14	102.27
-openmaptiles	13	transportation	class=motorway,oneway=1	14	14	102.27
-openmaptiles	13	transportation	class=primary	2	7	102.27
-openmaptiles	13	transportation	class=rail,subclass=rail	2	7	102.32
-openmaptiles	13	transportation	class=secondary	2	7	102.32
-openmaptiles	13	transportation	class=service	2	7	102.32
-openmaptiles	13	water	class=lake	6	6	254.31
-openmaptiles	13	water	class=pond	6	6	35.80
-openmaptiles	13	waterway	class=ditch	8	8	98.27
-openmaptiles	13	waterway	class=river	8	8	98.32
-openmaptiles	13	waterway	class=stream	8	8	98.32
-openmaptiles	14	aeroway	class=apron	6	6	575.87
-openmaptiles	14	aeroway	class=taxiway	13	13	203.09
-openmaptiles	14	building	render_height=11	2	180	637.71
-openmaptiles	14	building	render_height=19	2	24	301.33
-openmaptiles	14	building	render_height=20	2	24	63.78
-openmaptiles	14	building	render_height=31,colour=red	1	60	223.23
-openmaptiles	14	building	render_height=5	2	271	1251.23
-openmaptiles	14	building	render_height=9	1	75	277.27
-openmaptiles	14	landcover	class=farmland,subclass=farmland	6	6	5732.43
-openmaptiles	14	landcover	class=grass,subclass=meadow	12	12	5328.65
-openmaptiles	14	landcover	class=grass,subclass=park	6	6	2294.93
-openmaptiles	14	landcover	class=wetland,subclass=wetland	6	6	1588.44
-openmaptiles	14	landcover	class=wood,subclass=wood	6	6	5170.00
-openmaptiles	14	landuse	class=cemetery	6	6	1594.55
-openmaptiles	14	landuse	class=commercial	6	6	3584.68
-openmaptiles	14	landuse	class=pitch	6	6	254.31
-openmaptiles	14	landuse	class=residential	1	6	5732.43
-openmaptiles	14	landuse	class=school	6	6	1292.50
-openmaptiles	14	park	class=nature_reserve	6	6	5744.65
-openmaptiles	14	poi	class=bakery,subclass=bakery	15	15	0.00
-openmaptiles	14	poi	class=cemetery,subclass=cemetery	9	9	0.00
-openmaptiles	14	poi	class=park,subclass=park	10	10	0.00
-openmaptiles	14	poi	class=pitch	9	9	0.00
-openmaptiles	14	poi	class=school,subclass=school	18	18	0.00
-openmaptiles	14	transportation	class=minor	2	6	203.15
-openmaptiles	14	transportation	class=minor,oneway=1	13	13	203.09
-openmaptiles	14	transportation	class=motorway,oneway=1	13	13	203.09
-openmaptiles	14	transportation	class=path,subclass=footway	2	6	203.09
-openmaptiles	14	transportation	class=primary	2	6	203.09
-openmaptiles	14	transportation	class=rail,subclass=rail	2	6	203.09
-openmaptiles	14	transportation	class=secondary	2	6	203.09
-openmaptiles	14	transportation	class=service	2	6	203.09
-openmaptiles	14	water	class=lake	6	6	1022.14
-openmaptiles	14	water	class=pond	6	6	142.90
-openmaptiles	14	waterway	class=ditch	13	13	203.09
-openmaptiles	14	waterway	class=river	13	13	203.15
-openmaptiles	14	waterway	class=stream	13	13	203.09
-protomaps	9	roads	kind=highway,kind_detail=motorway	1	1	6.12
-protomaps	9	roads	kind=major_road,kind_detail=primary	1	1	6.12
-protomaps	9	roads	kind=major_road,kind_detail=secondary	1	1	6.12
-protomaps	9	water	kind=river	1	1	6.12
-protomaps	10	roads	kind=aeroway,kind_detail=taxiway	1	1	12.28
-protomaps	10	roads	kind=highway,kind_detail=motorway	1	1	12.28
-protomaps	10	roads	kind=major_road,kind_detail=primary	1	1	12.28
-protomaps	10	roads	kind=major_road,kind_detail=secondary	1	1	12.21
-protomaps	10	water	kind=river	1	1	12.19
-protomaps	11	buildings	kind=building	1	1	6.88
-protomaps	11	landuse	kind=cemetery	6	6	24.38
-protomaps	11	landuse	kind=commercial	6	6	56.27
-protomaps	11	landuse	kind=farmland	6	6	88.59
-protomaps	11	landuse	kind=meadow	6	6	63.38
-protomaps	11	landuse	kind=nature_reserve	6	6	90.11
-protomaps	11	landuse	kind=park	6	6	35.65
-protomaps	11	landuse	kind=residential	6	6	90.11
-protomaps	11	landuse	kind=wetland	6	6	25.14
-protomaps	11	landuse	kind=wood	6	6	79.52
-protomaps	11	roads	kind=aeroway,kind_detail=taxiway	1	1	24.57
-protomaps	11	roads	kind=highway,kind_detail=motorway	1	1	24.57
-protomaps	11	roads	kind=major_road,kind_detail=primary	1	1	24.57
-protomaps	11	roads	kind=major_road,kind_detail=secondary	1	1	24.57
-protomaps	11	roads	kind=rail,kind_detail=rail	1	1	24.57
-protomaps	11	water	kind=river	1	1	24.57
-protomaps	11	water	kind=water	1	3	15.84
-protomaps	12	buildings	kind=building	1	1	26.81
-protomaps	12	landuse	kind=cemetery	6	6	101.06
-protomaps	12	landuse	kind=commercial	6	6	225.09
-protomaps	12	landuse	kind=farmland	6	6	357.86
-protomaps	12	landuse	kind=meadow	6	6	254.72
-protomaps	12	landuse	kind=nature_reserve	6	6	360.91
-protomaps	12	landuse	kind=park	6	6	143.20
-protomaps	12	landuse	kind=residential	6	6	357.86
-protomaps	12	landuse	kind=school	6	6	79.75
-protomaps	12	landuse	kind=wetland	6	6	99.53
-protomaps	12	landuse	kind=wood	6	6	322.21
-protomaps	12	roads	kind=aeroway,kind_detail=taxiway	1	1	49.08
-protomaps	12	roads	kind=highway,kind_detail=motorway	1	1	49.13
-protomaps	12	roads	kind=major_road,kind_detail=primary	1	1	49.08
-protomaps	12	roads	kind=major_road,kind_detail=secondary	1	1	49.08
-protomaps	12	roads	kind=minor_road,kind_detail=residential	1	2	98.26
-protomaps	12	roads	kind=rail,kind_detail=rail	1	1	49.13
-protomaps	12	water	kind=river	1	1	49.13
-protomaps	12	water	kind=water	1	3	63.58
-protomaps	12	water	kind=water,kind_detail=lake	1	3	9.14
-protomaps	13	buildings	kind=building	2	8	126.09
-protomaps	13	buildings	kind=building,height=20	2	24	79.32
-protomaps	13	landuse	kind=cemetery	6	6	397.11
-protomaps	13	landuse	kind=commercial	6	6	893.50
-protomaps	13	landuse	kind=farmland	6	6	1435.70
-protomaps	13	landuse	kind=meadow	12	12	1583.30
-protomaps	13	landuse	kind=nature_reserve	6	6	1429.59
-protomaps	13	landuse	kind=park	6	6	575.87
-protomaps	13	landuse	kind=pitch	6	6	64.80
-protomaps	13	landuse	kind=residential	6	6	1429.59
-protomaps	13	landuse	kind=school	6	6	321.75
-protomaps	13	landuse	kind=wetland	6	6	400.16
-protomaps	13	landuse	kind=wood	6	6	1292.50
-protomaps	13	roads	kind=aeroway,kind_detail=taxiway	2	7	102.14
-protomaps	13	roads	kind=highway,kind_detail=motorway	2	7	102.09
-protomaps	13	roads	kind=major_road,kind_detail=primary	2	7	102.14
-protomaps	13	roads	kind=major_road,kind_detail=secondary	2	7	102.14
-protomaps	13	roads	kind=minor_road,kind_detail=residential	2	14	204.17
-protomaps	13	roads	kind=minor_road,kind_detail=service	2	7	102.14
-protomaps	13	roads	kind=path,kind_detail=footway	2	7	102.09
-protomaps	13	roads	kind=rail,kind_detail=rail	2	7	102.14
-protomaps	13	water	kind=river	2	7	102.09
-protomaps	13	water	kind=stream	2	7	102.14
-protomaps	13	water	kind=water	1	3	254.31
-protomaps	13	water	kind=water,kind_detail=lake	1	3	35.80
-protomaps	14	buildings	kind=building	2	197	1263.84
-protomaps	14	buildings	kind=building,height=10	2	40	994.60
-protomaps	14	buildings	kind=building,height=15	2	24	301.33
-protomaps	14	buildings	kind=building,height=30	1	20	236.74
-protomaps	14	landuse	kind=cemetery	6	6	1594.55
-protomaps	14	landuse	kind=commercial	6	6	3584.68
-protomaps	14	landuse	kind=farmland	6	6	5732.43
-protomaps	14	landuse	kind=meadow	12	12	5328.65
-protomaps	14	landuse	kind=nature_reserve	6	6	5744.65
-protomaps	14	landuse	kind=park	6	6	2294.93
-protomaps	14	landuse	kind=pitch	6	6	254.31
-protomaps	14	landuse	kind=residential	6	6	5732.43
-protomaps	14	landuse	kind=school	6	6	1292.50
-protomaps	14	landuse	kind=wetland	6	6	1588.44
-protomaps	14	landuse	kind=wood	6	6	5170.00
-protomaps	14	roads	kind=aeroway,kind_detail=taxiway	2	6	202.97
-protomaps	14	roads	kind=highway,kind_detail=motorway,oneway=yes	2	6	202.97
-protomaps	14	roads	kind=major_road,kind_detail=primary	2	6	202.97
-protomaps	14	roads	kind=major_road,kind_detail=secondary	2	6	202.97
-protomaps	14	roads	kind=minor_road,kind_detail=residential	2	6	202.97
-protomaps	14	roads	kind=minor_road,kind_detail=residential,oneway=yes	2	6	202.97
-protomaps	14	roads	kind=minor_road,kind_detail=service	2	6	202.97
-protomaps	14	roads	kind=path,kind_detail=footway	2	6	202.97
-protomaps	14	roads	kind=rail,kind_detail=rail	2	6	202.97
-protomaps	14	water	kind=river	2	6	202.97
-protomaps	14	water	kind=stream	2	6	202.97
-protomaps	14	water	kind=water	1	3	1022.14
-protomaps	14	water	kind=water,kind_detail=lake	1	3	142.90
-protomaps	15	buildings	kind=address	20	20	0.00
-protomaps	15	buildings	kind=building	302	304	5069.55
-protomaps	15	buildings	kind=building,height=11	198	198	2625.00
-protomaps	15	buildings	kind=building,height=17	26	26	1116.36
-protomaps	15	buildings	kind=building,height=31	84	84	1095.31
-protomaps	15	buildings	kind=building,height=9	90	90	1226.56
-protomaps	15	buildings	kind=building_part,kind_detail=yes,height=20,min_height=9	26	26	270.97
-protomaps	15	landuse	kind=cemetery	7	7	6628.50
-protomaps	15	landuse	kind=commercial	14	14	17137.15
-protomaps	15	landuse	kind=farmland	7	7	23398.70
-protomaps	15	landuse	kind=meadow	14	14	19312.66
-protomaps	15	landuse	kind=nature_reserve	7	7	23423.65
-protomaps	15	landuse	kind=park	8	8	9477.54
-protomaps	15	landuse	kind=pitch	6	6	1017.25
-protomaps	15	landuse	kind=residential	7	7	23423.65
-protomaps	15	landuse	kind=school	7	7	5405.00
-protomaps	15	landuse	kind=wetland	7	7	6641.23
-protomaps	15	landuse	kind=wood	7	7	21127.50
-protomaps	15	pois	kind=bakery	13	13	0.00
-protomaps	15	roads	kind=aeroway,kind_detail=taxiway	3	7	414.04
-protomaps	15	roads	kind=highway,kind_detail=motorway,oneway=yes	3	7	414.04
-protomaps	15	roads	kind=major_road,kind_detail=primary	3	7	414.04
-protomaps	15	roads	kind=major_road,kind_detail=secondary	3	7	414.04
-protomaps	15	roads	kind=minor_road,kind_detail=residential	3	7	414.04
-protomaps	15	roads	kind=minor_road,kind_detail=residential,oneway=yes	3	7	414.04
-protomaps	15	roads	kind=minor_road,kind_detail=service	3	7	414.09
-protomaps	15	roads	kind=path,kind_detail=footway	3	7	414.04
-protomaps	15	roads	kind=rail,kind_detail=rail	3	7	414.04
-protomaps	15	water	kind=ditch	3	7	414.04
-protomaps	15	water	kind=river	3	7	414.04
-protomaps	15	water	kind=stream	3	7	414.04
-protomaps	15	water	kind=water	2	4	4494.15
-protomaps	15	water	kind=water,kind_detail=lake	4	6	762.94
+schema	zoom	layer	attributes	features	parts	points	size
+shortbread	9	land	kind=forest	2	2	33	5.40
+shortbread	9	streets	kind=motorway	12	12	24	6.40
+shortbread	9	streets	kind=primary	15	15	46	29.62
+shortbread	9	streets	kind=secondary	15	15	46	29.62
+shortbread	9	water_lines	kind=river	2	2	20	23.02
+shortbread	9	water_polygons	kind=water	2	2	35	5.33
+shortbread	10	land	kind=commercial	8	8	174	35.66
+shortbread	10	land	kind=farmland	8	8	152	44.88
+shortbread	10	land	kind=forest	8	8	152	42.33
+shortbread	10	land	kind=residential	8	8	167	45.02
+shortbread	10	street_labels	kind=motorway	8	8	16	12.28
+shortbread	10	streets	kind=motorway	12	12	24	12.53
+shortbread	10	streets	kind=primary	15	15	46	59.06
+shortbread	10	streets	kind=rail	15	15	47	59.02
+shortbread	10	streets	kind=secondary	15	15	49	58.94
+shortbread	10	streets	kind=tertiary	3	3	23	46.42
+shortbread	10	water_lines	kind=river	10	10	38	58.18
+shortbread	10	water_polygons	kind=water	2	2	124	21.94
+shortbread	11	land	kind=commercial	8	8	291	144.69
+shortbread	11	land	kind=farmland	8	8	312	177.01
+shortbread	11	land	kind=forest	8	8	300	167.44
+shortbread	11	land	kind=meadow	8	8	292	151.72
+shortbread	11	land	kind=park	8	8	313	124.11
+shortbread	11	land	kind=residential	8	8	299	178.24
+shortbread	11	street_labels	kind=motorway	8	8	16	24.57
+shortbread	11	streets	kind=motorway	12	12	24	25.25
+shortbread	11	streets	kind=primary	15	15	73	118.48
+shortbread	11	streets	kind=rail	15	15	75	118.59
+shortbread	11	streets	kind=secondary	15	15	70	118.45
+shortbread	11	streets	kind=tertiary	3	3	47	93.25
+shortbread	11	water_lines	kind=river	10	10	63	117.04
+shortbread	11	water_polygons	kind=water	8	8	301	103.77
+shortbread	12	land	kind=commercial	8	8	434	579.16
+shortbread	12	land	kind=farmland	8	8	451	710.81
+shortbread	12	land	kind=forest	8	8	426	673.53
+shortbread	12	land	kind=meadow	8	8	438	608.24
+shortbread	12	land	kind=park	8	8	428	496.67
+shortbread	12	land	kind=residential	8	8	424	710.42
+shortbread	12	street_labels	kind=motorway	8	8	16	49.13
+shortbread	12	street_labels	kind=primary	11	11	109	236.49
+shortbread	12	streets	kind=motorway	12	12	24	50.38
+shortbread	12	streets	kind=primary	15	15	117	237.74
+shortbread	12	streets	kind=rail	15	15	115	237.59
+shortbread	12	streets	kind=residential	27	27	128	287.71
+shortbread	12	streets	kind=secondary	15	15	121	237.59
+shortbread	12	streets	kind=tertiary	3	3	93	187.18
+shortbread	12	water_lines	kind=river	11	11	113	236.32
+shortbread	12	water_polygons	kind=water	14	14	456	424.25
+shortbread	13	land	kind=cemetery	6	6	30	397.11
+shortbread	13	land	kind=commercial	8	8	518	2309.53
+shortbread	13	land	kind=farmland	10	10	630	3294.33
+shortbread	13	land	kind=forest	8	8	526	2697.72
+shortbread	13	land	kind=meadow	14	14	558	2998.40
+shortbread	13	land	kind=park	8	8	528	1989.23
+shortbread	13	land	kind=residential	8	8	510	2840.84
+shortbread	13	street_labels	kind=motorway	8	8	16	98.27
+shortbread	13	street_labels	kind=primary	13	13	249	483.15
+shortbread	13	street_labels	kind=secondary	8	8	16	98.32
+shortbread	13	streets	kind=footway	14	14	28	102.27
+shortbread	13	streets	kind=motorway	14	14	28	102.27
+shortbread	13	streets	kind=primary	19	19	261	487.15
+shortbread	13	streets	kind=rail	19	19	258	486.81
+shortbread	13	streets	kind=residential	33	33	294	589.13
+shortbread	13	streets	kind=secondary	19	19	284	487.63
+shortbread	13	streets	kind=service	14	14	28	102.32
+shortbread	13	streets	kind=taxiway	14	14	28	102.27
+shortbread	13	streets	kind=tertiary	5	5	236	384.95
+shortbread	13	water_lines	kind=river	13	13	256	483.22
+shortbread	13	water_polygons	kind=water	14	14	557	1698.07
+shortbread	14	addresses		30	30	30	0.00
+shortbread	14	buildings		632	634	3254	2753.13
+shortbread	14	land	kind=cemetery	6	6	30	1594.55
+shortbread	14	land	kind=commercial	11	14	666	9893.65
+shortbread	14	land	kind=farmland	12	12	704	12980.43
+shortbread	14	land	kind=forest	9	9	629	11413.51
+shortbread	14	land	kind=meadow	15	15	662	11615.98
+shortbread	14	land	kind=park	9	9	637	8574.48
+shortbread	14	land	kind=residential	9	9	626	12004.64
+shortbread	14	pois		24	24	24	0.00
+shortbread	14	street_labels	kind=motorway	13	13	26	203.09
+shortbread	14	street_labels	kind=primary	20	20	422	982.81
+shortbread	14	street_labels	kind=secondary	13	13	26	203.09
+shortbread	14	streets	kind=footway,oneway=false	13	13	26	203.09
+shortbread	14	streets	kind=motorway,oneway=true	13	13	26	203.09
+shortbread	14	streets	kind=primary,oneway=false	20	20	422	982.81
+shortbread	14	streets	kind=rail,oneway=false	20	20	407	981.87
+shortbread	14	streets	kind=residential,oneway=false	20	20	415	981.44
+shortbread	14	streets	kind=residential,oneway=true	13	13	26	203.09
+shortbread	14	streets	kind=secondary,oneway=false	20	20	432	983.44
+shortbread	14	streets	kind=service,oneway=false	13	13	26	203.09
+shortbread	14	streets	kind=taxiway,oneway=false	13	13	26	203.09
+shortbread	14	streets	kind=tertiary,oneway=false	7	7	372	779.07
+shortbread	14	water_lines	kind=ditch	13	13	26	203.09
+shortbread	14	water_lines	kind=river	20	20	413	982.57
+shortbread	14	water_lines	kind=stream	13	13	26	203.09
+shortbread	14	water_polygons	kind=water	15	15	658	7420.21
+openmaptiles	9	landcover	class=farmland,subclass=farmland	1	1	11	4.76
+openmaptiles	9	landcover	class=grass,subclass=meadow	1	1	10	4.79
+openmaptiles	9	landcover	class=grass,subclass=park	1	1	9	5.10
+openmaptiles	9	landcover	class=wood,subclass=wood	1	1	9	4.92
+openmaptiles	9	landuse	class=residential	1	5	33	11.26
+openmaptiles	9	transportation	class=motorway	1	5	10	6.38
+openmaptiles	9	transportation	class=primary	1	6	28	29.59
+openmaptiles	9	transportation	class=secondary	1	6	28	29.59
+openmaptiles	9	water	class=lake	1	1	20	4.21
+openmaptiles	10	aeroway	class=taxiway	8	8	16	12.28
+openmaptiles	10	landcover	class=farmland,subclass=farmland	1	1	16	16.36
+openmaptiles	10	landcover	class=grass,subclass=meadow	1	1	18	16.57
+openmaptiles	10	landcover	class=grass,subclass=park	1	1	17	16.48
+openmaptiles	10	landcover	class=wood,subclass=wood	1	1	18	16.75
+openmaptiles	10	landuse	class=commercial	1	1	125	17.45
+openmaptiles	10	landuse	class=residential	1	5	43	44.66
+openmaptiles	10	transportation	class=motorway	1	5	17	12.53
+openmaptiles	10	transportation	class=primary	1	6	35	59.05
+openmaptiles	10	transportation	class=rail,subclass=rail	1	7	35	58.56
+openmaptiles	10	transportation	class=rail,subclass=rail,layer=1	1	1	2	0.44
+openmaptiles	10	transportation	class=secondary	1	6	35	58.92
+openmaptiles	10	water	class=lake	2	2	124	21.94
+openmaptiles	10	waterway	class=river	1	1	20	46.39
+openmaptiles	11	aeroway	class=taxiway	8	8	16	24.57
+openmaptiles	11	landcover	class=farmland,subclass=farmland	1	1	223	69.45
+openmaptiles	11	landcover	class=grass,subclass=meadow	1	1	194	69.27
+openmaptiles	11	landcover	class=grass,subclass=park	1	1	218	69.64
+openmaptiles	11	landcover	class=wood,subclass=wood	1	1	206	69.15
+openmaptiles	11	landuse	class=commercial	2	2	261	88.42
+openmaptiles	11	landuse	class=residential	1	5	87	176.96
+openmaptiles	11	park	class=nature_reserve	6	6	30	90.11
+openmaptiles	11	transportation	class=motorway	1	5	17	25.25
+openmaptiles	11	transportation	class=primary	1	6	59	118.46
+openmaptiles	11	transportation	class=rail,subclass=rail	1	7	64	117.74
+openmaptiles	11	transportation	class=rail,subclass=rail,layer=1	1	1	2	0.83
+openmaptiles	11	transportation	class=secondary	1	6	58	118.44
+openmaptiles	11	transportation	class=tertiary	1	1	38	93.22
+openmaptiles	11	water	class=lake	2	2	271	87.93
+openmaptiles	11	waterway	class=river	2	2	50	117.85
+openmaptiles	12	aeroway	class=apron	6	6	30	35.80
+openmaptiles	12	aeroway	class=taxiway	8	8	16	49.13
+openmaptiles	12	landcover	class=farmland,subclass=farmland	2	2	421	352.96
+openmaptiles	12	landcover	class=grass,subclass=meadow	2	2	408	353.52
+openmaptiles	12	landcover	class=grass,subclass=park	2	2	398	353.47
+openmaptiles	12	landcover	class=wood,subclass=wood	1	2	396	351.32
+openmaptiles	12	landuse	class=cemetery	6	6	30	101.06
+openmaptiles	12	landuse	class=commercial	8	8	434	579.16
+openmaptiles	12	landuse	class=residential	1	5	238	710.78
+openmaptiles	12	park	class=nature_reserve	6	6	30	360.91
+openmaptiles	12	transportation	class=minor	1	7	85	235.57
+openmaptiles	12	transportation	class=minor,layer=1	1	1	2	1.67
+openmaptiles	12	transportation	class=minor,oneway=1	12	12	24	50.38
+openmaptiles	12	transportation	class=motorway,oneway=1	12	12	24	50.38
+openmaptiles	12	transportation	class=primary	1	7	102	236.02
+openmaptiles	12	transportation	class=primary,layer=1	1	1	2	1.67
+openmaptiles	12	transportation	class=rail,subclass=rail	1	7	94	235.81
+openmaptiles	12	transportation	class=rail,subclass=rail,layer=1	1	1	2	1.68
+openmaptiles	12	transportation	class=secondary	1	7	103	235.79
+openmaptiles	12	transportation	class=secondary,layer=1	1	1	2	1.70
+openmaptiles	12	transportation	class=tertiary	1	2	68	185.25
+openmaptiles	12	transportation	class=tertiary,layer=1	1	1	2	1.67
+openmaptiles	12	water	class=lake	8	8	426	415.11
+openmaptiles	12	water	class=pond	6	6	30	9.14
+openmaptiles	12	waterway	class=river	11	11	113	236.32
+openmaptiles	13	aeroway	class=apron	6	6	30	142.90
+openmaptiles	13	aeroway	class=taxiway	8	8	16	98.27
+openmaptiles	13	building		3	43	255	531.46
+openmaptiles	13	landcover	class=farmland,subclass=farmland	10	10	630	3294.33
+openmaptiles	13	landcover	class=grass,subclass=meadow	14	14	558	2998.40
+openmaptiles	13	landcover	class=grass,subclass=park	8	8	528	1989.23
+openmaptiles	13	landcover	class=wetland,subclass=wetland	6	6	30	400.16
+openmaptiles	13	landcover	class=wood,subclass=wood	3	5	517	2697.72
+openmaptiles	13	landuse	class=cemetery	6	6	30	397.11
+openmaptiles	13	landuse	class=commercial	8	8	518	2309.53
+openmaptiles	13	landuse	class=residential	2	8	356	2840.46
+openmaptiles	13	landuse	class=school	6	6	30	321.75
+openmaptiles	13	park	class=nature_reserve	6	6	30	1429.59
+openmaptiles	13	transportation	class=minor	2	10	234	480.86
+openmaptiles	13	transportation	class=minor,layer=1	2	2	6	5.88
+openmaptiles	13	transportation	class=minor,oneway=1	14	14	28	102.27
+openmaptiles	13	transportation	class=motorway,oneway=1	14	14	28	102.27
+openmaptiles	13	transportation	class=primary	2	10	239	481.26
+openmaptiles	13	transportation	class=primary,layer=1	2	2	4	5.78
+openmaptiles	13	transportation	class=rail,subclass=rail	2	10	226	480.87
+openmaptiles	13	transportation	class=rail,subclass=rail,layer=1	2	2	7	5.82
+openmaptiles	13	transportation	class=secondary	2	10	258	481.66
+openmaptiles	13	transportation	class=secondary,layer=1	2	2	4	5.87
+openmaptiles	13	transportation	class=service	2	7	21	102.32
+openmaptiles	13	transportation	class=tertiary	2	3	218	378.98
+openmaptiles	13	transportation	class=tertiary,layer=1	2	2	7	5.88
+openmaptiles	13	water	class=lake	8	8	527	1662.27
+openmaptiles	13	water	class=pond	6	6	30	35.80
+openmaptiles	13	waterway	class=ditch	8	8	16	98.27
+openmaptiles	13	waterway	class=river	13	13	256	483.22
+openmaptiles	13	waterway	class=stream	8	8	16	98.32
+openmaptiles	14	aeroway	class=apron	6	6	30	575.87
+openmaptiles	14	aeroway	class=taxiway	13	13	26	203.09
+openmaptiles	14	building	render_height=11	2	180	900	637.71
+openmaptiles	14	building	render_height=19	2	24	168	301.33
+openmaptiles	14	building	render_height=20	2	24	120	63.78
+openmaptiles	14	building	render_height=31,colour=red	1	60	300	223.23
+openmaptiles	14	building	render_height=5	2	271	1391	1251.23
+openmaptiles	14	building	render_height=9	1	75	375	277.27
+openmaptiles	14	landcover	class=farmland,subclass=farmland	12	12	704	12980.43
+openmaptiles	14	landcover	class=grass,subclass=meadow	15	15	662	11615.98
+openmaptiles	14	landcover	class=grass,subclass=park	9	9	637	8574.48
+openmaptiles	14	landcover	class=wetland,subclass=wetland	6	6	30	1588.44
+openmaptiles	14	landcover	class=wood,subclass=wood	9	9	629	11413.51
+openmaptiles	14	landuse	class=cemetery	6	6	30	1594.55
+openmaptiles	14	landuse	class=commercial	11	14	666	9893.65
+openmaptiles	14	landuse	class=pitch	6	6	30	254.31
+openmaptiles	14	landuse	class=residential	3	9	626	12004.64
+openmaptiles	14	landuse	class=school	6	6	30	1292.50
+openmaptiles	14	park	class=nature_reserve	6	6	30	5744.65
+openmaptiles	14	poi	class=bakery,subclass=bakery	15	15	15	0.00
+openmaptiles	14	poi	class=cemetery,subclass=cemetery	9	9	9	0.00
+openmaptiles	14	poi	class=park,subclass=park	14	14	14	0.00
+openmaptiles	14	poi	class=pitch	9	9	9	0.00
+openmaptiles	14	poi	class=school,subclass=school	18	18	18	0.00
+openmaptiles	14	transportation	class=minor	6	11	386	973.86
+openmaptiles	14	transportation	class=minor,layer=1	2	2	6	7.55
+openmaptiles	14	transportation	class=minor,oneway=1	13	13	26	203.09
+openmaptiles	14	transportation	class=motorway,oneway=1	13	13	26	203.09
+openmaptiles	14	transportation	class=path,subclass=footway	2	6	19	203.09
+openmaptiles	14	transportation	class=primary	6	11	394	975.31
+openmaptiles	14	transportation	class=primary,layer=1	2	2	6	7.47
+openmaptiles	14	transportation	class=rail,subclass=rail	6	11	375	974.29
+openmaptiles	14	transportation	class=rail,subclass=rail,layer=1	2	2	7	7.54
+openmaptiles	14	transportation	class=secondary	6	11	401	975.80
+openmaptiles	14	transportation	class=secondary,layer=1	2	2	7	7.60
+openmaptiles	14	transportation	class=service	2	6	19	203.09
+openmaptiles	14	transportation	class=tertiary	4	5	348	771.48
+openmaptiles	14	transportation	class=tertiary,layer=1	2	2	7	7.56
+openmaptiles	14	water	class=lake	9	9	628	7277.31
+openmaptiles	14	water	class=pond	6	6	30	142.90
+openmaptiles	14	waterway	class=ditch	13	13	26	203.09
+openmaptiles	14	waterway	class=river	20	20	413	982.57
+openmaptiles	14	waterway	class=stream	13	13	26	203.09
+protomaps	9	landuse	kind=commercial	1	1	21	4.23
+protomaps	9	landuse	kind=farmland	1	1	19	4.27
+protomaps	9	landuse	kind=meadow	1	1	22	4.25
+protomaps	9	landuse	kind=park	1	1	19	4.24
+protomaps	9	landuse	kind=residential	1	1	22	4.27
+protomaps	9	landuse	kind=wood	1	1	20	4.21
+protomaps	9	roads	kind=highway,kind_detail=motorway	1	1	2	6.12
+protomaps	9	roads	kind=major_road,kind_detail=primary	1	2	29	29.52
+protomaps	9	roads	kind=major_road,kind_detail=secondary	1	2	32	29.55
+protomaps	9	roads	kind=major_road,kind_detail=tertiary	1	1	20	23.39
+protomaps	9	water	kind=river	2	2	4	29.00
+protomaps	9	water	kind=water	1	2	21	5.61
+protomaps	10	landuse	kind=commercial	2	2	144	22.06
+protomaps	10	landuse	kind=farmland	2	2	122	21.91
+protomaps	10	landuse	kind=meadow	2	2	121	22.13
+protomaps	10	landuse	kind=park	2	2	142	21.95
+protomaps	10	landuse	kind=residential	2	2	137	22.05
+protomaps	10	landuse	kind=wood	2	2	122	21.82
+protomaps	10	roads	kind=aeroway,kind_detail=taxiway	1	1	9	12.28
+protomaps	10	roads	kind=highway,kind_detail=motorway	1	1	9	12.28
+protomaps	10	roads	kind=major_road,kind_detail=primary	2	2	40	58.98
+protomaps	10	roads	kind=major_road,kind_detail=secondary	1	2	38	58.89
+protomaps	10	roads	kind=major_road,kind_detail=tertiary	1	1	30	46.67
+protomaps	10	water	kind=river	2	2	20	58.56
+protomaps	10	water	kind=water	1	2	35	21.29
+protomaps	11	buildings	kind=building	1	1	5	6.88
+protomaps	11	landuse	kind=cemetery	6	6	30	24.38
+protomaps	11	landuse	kind=commercial	8	8	291	144.69
+protomaps	11	landuse	kind=farmland	8	8	312	177.01
+protomaps	11	landuse	kind=meadow	8	8	292	151.72
+protomaps	11	landuse	kind=nature_reserve	6	6	30	90.11
+protomaps	11	landuse	kind=park	8	8	313	124.11
+protomaps	11	landuse	kind=residential	8	8	299	178.24
+protomaps	11	landuse	kind=wetland	6	6	30	25.14
+protomaps	11	landuse	kind=wood	8	8	300	167.44
+protomaps	11	roads	kind=aeroway,kind_detail=taxiway	1	1	9	24.57
+protomaps	11	roads	kind=highway,kind_detail=motorway	1	1	9	24.57
+protomaps	11	roads	kind=major_road,kind_detail=primary	2	2	54	117.88
+protomaps	11	roads	kind=major_road,kind_detail=secondary	1	2	53	117.86
+protomaps	11	roads	kind=major_road,kind_detail=tertiary	1	1	40	93.32
+protomaps	11	roads	kind=rail,kind_detail=rail	1	2	51	117.96
+protomaps	11	water	kind=river	2	2	33	117.73
+protomaps	11	water	kind=water	1	5	139	103.86
+protomaps	12	buildings	kind=building	1	1	5	26.81
+protomaps	12	landuse	kind=cemetery	6	6	30	101.06
+protomaps	12	landuse	kind=commercial	8	8	434	579.16
+protomaps	12	landuse	kind=farmland	8	8	451	710.81
+protomaps	12	landuse	kind=meadow	8	8	438	608.24
+protomaps	12	landuse	kind=nature_reserve	6	6	30	360.91
+protomaps	12	landuse	kind=park	8	8	428	496.67
+protomaps	12	landuse	kind=residential	8	8	424	710.42
+protomaps	12	landuse	kind=school	6	6	30	79.75
+protomaps	12	landuse	kind=wetland	6	6	30	99.53
+protomaps	12	landuse	kind=wood	8	8	426	673.53
+protomaps	12	roads	kind=aeroway,kind_detail=taxiway	1	1	9	49.08
+protomaps	12	roads	kind=highway,kind_detail=motorway	1	1	9	49.13
+protomaps	12	roads	kind=major_road,kind_detail=primary	3	4	108	236.57
+protomaps	12	roads	kind=major_road,kind_detail=secondary	3	4	125	236.82
+protomaps	12	roads	kind=major_road,kind_detail=tertiary	2	3	93	187.33
+protomaps	12	roads	kind=minor_road,kind_detail=residential	2	5	110	285.51
+protomaps	12	roads	kind=rail,kind_detail=rail	2	4	112	236.71
+protomaps	12	water	kind=river	2	2	54	235.75
+protomaps	12	water	kind=water	1	5	286	415.26
+protomaps	12	water	kind=water,kind_detail=lake	1	3	15	9.14
+protomaps	13	buildings	kind=building	2	8	80	126.09
+protomaps	13	buildings	kind=building,height=20	2	24	168	79.32
+protomaps	13	landuse	kind=cemetery	6	6	30	397.11
+protomaps	13	landuse	kind=commercial	8	8	518	2309.53
+protomaps	13	landuse	kind=farmland	10	10	630	3294.33
+protomaps	13	landuse	kind=meadow	14	14	558	2998.40
+protomaps	13	landuse	kind=nature_reserve	6	6	30	1429.59
+protomaps	13	landuse	kind=park	8	8	528	1989.23
+protomaps	13	landuse	kind=pitch	6	6	30	64.80
+protomaps	13	landuse	kind=residential	8	8	510	2840.84
+protomaps	13	landuse	kind=school	6	6	30	321.75
+protomaps	13	landuse	kind=wetland	6	6	30	400.16
+protomaps	13	landuse	kind=wood	8	8	526	2697.72
+protomaps	13	roads	kind=aeroway,kind_detail=taxiway	2	7	21	102.14
+protomaps	13	roads	kind=highway,kind_detail=motorway	2	7	21	102.09
+protomaps	13	roads	kind=major_road,kind_detail=primary	6	12	265	487.14
+protomaps	13	roads	kind=major_road,kind_detail=secondary	6	12	277	487.55
+protomaps	13	roads	kind=major_road,kind_detail=tertiary	4	5	244	385.07
+protomaps	13	roads	kind=minor_road,kind_detail=residential	4	19	272	588.85
+protomaps	13	roads	kind=minor_road,kind_detail=service	2	7	21	102.14
+protomaps	13	roads	kind=path,kind_detail=footway	2	7	21	102.09
+protomaps	13	roads	kind=rail,kind_detail=rail	4	12	257	486.64
+protomaps	13	water	kind=river	4	9	118	484.59
+protomaps	13	water	kind=stream	2	7	21	102.14
+protomaps	13	water	kind=water	2	5	411	1660.84
+protomaps	13	water	kind=water,kind_detail=lake	1	3	15	35.80
+protomaps	14	buildings	kind=building	2	197	1021	1263.84
+protomaps	14	buildings	kind=building,height=10	2	40	200	994.60
+protomaps	14	buildings	kind=building,height=15	2	24	168	301.33
+protomaps	14	buildings	kind=building,height=30	1	20	100	236.74
+protomaps	14	landuse	kind=cemetery	6	6	30	1594.55
+protomaps	14	landuse	kind=commercial	11	14	647	9893.82
+protomaps	14	landuse	kind=farmland	12	12	682	12979.76
+protomaps	14	landuse	kind=meadow	15	15	636	11615.96
+protomaps	14	landuse	kind=nature_reserve	6	6	30	5744.65
+protomaps	14	landuse	kind=park	9	9	612	8574.40
+protomaps	14	landuse	kind=pitch	6	6	30	254.31
+protomaps	14	landuse	kind=residential	9	9	604	12004.78
+protomaps	14	landuse	kind=school	6	6	30	1292.50
+protomaps	14	landuse	kind=wetland	6	6	30	1588.44
+protomaps	14	landuse	kind=wood	9	9	612	11412.80
+protomaps	14	roads	kind=aeroway,kind_detail=taxiway	2	6	19	202.97
+protomaps	14	roads	kind=highway,kind_detail=motorway,oneway=yes	2	6	19	202.97
+protomaps	14	roads	kind=major_road,kind_detail=primary	8	13	365	982.19
+protomaps	14	roads	kind=major_road,kind_detail=secondary	8	13	372	983.25
+protomaps	14	roads	kind=major_road,kind_detail=tertiary	6	7	328	779.36
+protomaps	14	roads	kind=minor_road,kind_detail=residential	8	13	348	980.93
+protomaps	14	roads	kind=minor_road,kind_detail=residential,oneway=yes	2	6	19	202.97
+protomaps	14	roads	kind=minor_road,kind_detail=service	2	6	19	202.97
+protomaps	14	roads	kind=path,kind_detail=footway	2	6	19	202.97
+protomaps	14	roads	kind=rail,kind_detail=rail	8	13	352	981.22
+protomaps	14	water	kind=river	6	11	260	973.41
+protomaps	14	water	kind=river,layer=1	2	2	5	7.58
+protomaps	14	water	kind=stream	2	6	19	202.97
+protomaps	14	water	kind=water	3	6	575	7841.49
+protomaps	14	water	kind=water,kind_detail=lake	1	3	15	142.90
+protomaps	15	buildings	kind=address	20	20	20	0.00
+protomaps	15	buildings	kind=building	302	304	1540	5069.55
+protomaps	15	buildings	kind=building,height=11	198	198	990	2625.00
+protomaps	15	buildings	kind=building,height=17	26	26	182	1116.36
+protomaps	15	buildings	kind=building,height=31	84	84	420	1095.31
+protomaps	15	buildings	kind=building,height=9	90	90	450	1226.56
+protomaps	15	buildings	kind=building_part,kind_detail=yes,height=20,min_height=9	26	26	130	270.97
+protomaps	15	landuse	kind=cemetery	7	7	35	6628.50
+protomaps	15	landuse	kind=commercial	18	19	689	41076.63
+protomaps	15	landuse	kind=farmland	13	13	684	49155.89
+protomaps	15	landuse	kind=meadow	17	17	676	43213.80
+protomaps	15	landuse	kind=nature_reserve	7	7	35	23423.65
+protomaps	15	landuse	kind=park	14	14	690	34560.04
+protomaps	15	landuse	kind=pitch	6	6	30	1017.25
+protomaps	15	landuse	kind=residential	12	13	663	48129.75
+protomaps	15	landuse	kind=school	7	7	35	5405.00
+protomaps	15	landuse	kind=wetland	7	7	35	6641.23
+protomaps	15	landuse	kind=wood	10	10	637	44854.47
+protomaps	15	pois	kind=bakery	13	13	13	0.00
+protomaps	15	roads	kind=aeroway,kind_detail=taxiway	3	7	21	414.04
+protomaps	15	roads	kind=highway,kind_detail=motorway,oneway=yes	3	7	21	414.04
+protomaps	15	roads	kind=major_road,kind_detail=primary	10	15	430	1964.42
+protomaps	15	roads	kind=major_road,kind_detail=secondary	10	15	435	1966.27
+protomaps	15	roads	kind=major_road,kind_detail=tertiary	7	8	385	1550.36
+protomaps	15	roads	kind=minor_road,kind_detail=residential	17	37	576	2476.02
+protomaps	15	roads	kind=minor_road,kind_detail=residential,oneway=yes	3	7	21	414.04
+protomaps	15	roads	kind=minor_road,kind_detail=service	3	7	21	414.09
+protomaps	15	roads	kind=path,kind_detail=footway	3	7	21	414.04
+protomaps	15	roads	kind=rail,kind_detail=rail	10	15	412	1962.62
+protomaps	15	water	kind=ditch	3	7	21	414.04
+protomaps	15	water	kind=river	9	14	374	1950.56
+protomaps	15	water	kind=river,layer=1	1	1	3	13.58
+protomaps	15	water	kind=stream	3	7	21	414.04
+protomaps	15	water	kind=water	4	7	634	29516.86
+protomaps	15	water	kind=water,kind_detail=lake	4	6	30	762.94

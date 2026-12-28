@@ -65,6 +65,8 @@ pub struct Shape {
     /// For a polygon, the area of its box in Web Mercator, the world being 1 by 1 (Protomaps
     /// grades POIs by it).
     pub bbox_world: f64,
+    /// The length of its line in Web Mercator, the world being 1 by 1; 0 until known, as the area.
+    pub length_world: f64,
     /// Where it is (longitude, latitude): a node's location, a way's first node; when known.
     pub at: Option<[f64; 2]>,
     /// Its OpenStreetMap id (a way's or a relation's, each in its own numbering); 0 when unknown.
@@ -90,6 +92,7 @@ impl Shape {
             area_m2,
             area_world: 0.0,
             bbox_world: 0.0,
+            length_world: 0.0,
             at: None,
             id: 0,
         }
@@ -162,6 +165,12 @@ pub struct FewPoints {
     pub props: Props,
 }
 
+/// The tolerance Planetiler simplifies with, in pixels of a 256-pixel tile: a feature's own below
+/// the highest zoom (0.1 if it sets none), and a unit of the tile's grid there.
+pub fn planetiler_tolerance_px(zoom: u8, max_zoom: u8, own: Option<f64>) -> f64 {
+    if zoom >= max_zoom { 0.0625 } else { own.unwrap_or(0.1) }
+}
+
 /// A schema: see the module's documentation.
 pub trait Schema: Sync {
     /// Its name, as `--schema` takes it.
@@ -193,6 +202,14 @@ pub trait Schema: Sync {
     fn buffer_px_of(&self, layer: u8, zoom: u8, drawn: Drawn) -> f64 {
         let _ = drawn;
         self.buffer_px_at(layer, zoom)
+    }
+    /// How far a simplified line or outline may be from the original at `zoom`, in pixels of a
+    /// 256-pixel tile (Planetiler's `setPixelTolerance`). By default a thirty-second of a pixel;
+    /// a schema that follows a Planetiler profile gives the profile's, from
+    /// [`planetiler_tolerance_px`].
+    fn tolerance_px(&self, layer: u8, zoom: u8, max_zoom: u8, props: &Props, drawn: Drawn) -> f64 {
+        let _ = (layer, zoom, max_zoom, props, drawn);
+        crate::vector::tiler::SIMPLIFY_PX * 256.0 / crate::vector::tiler::EXTENT
     }
     /// Whether a line or polygon of `layer` with these properties stays a feature of its own in a
     /// tile at `zoom`; by default, those of the same properties become one. A schema that follows

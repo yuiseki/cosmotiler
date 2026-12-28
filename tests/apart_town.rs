@@ -1,6 +1,6 @@
 //! The command on a town of many alike objects (tests/fixtures/make_apart_town.py) against what
 //! Planetiler makes of the same file: which features a tile joins, which it leaves out as too
-//! small, and how large they are, by layer, attributes and zoom. It guards the whole way from the
+//! small, how large they are and of how many points, by layer, attributes and zoom. It guards the whole way from the
 //! PBF to the archive, whatever is made faster between.
 //!
 //! tests/fixtures/apart-town.tsv is of Planetiler's own archives (0.12.0 `custom` with
@@ -31,11 +31,12 @@ const FROM_ZOOM: u8 = 9;
 /// The attributes features are told apart by here.
 const KEYS: [&str; 10] = ["kind", "kind_detail", "class", "subclass", "height", "min_height", "render_height", "colour", "oneway", "layer"];
 
-/// Features, their parts, and their length or area in pixels of a 256-pixel tile.
+/// Features, their parts and points, and their length or area in pixels of a 256-pixel tile.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Seen {
     features: usize,
     parts: usize,
+    points: usize,
     size: f64,
 }
 
@@ -88,6 +89,12 @@ fn points(v: &Value) -> Vec<[f64; 2]> {
     v.as_array().unwrap().iter().map(|p| [p[0].as_f64().unwrap() / 16.0, p[1].as_f64().unwrap() / 16.0]).collect()
 }
 
+/// The points of any geometry's coordinates.
+fn count(c: &Value) -> usize {
+    let c = c.as_array().unwrap();
+    if c[0].is_array() { c.iter().map(count).sum() } else { 1 }
+}
+
 fn length(l: &Value) -> f64 {
     points(l).windows(2).map(|w| (w[0][0] - w[1][0]).hypot(w[0][1] - w[1][1])).sum()
 }
@@ -130,6 +137,7 @@ fn seen(schema: &str, layers: &[&str], archive: &Path) -> Table {
             };
             s.features += 1;
             s.parts += parts;
+            s.points += count(c);
             s.size += size;
         }
     }
@@ -142,7 +150,7 @@ fn made_by_planetiler() -> Table {
         .skip(1)
         .map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
-            let s = Seen { features: c[4].parse().unwrap(), parts: c[5].parse().unwrap(), size: c[6].parse().unwrap() };
+            let s = Seen { features: c[4].parse().unwrap(), parts: c[5].parse().unwrap(), points: c[6].parse().unwrap(), size: c[7].parse().unwrap() };
             ((c[0].into(), c[1].parse().unwrap(), c[2].into(), c[3].into()), s)
         })
         .collect()
@@ -152,10 +160,10 @@ fn made_by_planetiler() -> Table {
 #[ignore = "writes the fixture from Planetiler's archives"]
 fn write_what_planetiler_makes() {
     let dir = std::env::var("APART_TOWN").expect("APART_TOWN: the folder of Planetiler's archives");
-    let mut out = String::from("schema\tzoom\tlayer\tattributes\tfeatures\tparts\tsize\n");
+    let mut out = String::from("schema\tzoom\tlayer\tattributes\tfeatures\tparts\tpoints\tsize\n");
     for (schema, _, layers) in SCHEMAS {
         for ((s, z, layer, attrs), n) in seen(schema, layers, &Path::new(&dir).join(format!("{schema}.pmtiles"))) {
-            out += &format!("{s}\t{z}\t{layer}\t{attrs}\t{}\t{}\t{:.2}\n", n.features, n.parts, n.size);
+            out += &format!("{s}\t{z}\t{layer}\t{attrs}\t{}\t{}\t{}\t{:.2}\n", n.features, n.parts, n.points, n.size);
         }
     }
     std::fs::write(TSV, out).unwrap();
@@ -187,8 +195,9 @@ fn compare(schema: &str) {
     let keys: std::collections::BTreeSet<_> = ours.keys().chain(theirs.keys()).collect();
     for k in keys {
         let (a, b) = (theirs.get(k).copied().unwrap_or_default(), ours.get(k).copied().unwrap_or_default());
-        // Sizes differ by how outlines are simplified and rounded.
-        if (a.features, a.parts) != (b.features, b.parts) || (a.size - b.size).abs() > 0.02 * a.size + 1.0 {
+        // Which points stay is close at some, and Planetiler keeps nodes less precisely; sizes differ
+        // by rounding.
+        if (a.features, a.parts) != (b.features, b.parts) || a.points.abs_diff(b.points) > a.points / 8 + 2 || (a.size - b.size).abs() > 0.02 * a.size + 1.0 {
             wrong.push(format!("z{} {} [{}]: Planetiler {a:?}, here {b:?}", k.1, k.2, k.3));
         }
     }

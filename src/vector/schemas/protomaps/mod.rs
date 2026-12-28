@@ -41,7 +41,7 @@ mod water;
 use std::sync::OnceLock;
 
 use crate::vector::props::{Props, TileProps};
-use crate::vector::schema::{Class, Drawn, Made, Member, Schema, Shape};
+use crate::vector::schema::{Class, Drawn, Made, Member, Schema, Shape, planetiler_tolerance_px};
 use crate::vector::sources::qrank::QRank;
 use crate::vector::linemerge::LineMerge;
 use crate::vector::tiler::{TileFeature, TileGeom};
@@ -440,6 +440,14 @@ impl Schema for Protomaps {
                     && (matches!(c.props.str("kind_detail"), Some("motorway" | "motorway_link" | "trunk" | "trunk_link"))
                         || c.props.str("network").is_some_and(|n| n.starts_with("US:") || n.starts_with("NL:"))))
         })
+    }
+    fn tolerance_px(&self, layer: u8, zoom: u8, max_zoom: u8, _props: &Props, drawn: Drawn) -> f64 {
+        let own = match (LAYERS[layer as usize], drawn) {
+            ("roads", _) | ("water", Drawn::Line) => Some(0.0),
+            ("water" | "earth" | "landcover", _) => Some(earth::PIXEL_TOLERANCE),
+            _ => None,
+        };
+        planetiler_tolerance_px(zoom, max_zoom, own)
     }
     /// What the layers' `postProcess` do not merge. Land use, and buildings below zoom 15, are
     /// merged by [`Schema::tile`], which first drops the small or rounds the heights.
