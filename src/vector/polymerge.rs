@@ -614,24 +614,137 @@ fn offset_and_union_chunk(
     })
 }
 
-/// Union a batch of already-valid `IntShapes` into one `IntShapes`.
+#[inline]
+fn bbox_int(r: &[IntPoint<i32>]) -> [i32; 4] {
+    let mut b = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    for p in r {
+        if p.x < b[0] { b[0] = p.x; }
+        if p.y < b[1] { b[1] = p.y; }
+        if p.x > b[2] { b[2] = p.x; }
+        if p.y > b[3] { b[3] = p.y; }
+    }
+    b
+}
+
+#[inline]
+fn boxes_overlap(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+#[inline]
+fn inside_int(r: &[IntPoint<i32>], p: IntPoint<i32>) -> bool {
+    let n = r.len();
+    if n < 3 {
+        return false;
+    }
+    let mut c = false;
+    let (px, py) = (p.x as f64, p.y as f64);
+    let mut a = r[n - 1];
+    for &b in r {
+        if (a.y > p.y) != (b.y > p.y) {
+            let ax = a.x as f64;
+            let ay = a.y as f64;
+            let bx = b.x as f64;
+            let by = b.y as f64;
+            if px < (bx - ax) * (py - ay) / (by - ay) + ax {
+                c = !c;
+            }
+        }
+        a = b;
+    }
+    c
+}
+
+/// Union a batch of already-valid `IntShapes` into one `IntShapes`, bypassing any shape or hole
+/// whose bounding box cannot intersect any other batch element.
 /// Must NOT be called while `INT_SCRATCH` is already borrowed on the current thread.
 fn union_shapes_batch(batch: &[IntShapes]) -> IntShapes {
-    INT_SCRATCH.with(|cell| {
+    if batch.len() == 1 {
+        return batch[0].clone();
+    }
+    let mut batch_bbs: [[i32; 4]; 8] = [[i32::MAX, i32::MAX, i32::MIN, i32::MIN]; 8];
+    let n = batch.len();
+    debug_assert!(n <= 8);
+    for (bi, shapes) in batch.iter().enumerate() {
+        let mut bb = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for s in shapes {
+            if let Some(outer) = s.first() {
+                for p in outer {
+                    if p.x < bb[0] { bb[0] = p.x; }
+                    if p.y < bb[1] { bb[1] = p.y; }
+                    if p.x > bb[2] { bb[2] = p.x; }
+                    if p.y > bb[3] { bb[3] = p.y; }
+                }
+            }
+        }
+        batch_bbs[bi] = bb;
+    }
+    let overlaps_other = |bi: usize, b: [i32; 4]| -> bool {
+        for bj in 0..n {
+            if bj != bi && batch_bbs[bj][0] <= batch_bbs[bj][2] && boxes_overlap(b, batch_bbs[bj]) {
+                return true;
+            }
+        }
+        false
+    };
+
+    let mut bypassed_shapes: IntShapes = Vec::new();
+    let mut bypassed_holes: Vec<(Vec<IntPoint<i32>>, [i32; 4])> = Vec::new();
+    let mut merged = INT_SCRATCH.with(|cell| {
         let mut sc = cell.borrow_mut();
         sc.union_overlay.clear();
         let mut added = false;
-        for s in batch {
-            if !s.is_empty() {
-                sc.union_overlay.add_source(s, ShapeType::Subject);
+        for (bi, shapes) in batch.iter().enumerate() {
+            for s in shapes {
+                if s.is_empty() {
+                    continue;
+                }
+                let sb = bbox_int(&s[0]);
+                if !overlaps_other(bi, sb) {
+                    bypassed_shapes.push(s.clone());
+                    continue;
+                }
                 added = true;
+                sc.union_overlay.add_contour(&s[0], ShapeType::Subject);
+                for h in &s[1..] {
+                    if h.is_empty() {
+                        continue;
+                    }
+                    let hb = bbox_int(h);
+                    if !overlaps_other(bi, hb) {
+                        bypassed_holes.push((h.clone(), hb));
+                    } else {
+                        sc.union_overlay.add_contour(h, ShapeType::Subject);
+                    }
+                }
             }
         }
         if !added {
             return Vec::new();
         }
         sc.union_overlay.overlay(OverlayRule::Subject, FillRule::Positive)
-    })
+    });
+
+    if !bypassed_holes.is_empty() {
+        if merged.len() == 1 {
+            merged[0].extend(bypassed_holes.into_iter().map(|(h, _)| h));
+        } else if !merged.is_empty() {
+            let outer_bbs: Vec<[i32; 4]> = merged.iter().map(|s| bbox_int(&s[0])).collect();
+            for (h, hb) in bypassed_holes {
+                let p = h[0];
+                for (si, &ob) in outer_bbs.iter().enumerate() {
+                    if boxes_overlap(hb, ob) && inside_int(&merged[si][0], p) {
+                        merged[si].push(h);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if !bypassed_shapes.is_empty() {
+        merged.extend(bypassed_shapes);
+    }
+    merged
 }
 
 /// Hierarchical spatial union of grown polygons for large groups: sorting by 2D Morton order and
