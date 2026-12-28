@@ -757,10 +757,10 @@ fn grow_and_union_hierarchical(
     int_offset: i32,
     join: IntLineJoin,
 ) -> Option<IntShapes> {
-    const LEAF_CHUNK: usize = 64;
-    const MERGE_FANIN: usize = 4;
-    const PAR_LEAF_THRESHOLD: usize = 256;
-    const PAR_MERGE_THRESHOLD: usize = 8;
+    const LEAF_CHUNK: usize = 16;
+    const MERGE_FANIN: usize = 6;
+    const PAR_LEAF_THRESHOLD: usize = 128;
+    const PAR_MERGE_THRESHOLD: usize = 12;
 
     if group_indices.len() <= LEAF_CHUNK {
         return offset_and_union_chunk(polys, group_indices, int_offset, join);
