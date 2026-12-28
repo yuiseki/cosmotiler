@@ -59,7 +59,7 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 
 > [!NOTE]
 > Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.96-1.02x of the features and 0.98-1.05x of the parts, and the line layers at 1.00x of the length, except the features of `housenumber` (1.86x: Planetiler writes the same number at many points of a tile as one). Rivers are not yet merged by their relations at zooms 6-8.
-> The times and sizes above are from before features were kept apart as the profile keeps them and small buildings were merged at zoom 13; with those enabled, Japan (`japan-260831.osm.pbf`, 2.7 GB, 318M nodes, 8 threads, 8 GB cap) runs in **2 min 51 s** (16 min 19 s CPU, 6.12 GiB peak RSS, 1.51 GB / 5,813,027 tiles at `636420f`, down from 4 min 22 s / 24 min 26 s CPU at `d39a4c8`).
+> The times and sizes above are from before features were kept apart as the profile keeps them and small buildings were merged at zoom 13; with those enabled, Japan (`japan-260831.osm.pbf`, 2.7 GB, 318M nodes, 8 threads, 8 GB cap) runs in **2 min 13 s** (14 min 16 s CPU, 6.35 GiB peak RSS, 1.51 GB / 5,813,027 tiles at `b64cfeb`).
 > On Planet (at `6d329a4`, 47.05 GiB peak RSS, 9 h 39 min CPU), Cosmotiler writes 275,898,286 tiles (74.5 GB) vs Planetiler's 275,947,507 tiles (75.2 GB).
 
 ### Vector: Cosmotiler vs Planetiler (Protomaps basemap 4.15.2, MLT, Web Mercator z0-15)
