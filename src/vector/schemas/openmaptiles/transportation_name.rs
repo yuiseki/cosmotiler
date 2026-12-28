@@ -2,7 +2,7 @@
 
 use super::transportation::{Route, highway_class, highway_subclass, min_zoom, routes, NETWORKS};
 use super::util::{names, truthy, v};
-use super::{Geom, layer};
+use super::{Geom, L_TRANSPORTATION_NAME};
 use crate::vector::props::{Props, TileProps, Val};
 use crate::vector::linemerge::LineMerge;
 use crate::vector::tiler::{TileFeature, TileGeom};
@@ -26,25 +26,35 @@ pub const ROUTE_KEYS: [[&str; 4]; ROUTES] = [
 static ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
 
 fn line(p: Props, min: u8) -> (Class, Draw) {
-    (Class { layer: layer("transportation_name"), props: p, min, max: u8::MAX, min_px: Some(&ANY_SIZE) }, Draw::Line)
+    (Class { layer: L_TRANSPORTATION_NAME, props: p, min, max: u8::MAX, min_px: Some(&ANY_SIZE) }, Draw::Line)
 }
 
 fn road(t: &[(&str, &str)], rels: &[Member<'_>], at: Option<[f64; 2]>, ne: &Index, out: &mut Made) {
-    let rs: Vec<Route<'_>> = routes(t, rels, at, ne);
-    let with_network = rs.iter().find(|r| r.network_type.is_some());
-    let mut r#ref = v(t, "ref");
-    if let Some(r) = with_network.filter(|r| !r.r#ref.is_empty()) {
-        r#ref = Some(r.r#ref);
-    }
-    let name = v(t, "name").filter(|s| !s.is_empty());
-    let r#ref = r#ref.filter(|s| !s.is_empty());
     let Some(hw) = v(t, "highway").filter(|s| !s.is_empty()) else { return };
-    // Planetiler's class here ignores public_transport.
-    let t2: Vec<(&str, &str)> = t.iter().copied().filter(|(k, _)| *k != "public_transport").collect();
-    let Some(class) = highway_class(&t2) else { return };
-    if truthy(t, "area") || (name.is_none() && r#ref.is_none()) {
+    if truthy(t, "area") {
         return;
     }
+    let name = v(t, "name").filter(|s| !s.is_empty());
+    let tag_ref = v(t, "ref").filter(|s| !s.is_empty());
+    // Most roads have neither name, ref, nor route relations: skip routes() and tag copying.
+    if name.is_none() && tag_ref.is_none() && rels.is_empty() {
+        return;
+    }
+    let rs: Vec<Route<'_>> = routes(t, rels, at, ne);
+    let with_network = rs.iter().find(|r| r.network_type.is_some());
+    let r#ref = with_network.map(|r| r.r#ref).filter(|s| !s.is_empty()).or(tag_ref);
+    if name.is_none() && r#ref.is_none() {
+        return;
+    }
+    // Planetiler's class here ignores public_transport. Avoid allocating unless present.
+    let filtered: Vec<(&str, &str)>;
+    let t2: &[(&str, &str)] = if v(t, "public_transport").is_some() {
+        filtered = t.iter().copied().filter(|(k, _)| *k != "public_transport").collect();
+        &filtered
+    } else {
+        t
+    };
+    let Some(class) = highway_class(t2) else { return };
     let link = hw.ends_with("_link");
     let base = class.strip_suffix("_construction").unwrap_or(class);
     let floor = if base == "trunk" {
@@ -56,7 +66,7 @@ fn road(t: &[(&str, &str)], rels: &[Member<'_>], at: Option<[f64; 2]>, ne: &Inde
     } else {
         12
     };
-    let Some(min) = min_zoom(&t2, class, &rs).map(|m| m.max(floor)) else { return };
+    let Some(min) = min_zoom(t2, class, &rs).map(|m| m.max(floor)) else { return };
     let mut p = Props::new();
     names(&mut p, t);
     if let Some(r) = r#ref {
@@ -69,7 +79,7 @@ fn road(t: &[(&str, &str)], rels: &[Member<'_>], at: Option<[f64; 2]>, ne: &Inde
         None => {}
     }
     p.set("class", class, 0);
-    if let Some(s) = highway_subclass(class, &t2) {
+    if let Some(s) = highway_subclass(class, t2) {
         p.set("subclass", s, 0);
     }
     let mut seen: Vec<(Option<&str>, &str, Option<&str>, Option<&str>)> = vec![];
@@ -130,7 +140,7 @@ pub(super) fn junction(t: &[(&str, &str)], rank: u8, out: &mut Made) {
     if let Some(l) = v(t, "layer").and_then(|x| x.trim().parse::<i64>().ok()).filter(|l| *l != 0) {
         p.set("layer", l, 0);
     }
-    out.push((Class { layer: layer("transportation_name"), props: p, min: 10, max: u8::MAX, min_px: None }, Draw::Point));
+    out.push((Class { layer: L_TRANSPORTATION_NAME, props: p, min: 10, max: u8::MAX, min_px: None }, Draw::Point));
 }
 
 pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>], ne: &Index, out: &mut Made) {
@@ -172,8 +182,7 @@ fn px_per_m(zoom: u8) -> f64 {
 }
 
 pub(super) fn layer_id() -> u8 {
-    static ID: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| layer("transportation_name"))
+    L_TRANSPORTATION_NAME
 }
 
 /// The buffer the layer's features are cut with at `zoom`: where a name line has a length to
@@ -235,7 +244,7 @@ pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &TileProps<'_>, 
         };
         text("name").or(text("ref")).map_or(f64::MAX, |n| n * 6.0)
     };
-    let me = layer("transportation_name");
+    let me = L_TRANSPORTATION_NAME;
     // Points (motorway junctions) are not lines: they stay.
     let features: Vec<TileFeature> = features.into_iter().filter(|f| f.layer != me || !matches!(f.geom, TileGeom::Lines(_)) || min_px(f) < f64::MAX).collect();
     let mut merged = crate::vector::linemerge::merge_layer(features, me, |f| Some(LineMerge::line_strings(min_px(f), tolerance)));

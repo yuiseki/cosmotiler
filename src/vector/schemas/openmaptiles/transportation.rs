@@ -6,7 +6,7 @@
 //! promotion of short trunk segments to zoom 5, and the merging of lines below zoom 14.
 
 use super::util::{brunnel, truthy, v};
-use super::{Geom, layer};
+use super::{Geom, L_TRANSPORTATION};
 use crate::vector::props::Props;
 use super::natural_earth::Index;
 use crate::vector::schema::{Class, Draw, Made, Member, Shape};
@@ -252,8 +252,11 @@ fn min_zoom_for_class(class: &str) -> Option<u8> {
 /// Every line, however short: they are merged first, and the short ones left out then.
 static ANY_SIZE: [(u8, f64); 1] = [(u8::MAX, 0.0)];
 
+const Z5_TRUNK_NETWORKS: [u8; 10] = [0, 1, 3, 4, 6, 7, 9, 10, 12, 13];
+const Z5_MOTORWAY_NETWORKS: [u8; 2] = [1, 7];
+
 fn line(p: Props, min: u8) -> (Class, Draw) {
-    (Class { layer: layer("transportation"), props: p, min, max: u8::MAX, min_px: Some(&ANY_SIZE) }, Draw::Line)
+    (Class { layer: L_TRANSPORTATION, props: p, min, max: u8::MAX, min_px: Some(&ANY_SIZE) }, Draw::Line)
 }
 
 fn link(h: Option<&str>) -> bool {
@@ -265,9 +268,7 @@ pub fn min_zoom(t: &[(&str, &str)], class: &str, routes: &[Route<'_>]) -> Option
     let hw = v(t, "highway");
     let route_rank = routes.iter().map(|r| r.rank).fold(3, i64::min);
     let networks = || routes.iter().filter_map(|r| r.network_type);
-    let z5_trunk_networks = ["ca-transcanada", "ca-provincial-arterial", "us-interstate", "us-highway", "gb-motorway", "gb-trunk", "ie-motorway", "ie-national", "e-road", "a-road"].map(nt);
-    let z5_motorway_networks = [nt("gb-trunk"), nt("us-highway")];
-    let with_network_for_z4 = || networks().filter(|n| !z5_motorway_networks.contains(n)).any(|n| z5_trunk_networks.contains(&n));
+    let with_network_for_z4 = || networks().filter(|n| !Z5_MOTORWAY_NETWORKS.contains(n)).any(|n| Z5_TRUNK_NETWORKS.contains(&n));
     let base = class.strip_suffix("_construction").unwrap_or(class);
     let mut min = if v(t, "man_made") == Some("pier") {
         Some(13)
@@ -284,7 +285,7 @@ pub fn min_zoom(t: &[(&str, &str)], class: &str, routes: &[Route<'_>]) -> Option
                 14
             }),
             "trunk" => {
-                let z5 = hw == Some("trunk") && networks().any(|n| z5_trunk_networks.contains(&n));
+                let z5 = hw == Some("trunk") && networks().any(|n| Z5_TRUNK_NETWORKS.contains(&n));
                 if z5 && with_network_for_z4() { min_zoom_for_class("motorway") } else if z5 { Some(5) } else { min_zoom_for_class("trunk") }
             }
             "motorway" => {
@@ -491,7 +492,7 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>
             if l != 0 {
                 p.set("layer", l, 0);
             }
-            out.push((Class { layer: layer("transportation"), props: p, min: 13, max: u8::MAX, min_px: None }, Draw::Polygon));
+            out.push((Class { layer: L_TRANSPORTATION, props: p, min: 13, max: u8::MAX, min_px: None }, Draw::Polygon));
         }
         Geom::Point => {}
     }
