@@ -14,6 +14,7 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::simplify::Simplify;
 use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::i_float::int::point::IntPoint;
+use i_overlay::i_shape::flat::buffer::FlatContoursBuffer;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use i_overlay::mesh::int::outline::offset::IntOutlineOffset;
@@ -507,6 +508,7 @@ fn build_offset_ring(ring: &[IntPoint<i32>], offset: i32, edges: &mut Vec<Offset
 struct IntScratch {
     union_overlay: Overlay<i32>,
     contour_overlay: Overlay<i32>,
+    flat_buf: FlatContoursBuffer<i32>,
     edges: Vec<OffsetEdge>,
     in_ring: Vec<IntPoint<i32>>,
     ring: Vec<IntPoint<i32>>,
@@ -518,6 +520,7 @@ impl IntScratch {
         Self {
             union_overlay: Overlay::new(64),
             contour_overlay: Overlay::new(32),
+            flat_buf: FlatContoursBuffer::with_capacity(64),
             edges: Vec::with_capacity(32),
             in_ring: Vec::with_capacity(32),
             ring: Vec::with_capacity(64),
@@ -562,7 +565,7 @@ fn offset_and_union_chunk(
     let style_pos = IntOutlineStyle::new(int_offset).line_join(join).math(MathMode::Float);
     INT_SCRATCH.with(|cell| {
         let mut sc = cell.borrow_mut();
-        let IntScratch { union_overlay, contour_overlay, edges, in_ring, ring, contours } = &mut *sc;
+        let IntScratch { union_overlay, contour_overlay, flat_buf, edges, in_ring, ring, contours } = &mut *sc;
         union_overlay.clear();
         let mut added_any = false;
         for &i in indices {
@@ -587,8 +590,10 @@ fn offset_and_union_chunk(
                 } else {
                     contour_overlay.clear();
                     contour_overlay.add_contour(ring, ShapeType::Subject);
-                    let cleaned = contour_overlay.overlay(OverlayRule::Subject, FillRule::Positive);
-                    union_overlay.add_source(&cleaned, ShapeType::Subject);
+                    contour_overlay.overlay_into(OverlayRule::Subject, FillRule::Positive, flat_buf);
+                    for r in &flat_buf.ranges {
+                        union_overlay.add_contour(&flat_buf.points[r.clone()], ShapeType::Subject);
+                    }
                 }
             } else {
                 contours.clear();
