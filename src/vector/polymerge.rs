@@ -853,10 +853,21 @@ fn merge_group_int(
             })
         } else {
             let style_neg = IntOutlineStyle::new(-int_offset).line_join(join).math(MathMode::Float);
-            let Ok(shrunk) = grown.outline(&style_neg) else {
-                return false;
-            };
-            shrunk
+            if grown.len() >= 4 {
+                let parts: Option<Vec<IntShapes>> = grown
+                    .par_iter()
+                    .map(|s| std::slice::from_ref(s).outline(&style_neg).ok())
+                    .collect();
+                let Some(parts) = parts else {
+                    return false;
+                };
+                parts.into_iter().flatten().collect()
+            } else {
+                let Ok(shrunk) = grown.outline(&style_neg) else {
+                    return false;
+                };
+                shrunk
+            }
         }
     };
     if merged.is_empty() {
@@ -1188,19 +1199,7 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
         groups[at[r]].push(i);
     }
     let box_area = |b: [f64; 4]| (b[2] - b[0]) * (b[3] - b[1]);
-    let mut out = Vec::with_capacity(groups.len());
-    for g in groups {
-        if g.len() == 1 {
-            let i = g[0];
-            if box_area_px2(boxes_i[i]) < min_area {
-                continue;
-            }
-            let poly = std::mem::take(&mut polys[i]);
-            if let Some(p) = filter_single_poly(poly, min_area, min_hole_area) {
-                out.push(p);
-            }
-            continue;
-        }
+    let merge_multi_group = |polys: &[Poly], g: &[usize], out: &mut Vec<Poly>| {
         // Combined bounding box of the group: growing by +buffer, unioning, and shrinking by -buffer
         // cannot exceed the group's axis-aligned bounding box (except at extreme acute miters, so
         // only prune strictly when buffer == 0 or even a padded box is under min_area; in practice
@@ -1214,17 +1213,17 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
             if b[3] > gb[3] { gb[3] = b[3]; }
         }
         if box_area_px2(gb) < min_area {
-            continue;
+            return;
         }
-        if merge_group_int(&polys, &boxes_i, &g, min_area, min_hole_area, buffer, &mut out) {
-            continue;
+        if merge_group_int(polys, &boxes_i, g, min_area, min_hole_area, buffer, out) {
+            return;
         }
         // Fallback to float engine if coordinates exceed integer safe range or buffer is sub-unit.
         let group: Vec<Vec<Vec<P>>> = g.iter().map(|&i| polys[i].iter().map(|r| px(r)).collect()).collect();
         let merged = buffer_union_unbuffer_float(&group, buffer);
         let all: Vec<P> = merged.iter().flat_map(|s| s.first().into_iter().flatten().copied()).collect();
         if all.is_empty() || box_area(bbox(&all)) < min_area {
-            continue;
+            return;
         }
         for s in merged {
             let grid: Poly = s
@@ -1249,6 +1248,55 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
             if let Some(p) = filter_single_poly(grid, min_area, min_hole_area) {
                 out.push(p);
             }
+        }
+    };
+
+    let (multi_groups, multi_polys): (usize, usize) = groups
+        .iter()
+        .filter(|g| g.len() > 1)
+        .fold((0, 0), |(c, p), g| (c + 1, p + g.len()));
+    let mut out = Vec::with_capacity(groups.len());
+    if multi_groups >= 4 && multi_polys >= 256 {
+        // Parallelize multi-polygon groups across cores while preserving exact group output order.
+        let multi_results: Vec<(usize, Vec<Poly>)> = groups
+            .par_iter()
+            .enumerate()
+            .filter(|(_, g)| g.len() > 1)
+            .map(|(gi, g)| {
+                let mut local = Vec::new();
+                merge_multi_group(&polys, g, &mut local);
+                (gi, local)
+            })
+            .collect();
+        let mut multi_iter = multi_results.into_iter().peekable();
+        for (gi, g) in groups.iter().enumerate() {
+            if g.len() == 1 {
+                let i = g[0];
+                if box_area_px2(boxes_i[i]) < min_area {
+                    continue;
+                }
+                let poly = std::mem::take(&mut polys[i]);
+                if let Some(p) = filter_single_poly(poly, min_area, min_hole_area) {
+                    out.push(p);
+                }
+            } else if let Some((_, local)) = multi_iter.next_if(|(idx, _)| *idx == gi) {
+                out.extend(local);
+            }
+        }
+    } else {
+        for g in groups {
+            if g.len() == 1 {
+                let i = g[0];
+                if box_area_px2(boxes_i[i]) < min_area {
+                    continue;
+                }
+                let poly = std::mem::take(&mut polys[i]);
+                if let Some(p) = filter_single_poly(poly, min_area, min_hole_area) {
+                    out.push(p);
+                }
+                continue;
+            }
+            merge_multi_group(&polys, &g, &mut out);
         }
     }
     out
