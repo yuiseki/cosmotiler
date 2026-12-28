@@ -900,48 +900,167 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
     let min_dist_grid_f = min_dist * PX;
     let min_dist_grid = min_dist_grid_f.ceil() as i32;
     let mut parent: Vec<usize> = (0..n).collect();
-    // Pairs by their boxes first: sorted by left edge, a sweep.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by_key(|&i| boxes_i[i][0]);
     // Lazy float rings: only materialize for large or holed polygons when bboxes overlap.
     let mut rings_cache: Vec<Option<(Vec<Vec<P>>, [f64; 4])>> = Vec::new();
-    let get_ring = |cache: &mut Vec<Option<(Vec<Vec<P>>, [f64; 4])>>, idx: usize, polys: &[Poly]| {
-        if cache.is_empty() {
-            cache.resize_with(polys.len(), || None);
+    let check_and_union = |i: usize,
+                           j: usize,
+                           bi: [i32; 4],
+                           bj: [i32; 4],
+                           parent: &mut [usize],
+                           rings_cache: &mut Vec<Option<(Vec<Vec<P>>, [f64; 4])>>| {
+        if find(parent, i) == find(parent, j) {
+            return;
         }
-        if cache[idx].is_none() {
-            let r: Vec<Vec<P>> = polys[idx].iter().map(|ring| px(ring)).collect();
-            let b = bbox(&r[0]);
-            cache[idx] = Some((r, b));
+        let is_near = if polys[i].len() == 1 && polys[j].len() == 1 && polys[i][0].len() <= 24 && polys[j][0].len() <= 24 {
+            within_small_i32(&polys[i][0], bi, &polys[j][0], bj, min_dist_grid_f)
+        } else {
+            if rings_cache.is_empty() {
+                rings_cache.resize_with(polys.len(), || None);
+            }
+            for idx in [i, j] {
+                if rings_cache[idx].is_none() {
+                    let r: Vec<Vec<P>> = polys[idx].iter().map(|ring| px(ring)).collect();
+                    let b = bbox(&r[0]);
+                    rings_cache[idx] = Some((r, b));
+                }
+            }
+            let (ra, ba) = rings_cache[i].as_ref().unwrap();
+            let (rb, bb) = rings_cache[j].as_ref().unwrap();
+            within(ra, *ba, rb, *bb, min_dist)
+        };
+        if is_near {
+            let (a, b) = (find(parent, i), find(parent, j));
+            parent[a.max(b)] = a.min(b);
         }
     };
-    for (k, &i) in order.iter().enumerate() {
-        let bi = boxes_i[i];
-        let x_limit = bi[2].saturating_add(min_dist_grid);
-        let y_lo = bi[1].saturating_sub(min_dist_grid);
-        let y_hi = bi[3].saturating_add(min_dist_grid);
-        for &j in &order[k + 1..] {
-            let bj = boxes_i[j];
-            if bj[0] > x_limit {
-                break;
-            }
-            if bj[3] < y_lo || bj[1] > y_hi {
-                continue;
-            }
-            if find(&mut parent, i) != find(&mut parent, j) {
-                let is_near = if polys[i].len() == 1 && polys[j].len() == 1 && polys[i][0].len() <= 24 && polys[j][0].len() <= 24 {
-                    within_small_i32(&polys[i][0], bi, &polys[j][0], bj, min_dist_grid_f)
-                } else {
-                    get_ring(&mut rings_cache, i, &polys);
-                    get_ring(&mut rings_cache, j, &polys);
-                    let (ra, ba) = rings_cache[i].as_ref().unwrap();
-                    let (rb, bb) = rings_cache[j].as_ref().unwrap();
-                    within(ra, *ba, rb, *bb, min_dist)
-                };
-                if is_near {
-                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                    parent[a.max(b)] = a.min(b);
+
+    if n <= 128 {
+        // Small N: 1D X-sweep.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_unstable_by_key(|&i| boxes_i[i][0]);
+        for (k, &i) in order.iter().enumerate() {
+            let bi = boxes_i[i];
+            let x_limit = bi[2].saturating_add(min_dist_grid);
+            let y_lo = bi[1].saturating_sub(min_dist_grid);
+            let y_hi = bi[3].saturating_add(min_dist_grid);
+            for &j in &order[k + 1..] {
+                let bj = boxes_i[j];
+                if bj[0] > x_limit {
+                    break;
                 }
+                if bj[3] < y_lo || bj[1] > y_hi {
+                    continue;
+                }
+                check_and_union(i, j, bi, bj, &mut parent, &mut rings_cache);
+            }
+        }
+    } else {
+        // Large N (e.g. up to ~70k buildings in an urban z13 tile): 2D uniform grid avoids
+        // the O(N * sqrt(N)) Y-rejection scan of a 1D sweep.
+        let mut gx0 = i32::MAX;
+        let mut gy0 = i32::MAX;
+        let mut gx1 = i32::MIN;
+        let mut gy1 = i32::MIN;
+        for b in &boxes_i {
+            if b[0] < gx0 { gx0 = b[0]; }
+            if b[1] < gy0 { gy0 = b[1]; }
+            if b[2] > gx1 { gx1 = b[2]; }
+            if b[3] > gy1 { gy1 = b[3]; }
+        }
+        let span_x = (gx1 as i64 - gx0 as i64).max(1);
+        let span_y = (gy1 as i64 - gy0 as i64).max(1);
+        let target_dim = ((n as f64).sqrt().ceil() as i64).clamp(16, 128);
+        let min_cell = (min_dist_grid as i64 * 2).max(16);
+        let cell_w = (span_x / target_dim).max(min_cell);
+        let cell_h = (span_y / target_dim).max(min_cell);
+        let nx = ((span_x / cell_w) + 1).clamp(1, 128) as usize;
+        let ny = ((span_y / cell_h) + 1).clamp(1, 128) as usize;
+        let cell_x = |v: i32| (((v as i64 - gx0 as i64) / cell_w).clamp(0, nx as i64 - 1)) as usize;
+        let cell_y = |v: i32| (((v as i64 - gy0 as i64) / cell_h).clamp(0, ny as i64 - 1)) as usize;
+
+        const MAX_CELLS_PER_POLY: usize = 16;
+        let mut large: Vec<usize> = Vec::new();
+        let mut starts = vec![0u32; nx * ny + 1];
+        for (i, &b) in boxes_i.iter().enumerate() {
+            let cx0 = cell_x(b[0]);
+            let cx1 = cell_x(b[2]);
+            let cy0 = cell_y(b[1]);
+            let cy1 = cell_y(b[3]);
+            if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MAX_CELLS_PER_POLY {
+                large.push(i);
+            } else {
+                for cy in cy0..=cy1 {
+                    let row = cy * nx;
+                    for cx in cx0..=cx1 {
+                        starts[row + cx + 1] += 1;
+                    }
+                }
+            }
+        }
+        for k in 0..nx * ny {
+            starts[k + 1] += starts[k];
+        }
+        let mut next = starts.clone();
+        let mut entries = vec![0u32; starts[nx * ny] as usize];
+        for (i, &b) in boxes_i.iter().enumerate() {
+            let cx0 = cell_x(b[0]);
+            let cx1 = cell_x(b[2]);
+            let cy0 = cell_y(b[1]);
+            let cy1 = cell_y(b[3]);
+            if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) <= MAX_CELLS_PER_POLY {
+                for cy in cy0..=cy1 {
+                    let row = cy * nx;
+                    for cx in cx0..=cx1 {
+                        let c = row + cx;
+                        entries[next[c] as usize] = i as u32;
+                        next[c] += 1;
+                    }
+                }
+            }
+        }
+        // Query each polygon against nearby cells (only j < i to test each pair once).
+        for (i, &bi) in boxes_i.iter().enumerate() {
+            let x_lo = bi[0].saturating_sub(min_dist_grid);
+            let y_lo = bi[1].saturating_sub(min_dist_grid);
+            let x_hi = bi[2].saturating_add(min_dist_grid);
+            let y_hi = bi[3].saturating_add(min_dist_grid);
+            let cx0 = cell_x(x_lo);
+            let cx1 = cell_x(x_hi);
+            let cy0 = cell_y(y_lo);
+            let cy1 = cell_y(y_hi);
+            for cy in cy0..=cy1 {
+                let row = cy * nx;
+                for cx in cx0..=cx1 {
+                    let c = row + cx;
+                    let slice = &entries[starts[c] as usize..starts[c + 1] as usize];
+                    for &ju in slice {
+                        let j = ju as usize;
+                        if j >= i {
+                            // Entries are inserted in ascending index order, so all remaining
+                            // entries in this cell also have j >= i.
+                            break;
+                        }
+                        let bj = boxes_i[j];
+                        if bj[2] < x_lo || bj[0] > x_hi || bj[3] < y_lo || bj[1] > y_hi {
+                            continue;
+                        }
+                        check_and_union(i, j, bi, bj, &mut parent, &mut rings_cache);
+                    }
+                }
+            }
+        }
+        // Check large polygons (which span > MAX_CELLS_PER_POLY) against all other polygons.
+        for &i in &large {
+            let bi = boxes_i[i];
+            let x_lo = bi[0].saturating_sub(min_dist_grid);
+            let y_lo = bi[1].saturating_sub(min_dist_grid);
+            let x_hi = bi[2].saturating_add(min_dist_grid);
+            let y_hi = bi[3].saturating_add(min_dist_grid);
+            for (j, &bj) in boxes_i.iter().enumerate() {
+                if j == i || bj[2] < x_lo || bj[0] > x_hi || bj[3] < y_lo || bj[1] > y_hi {
+                    continue;
+                }
+                check_and_union(i, j, bi, bj, &mut parent, &mut rings_cache);
             }
         }
     }
