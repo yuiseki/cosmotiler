@@ -926,7 +926,7 @@ fn merge_group_int(
             shape
         } else {
             let style_neg = IntOutlineStyle::new(-int_offset).line_join(join).math(MathMode::Float);
-            if grown.len() >= 2 {
+            if grown.len() >= 4 {
                 let parts: Option<Vec<IntShapes>> = grown
                     .par_iter()
                     .map(|s| std::slice::from_ref(s).outline(&style_neg).ok())
