@@ -1,7 +1,7 @@
 //! `water`: lakes, ponds, rivers' areas, docks, swimming pools, and the ocean.
 
 use super::util::{brunnel, is, truthy, v};
-use super::{Geom, layer};
+use super::{Geom, L_WATER};
 use crate::vector::props::Props;
 use crate::vector::schema::{Class, Draw, Made, Shape};
 
@@ -44,10 +44,10 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, out: &mut Made) {
     if shape.id != 0 {
         p.set("id", shape.id, 0);
     }
-    out.push((Class { layer: layer("water"), props: p, min: 6, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Polygon));
+    out.push((Class { layer: L_WATER, props: p, min: 6, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Polygon));
 }
 
 /// The ocean, made from coastlines (Planetiler reads it from the water polygons file).
 pub fn ocean() -> Class {
-    Class { layer: layer("water"), props: Props::new().with("class", "ocean"), min: 0, max: u8::MAX, min_px: None }
+    Class { layer: L_WATER, props: Props::new().with("class", "ocean"), min: 0, max: u8::MAX, min_px: None }
 }

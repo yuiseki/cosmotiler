@@ -560,6 +560,29 @@ fn morton_key(b: [i32; 4]) -> u32 {
 
 type IntShapes = Vec<Vec<Vec<IntPoint<i32>>>>;
 
+/// Fast integer-only convexity check for a CCW ring (no `sqrt`/`div`, returns `false` on the
+/// first concave vertex). Used to skip `build_offset_ring` on large concave rings that would
+/// fall back to `i_overlay::outline` anyway.
+#[inline]
+fn is_convex_ccw_ring(ring: &[IntPoint<i32>]) -> bool {
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let mut prev = ring[n - 2];
+    let mut cur = ring[n - 1];
+    for &next in ring {
+        let cross = (cur.x as i64 - prev.x as i64) * (next.y as i64 - cur.y as i64)
+            - (cur.y as i64 - prev.y as i64) * (next.x as i64 - cur.x as i64);
+        if cross < 0 {
+            return false;
+        }
+        prev = cur;
+        cur = next;
+    }
+    true
+}
+
 /// Offset and union a slice of polygons (each either single-ring or holed) into `IntShapes`.
 /// Returns `None` if any coordinate exceeds `MAX_SAFE_GRID` or `outline` fails (triggering float
 /// fallback). Must NOT be called while `INT_SCRATCH` is already borrowed on the current thread.
@@ -588,7 +611,9 @@ fn offset_and_union_chunk(
                     continue;
                 }
                 added_any = true;
-                if build_offset_ring(in_ring, int_offset, edges, ring) {
+                if (in_ring.len() <= MAX_RAW_OFFSET || is_convex_ccw_ring(in_ring))
+                    && build_offset_ring(in_ring, int_offset, edges, ring)
+                {
                     union_overlay.add_contour(ring, ShapeType::Subject);
                 } else if in_ring.len() <= MAX_RAW_OFFSET && is_simple_ccw_ring(in_ring) {
                     // A small simple ring, as most buildings are: the winding of its raw offset is
@@ -602,10 +627,12 @@ fn offset_and_union_chunk(
                 } else {
                     // A large ring, or one that touches or crosses itself: filling its raw offset
                     // by the winding loses inlets that should close.
-                    let Ok(outlined) = std::slice::from_ref(in_ring).outline(&style_pos) else {
+                    if std::slice::from_ref(in_ring).outline_into(&style_pos, flat_buf).is_err() {
                         return None;
-                    };
-                    union_overlay.add_source(&outlined, ShapeType::Subject);
+                    }
+                    for r in &flat_buf.ranges {
+                        union_overlay.add_contour(&flat_buf.points[r.clone()], ShapeType::Subject);
+                    }
                 }
             } else {
                 contours.clear();
@@ -615,12 +642,14 @@ fn offset_and_union_chunk(
                 if contours.is_empty() {
                     continue;
                 }
-                let Ok(outlined) = contours.outline(&style_pos) else {
+                if contours.outline_into(&style_pos, flat_buf).is_err() {
                     return None;
-                };
-                if !outlined.is_empty() {
+                }
+                if !flat_buf.ranges.is_empty() {
                     added_any = true;
-                    union_overlay.add_source(&outlined, ShapeType::Subject);
+                    for r in &flat_buf.ranges {
+                        union_overlay.add_contour(&flat_buf.points[r.clone()], ShapeType::Subject);
+                    }
                 }
             }
         }
@@ -897,7 +926,7 @@ fn merge_group_int(
             shape
         } else {
             let style_neg = IntOutlineStyle::new(-int_offset).line_join(join).math(MathMode::Float);
-            if grown.len() >= 4 {
+            if grown.len() >= 2 {
                 let parts: Option<Vec<IntShapes>> = grown
                     .par_iter()
                     .map(|s| std::slice::from_ref(s).outline(&style_neg).ok())

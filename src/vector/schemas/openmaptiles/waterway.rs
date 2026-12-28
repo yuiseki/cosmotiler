@@ -1,7 +1,7 @@
 //! `waterway`: rivers, canals, streams, drains and ditches as lines.
 
 use super::util::{brunnel, is, names, truthy, v};
-use super::{Geom, layer};
+use super::{Geom, L_WATERWAY};
 use crate::vector::props::Props;
 use crate::vector::schema::{Class, Draw, Made};
 
@@ -27,5 +27,5 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
         p.set("brunnel", b, 12);
     }
     p.set("intermittent", truthy(t, "intermittent") as i64, 12);
-    out.push((Class { layer: layer("waterway"), props: p, min, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Line));
+    out.push((Class { layer: L_WATERWAY, props: p, min, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Line));
 }

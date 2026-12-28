@@ -1,7 +1,6 @@
 //! `landcover`: natural and semi-natural land (wood, grass, farmland, sand, rock, ice, wetland).
 
-use super::util::is;
-use super::{Geom, layer};
+use super::{Geom, L_LANDCOVER};
 use crate::vector::polymerge;
 use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Class, Draw, FewPoints, Made};
@@ -25,14 +24,40 @@ pub fn class(subclass: &str) -> Option<&'static str> {
     })
 }
 
-/// The tag that puts a polygon in the layer: its value is the subclass.
+/// The tag that puts a polygon in the layer: its value is the subclass (1-pass scan with exact
+/// OpenMapTiles priority: landuse -> natural -> leisure -> wetland).
 fn subclass<'a>(t: &[(&'a str, &'a str)]) -> Option<&'a str> {
-    is(t, "landuse", &["allotments", "farm", "farmland", "orchard", "flowerbed", "plant_nursery", "vineyard", "grass", "grassland", "meadow", "forest", "village_green", "recreation_ground"])
-        .or_else(|| {
-            is(t, "natural", &["wood", "wetland", "fell", "grassland", "heath", "scrub", "shrubbery", "tundra", "glacier", "bare_rock", "scree", "beach", "sand", "dune"])
-        })
-        .or_else(|| is(t, "leisure", &["park", "garden", "golf_course"]))
-        .or_else(|| is(t, "wetland", &["bog", "swamp", "wet_meadow", "marsh", "reedbed", "saltern", "tidalflat", "saltmarsh", "mangrove"]))
+    let mut nat: Option<&'a str> = None;
+    let mut lei: Option<&'a str> = None;
+    let mut wet: Option<&'a str> = None;
+    for &(k, val) in t {
+        match k {
+            "landuse" => {
+                if matches!(val, "allotments" | "farm" | "farmland" | "orchard" | "flowerbed" | "plant_nursery" | "vineyard" | "grass" | "grassland" | "meadow" | "forest" | "village_green" | "recreation_ground") {
+                    return Some(val);
+                }
+            }
+            "natural" => {
+                if nat.is_none()
+                    && matches!(val, "wood" | "wetland" | "fell" | "grassland" | "heath" | "scrub" | "shrubbery" | "tundra" | "glacier" | "bare_rock" | "scree" | "beach" | "sand" | "dune")
+                {
+                    nat = Some(val);
+                }
+            }
+            "leisure" => {
+                if lei.is_none() && matches!(val, "park" | "garden" | "golf_course") {
+                    lei = Some(val);
+                }
+            }
+            "wetland" => {
+                if wet.is_none() && matches!(val, "bog" | "swamp" | "wet_meadow" | "marsh" | "reedbed" | "saltern" | "tidalflat" | "saltmarsh" | "mangrove") {
+                    wet = Some(val);
+                }
+            }
+            _ => {}
+        }
+    }
+    nat.or(lei).or(wet)
 }
 
 pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
@@ -42,7 +67,7 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     let Some(sub) = subclass(t) else { return };
     let Some(c) = class(sub) else { return };
     let p = Props::new().with("class", c).with("subclass", sub);
-    out.push((Class { layer: layer("landcover"), props: p, min: 7, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Polygon));
+    out.push((Class { layer: L_LANDCOVER, props: p, min: 7, max: u8::MAX, min_px: Some(&MIN_PX) }, Draw::Polygon));
 }
 
 /// The attribute of wood whose outline has few points at a zoom; it is not written.
@@ -77,7 +102,7 @@ pub(super) fn tile(zoom: u8, features: Vec<TileFeature>, props: &mut TileProps<'
     if !(7..=13).contains(&zoom) {
         return features;
     }
-    let me = layer("landcover");
+    let me = L_LANDCOVER;
     let which = |f: &TileFeature| !keeps_apart(zoom, props.get(f.props));
     let mut fs = polymerge::merge_layer(features, me, which, 4.0, 0.0, 0.0, 0.0);
     if zoom >= 8 {
