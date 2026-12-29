@@ -23,13 +23,13 @@ const TSV: &str = "tests/fixtures/apart-town.tsv";
 /// everything out.
 const SCHEMAS: [(&str, u8, &[&str]); 3] = [
     ("shortbread", 14, &["addresses", "bridges", "buildings", "land", "pois", "sites", "street_labels", "streets", "water_lines", "water_polygons"]),
-    ("openmaptiles", 14, &["aeroway", "building", "landcover", "landuse", "park", "poi", "transportation", "water", "waterway"]),
+    ("openmaptiles", 14, &["aeroway", "building", "housenumber", "landcover", "landuse", "park", "poi", "transportation", "water", "waterway"]),
     ("protomaps", 15, &["buildings", "landuse", "pois", "roads", "water"]),
 ];
 const FROM_ZOOM: u8 = 9;
 
 /// The attributes features are told apart by here.
-const KEYS: [&str; 10] = ["kind", "kind_detail", "class", "subclass", "height", "min_height", "render_height", "colour", "oneway", "layer"];
+const KEYS: [&str; 11] = ["housenumber", "kind", "kind_detail", "class", "subclass", "height", "min_height", "render_height", "colour", "oneway", "layer"];
 
 /// Features, their parts and points, and their length or area in pixels of a 256-pixel tile.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

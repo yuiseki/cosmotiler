@@ -65,6 +65,7 @@ fn water_names(z: u8, centerlines: bool) -> Vec<(String, String, &'static str)> 
                     other => panic!("{k}: {other:?}"),
                 };
                 let g = match f.geom {
+                    TileGeom::Points(_) => unreachable!("only house numbers are joined"),
                     TileGeom::Point(_) => "point",
                     TileGeom::Lines(_) => "line",
                     TileGeom::Polygons(_) => "polygon",

@@ -19,6 +19,17 @@ use crate::vector::geom::{Polygon, Pt, Rect, signed_area};
 const X: &str = "geometry.list.element.list.element.x";
 const Y: &str = "geometry.list.element.list.element.y";
 
+/// The squares of the file's split (the tiles of zoom 7) that a box meets, as one box around them
+/// and it.
+pub fn squares(b: &Rect) -> Rect {
+    use crate::core::projection::WebMercator;
+    let n = 128.0;
+    let (x0, x1, y0, y1) = WebMercator::tile_range(7, [b.x0, b.y0, b.x1, b.y1]);
+    let lon = |x: u32| f64::from(x) / n * 360.0 - 180.0;
+    let lat = |y: u32| (std::f64::consts::PI * (2.0 * f64::from(y) / n - 1.0)).sinh().atan().to_degrees();
+    Rect { x0: lon(x0).min(b.x0), y0: lat(y0).min(b.y0), x1: lon(x1 + 1).max(b.x1), y1: lat(y1 + 1).max(b.y1) }
+}
+
 /// The polygons whose exterior's box meets `within` (all of them without it), exteriors
 /// counter-clockwise and holes clockwise. They are not cut to `within`.
 pub fn read(path: &Path, within: Option<Rect>) -> Result<(Vec<Polygon>, ReadStats)> {

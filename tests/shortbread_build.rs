@@ -22,6 +22,7 @@ fn layers(schema: &dyn Schema, z: u8) -> BTreeMap<&'static str, Vec<(&'static st
         for fs in tiles.values() {
             for f in fs {
                 let g = match f.geom {
+                    TileGeom::Points(_) => unreachable!("only house numbers of OpenMapTiles are joined"),
                     TileGeom::Point(_) => "point",
                     TileGeom::Lines(_) => "line",
                     TileGeom::Polygons(_) => "polygon",

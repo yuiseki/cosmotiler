@@ -68,7 +68,16 @@ shortbread	13	streets	kind=taxiway	14	14	28	102.27
 shortbread	13	streets	kind=tertiary	5	5	236	384.95
 shortbread	13	water_lines	kind=river	13	13	256	483.22
 shortbread	13	water_polygons	kind=water	14	14	557	1698.07
-shortbread	14	addresses		30	30	30	0.00
+shortbread	14	addresses	housenumber=1	3	3	3	0.00
+shortbread	14	addresses	housenumber=10	3	3	3	0.00
+shortbread	14	addresses	housenumber=2	3	3	3	0.00
+shortbread	14	addresses	housenumber=3	3	3	3	0.00
+shortbread	14	addresses	housenumber=4	3	3	3	0.00
+shortbread	14	addresses	housenumber=5	3	3	3	0.00
+shortbread	14	addresses	housenumber=6	3	3	3	0.00
+shortbread	14	addresses	housenumber=7	3	3	3	0.00
+shortbread	14	addresses	housenumber=8	3	3	3	0.00
+shortbread	14	addresses	housenumber=9	3	3	3	0.00
 shortbread	14	buildings		632	634	3254	2753.13
 shortbread	14	land	kind=cemetery	6	6	30	1594.55
 shortbread	14	land	kind=commercial	11	14	666	9893.65
@@ -198,6 +207,16 @@ openmaptiles	14	building	render_height=20	2	24	120	63.78
 openmaptiles	14	building	render_height=31,colour=red	1	60	300	223.23
 openmaptiles	14	building	render_height=5	2	271	1391	1251.23
 openmaptiles	14	building	render_height=9	1	75	375	277.27
+openmaptiles	14	housenumber	housenumber=1	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=10	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=2	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=3	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=4	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=5	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=6	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=7	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=8	1	2	2	0.00
+openmaptiles	14	housenumber	housenumber=9	1	2	2	0.00
 openmaptiles	14	landcover	class=farmland,subclass=farmland	12	12	704	12980.43
 openmaptiles	14	landcover	class=grass,subclass=meadow	15	15	662	11615.98
 openmaptiles	14	landcover	class=grass,subclass=park	9	9	637	8574.48

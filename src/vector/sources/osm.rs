@@ -1309,6 +1309,9 @@ pub fn read_schema_with_ocean(
     // Land and sea from the coastlines, as the schema draws them. Split large polygon collections
     // into individual features so `cut_features` parallelizes across all threads (identical output
     // because `tiler::merge` merges polygons with identical `(layer, props)` per tile).
+    // The tiles the extract has, where the header's box says so: Web Mercator's.
+    let tiles = stats.header_bounds.filter(|_| proj.faces() == 1);
+    let mut sea_box = b;
     let coast_feats = if b.x0 <= b.x1 {
         let coastline = coast_writer.read_all()?;
         stats.coastlines = coastline.len() as u64;
@@ -1318,8 +1321,13 @@ pub fn read_schema_with_ocean(
         let chains = if from_coast { coastline.clone() } else { vec![] };
         // With the sea given, the land is what it leaves of the box: the land made from the
         // coastlines ends where the extract's data ends (and no coastline has to be assembled).
+        // Web Mercator tiles are then whole up to the edge of the squares the sea is given in, as
+        // Planetiler's: at low zooms they reach far beyond the extract.
+        if ocean.is_some() && tiles.is_some() {
+            sea_box = super::water_polygons::squares(&b);
+        }
         let (land, inside) = match &ocean {
-            Some(given) if schema.ocean().is_some() => (if schema.land().is_some() { crate::coast::land_from_water(given, &b) } else { vec![] }, 0),
+            Some(given) if schema.ocean().is_some() => (if schema.land().is_some() { crate::coast::land_from_water(given, &sea_box) } else { vec![] }, 0),
             _ => crate::coast::land_counted(coastline, &b, crate::coast::GAP),
         };
         stats.coast_ends_inside = inside as u64;
@@ -1328,6 +1336,11 @@ pub fn read_schema_with_ocean(
             Some(given) if schema.ocean().is_some() => given
                 .into_par_iter()
                 .flat_map_iter(|(o, h)| {
+                    if tiles.is_some() {
+                        // Those beyond were given for the land.
+                        let meets = bbox_of(&o).is_some_and(|r| r.x0 <= b.x1 && r.x1 >= b.x0 && r.y0 <= b.y1 && r.y1 >= b.y0);
+                        return if meets { vec![(o, h)] } else { vec![] };
+                    }
                     let inside = o.iter().all(|p| p[0] >= b.x0 && p[0] <= b.x1 && p[1] >= b.y0 && p[1] <= b.y1);
                     if inside {
                         vec![(o, h)]
@@ -1342,12 +1355,12 @@ pub fn read_schema_with_ocean(
         };
         let any_coast = any_coast || !water.is_empty();
         if let Some(class) = schema.land() {
-            for poly in crate::coast::split_on_tiles(land, &b, OCEAN_PIECE_POINTS) {
+            for poly in crate::coast::split_on_tiles(land, &sea_box, OCEAN_PIECE_POINTS) {
                 fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
             }
         }
         if let (Some(class), true) = (schema.ocean(), any_coast) {
-            for poly in crate::coast::split_on_tiles(water, &b, OCEAN_PIECE_POINTS) {
+            for poly in crate::coast::split_on_tiles(water, &sea_box, OCEAN_PIECE_POINTS) {
                 fs.push(Feature { class: class.clone(), geom: Geom::Area(vec![poly]) });
             }
         }
@@ -1393,7 +1406,7 @@ pub fn read_schema_with_ocean(
                     .par_iter()
                     .map(|fs| {
                         let mut o = BlockOut::default();
-                        cut_features(schema, proj, fs, min, max, &mut o);
+                        cut_features_within(schema, proj, fs, min, max, tiles.map(|b| [b.x0, b.y0, b.x1, b.y1]), &mut o);
                         o
                     })
                     .collect();
@@ -1425,6 +1438,12 @@ pub fn read_schema_with_ocean(
     stats.timings.props_table = t_pt.elapsed();
     stats.features = table.len() as u64;
     Ok((table, stats))
+}
+
+fn bbox_of(ring: &[Pt]) -> Option<Rect> {
+    let mut it = ring.iter();
+    let p = it.next()?;
+    Some(it.fold(Rect { x0: p[0], y0: p[1], x1: p[0], y1: p[1] }, |r, p| Rect { x0: r.x0.min(p[0]), y0: r.y0.min(p[1]), x1: r.x1.max(p[0]), y1: r.y1.max(p[1]) }))
 }
 
 /// The ring turned counter-clockwise (or clockwise) in longitude/latitude.

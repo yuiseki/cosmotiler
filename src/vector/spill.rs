@@ -391,6 +391,13 @@ fn encode(b: &mut Vec<u8>, block_bits: u8, key: (u8, u8, u32, u32), f: &TileFeat
                 b.extend_from_slice(&p[1].to_le_bytes());
             }
         }
+        TileGeom::Points(ps) => {
+            b.push(5);
+            put_u32(b, ps.len() as u32);
+            for v in ps.iter().flatten() {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        }
         TileGeom::Lines(ls) => {
             b.push(1);
             put_u32(b, ls.len() as u32);
@@ -468,6 +475,12 @@ fn decode(d: &[u8], pos: &mut usize, k: u8, face: u8, bx: u32, by: u32) -> Resul
         4 => {
             let raw = take(d, pos, 4)?;
             TileGeom::Point([i16::from_le_bytes([raw[0], raw[1]]) as i32, i16::from_le_bytes([raw[2], raw[3]]) as i32])
+        }
+        5 => {
+            let n = get_u32(d, pos)? as usize;
+            let raw = take(d, pos, n * 8)?;
+            let v = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
+            TileGeom::Points(raw.chunks_exact(8).map(|c| [v(&c[..4]), v(&c[4..])]).collect())
         }
         1 => {
             let n = get_u32(d, pos)?;

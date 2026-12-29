@@ -217,6 +217,7 @@ pub fn to_xyz(key: TileKey, features: &mut [TileFeature]) -> (u8, u32, u32) {
     for f in features.iter_mut() {
         match &mut f.geom {
             TileGeom::Point(v) => flip(v),
+            TileGeom::Points(vs) => vs.iter_mut().for_each(flip),
             TileGeom::Lines(ls) => ls.iter_mut().flatten().for_each(flip),
             TileGeom::Polygons(ps) => {
                 for ring in ps.iter_mut().flatten() {
@@ -236,6 +237,8 @@ pub type TileKey = (u8, u8, u32, u32);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TileGeom {
     Point([i32; 2]),
+    /// Points of the same properties as one feature (a schema's work on a tile makes them).
+    Points(Vec<[i32; 2]>),
     Lines(Vec<Vec<[i32; 2]>>),
     Polygons(Vec<Vec<Vec<[i32; 2]>>>),
 }
@@ -244,6 +247,7 @@ impl TileGeom {
     pub fn geometry_type(&self) -> GeometryType {
         match self {
             Self::Point(_) => GeometryType::Point,
+            Self::Points(_) => GeometryType::MultiPoint,
             Self::Lines(lines) if lines.len() == 1 => GeometryType::LineString,
             Self::Lines(_) => GeometryType::MultiLineString,
             Self::Polygons(polygons) if polygons.len() == 1 => GeometryType::Polygon,
@@ -256,6 +260,9 @@ impl TileGeom {
         match self {
             Self::Point(point) => {
                 writer.points([coord(point)])?;
+            }
+            Self::Points(points) => {
+                writer.points(points.iter().map(coord))?;
             }
             Self::Lines(lines) => {
                 for line in lines {
@@ -748,7 +755,7 @@ pub fn merge_unless(fs: Vec<TileFeature>, apart: impl Fn(&TileFeature) -> bool) 
         match f.geom {
             TileGeom::Lines(ls) => lines.push((f.layer, f.props, ls)),
             TileGeom::Polygons(ps) => polys.push((f.layer, f.props, ps)),
-            TileGeom::Point(_) => out.push(f),
+            TileGeom::Point(_) | TileGeom::Points(_) => out.push(f),
         }
     }
     if !lines.is_empty() {

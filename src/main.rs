@@ -80,6 +80,7 @@ thread_local! {
 fn geom_vertex_count(g: &TileGeom) -> usize {
     match g {
         TileGeom::Point(_) => 1,
+        TileGeom::Points(ps) => ps.len(),
         TileGeom::Lines(ls) => ls.iter().map(|l| l.len()).sum(),
         TileGeom::Polygons(ps) => ps.iter().flat_map(|r| r.iter()).map(|ring| ring.len()).sum(),
     }
@@ -451,7 +452,10 @@ fn run_vector(args: &[String]) -> Result<()> {
             Some(_) if schema.ocean().is_none() => None,
             Some(path) => {
                 let t_wp = Instant::now();
-                let (polys, st) = cosmotiler::water_polygons::read(std::path::Path::new(path), within)?;
+                // The land is what the sea leaves of the squares the file is split into: those have
+                // to be read whole. (Each projection but Web Mercator ends at the bounds.)
+                let read_in = if mercator && schema.land().is_some() { within.map(|b| cosmotiler::water_polygons::squares(&b)) } else { within };
+                let (polys, st) = cosmotiler::water_polygons::read(std::path::Path::new(path), read_in)?;
                 eprintln!(
                     "water polygons: {} of {} row groups read, {} rows -> {} polygons in {:.2?}",
                     st.row_groups_read, st.row_groups, st.rows_read, polys.len(), t_wp.elapsed()
