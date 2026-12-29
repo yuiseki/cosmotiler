@@ -1,5 +1,5 @@
-//! EqualTiles A: tiles cut by authalic latitude on an ellipsoid (WGS84 or GRS80), with features
-//! still in geodetic longitude and latitude. EqualTiles G, the default, cuts by geodetic latitude.
+//! Tiles cut by authalic latitude on an ellipsoid, as EqualTiles are, with features still in
+//! geodetic longitude and latitude; and the same faces cut by geodetic latitude, as they once were.
 
 use cosmotiler::core::body::{self, Grs80, Moon, ReferenceBody, Wgs84};
 use cosmotiler::core::projection::{Healpix, HealpixAuthalic, TileProjection};

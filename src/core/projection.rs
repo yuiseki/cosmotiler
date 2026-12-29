@@ -2,8 +2,8 @@
 //! at level k. Face coordinates are in [0, 1], x towards the east and y towards the north (as
 //! far as a face has them), so that areas wind counter-clockwise with a positive area in both.
 //!
-//! - [`Healpix`]: EqualTiles, 12 faces, level = Norder.
-//! - [`HealpixAuthalic`]: EqualTiles A, the same faces cut by authalic latitude (experimental).
+//! - [`Healpix`]: the same faces cut by the latitude as given, as EqualTiles were before 2026-12-08.
+//! - [`HealpixAuthalic`]: EqualTiles, 12 faces cut by authalic latitude, level = Norder.
 //! - [`WebMercator`]: the XYZ tiles of web maps, one face, level = zoom. The tile row of XYZ counts
 //!   from the top: row = 2^z - 1 - iy.
 
@@ -27,7 +27,7 @@ pub trait TileProjection: Send + Sync {
     fn buffers_tiles(&self) -> bool {
         self.faces() == 1
     }
-    /// For EqualTiles A, the ellipsoid tiles are cut on by authalic latitude; none otherwise.
+    /// For EqualTiles, the ellipsoid tiles are cut on by authalic latitude; none otherwise.
     fn authalic_body(&self) -> Option<&'static dyn ReferenceBody> {
         None
     }
@@ -37,7 +37,7 @@ pub trait TileProjection: Send + Sync {
     }
 }
 
-/// EqualTiles (SPEC.md): the HEALPix faces. Edges that are straight in longitude/latitude get
+/// The HEALPix faces, cut by the latitude as given. Edges that are straight in longitude/latitude get
 /// points where they bend in face coordinates.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Healpix;
@@ -60,17 +60,29 @@ impl TileProjection for Healpix {
     }
 }
 
-/// EqualTiles A (experimental, ahead of SPEC.md): the HEALPix faces cut by authalic latitude on an
+/// EqualTiles (SPEC.md section 2): the HEALPix faces cut by authalic latitude on an
 /// ellipsoid, so that tiles of a level have equal areas on the ellipsoid and not only on the sphere.
 /// Features stay in geodetic longitude and latitude: the authalic latitude is only how tile edges
-/// and coordinates inside a tile are computed. [`Healpix`] (EqualTiles G) cuts by geodetic latitude.
+/// and coordinates inside a tile are computed. [`Healpix`] cuts by the latitude as given.
 pub struct HealpixAuthalic {
     body: &'static dyn ReferenceBody,
+    /// Whether the latitudes given are planetocentric.
+    centric: bool,
 }
 
 impl HealpixAuthalic {
     pub fn new(body: &'static dyn ReferenceBody) -> Self {
-        Self { body }
+        Self { body, centric: false }
+    }
+    /// For maps in planetocentric latitude, as those of the planets on a sphere are.
+    pub fn planetocentric(body: &'static dyn ReferenceBody) -> Self {
+        Self { body, centric: true }
+    }
+    /// The authalic latitude of a latitude of the map.
+    #[inline]
+    fn cut_lat(&self, lat: f64) -> f64 {
+        let lat = if self.centric { self.body.planetocentric_to_planetodetic_lat(lat) } else { lat };
+        self.body.geodetic_to_authalic_lat(lat)
     }
     /// The ellipsoid the authalic latitude is taken on.
     pub fn body(&self) -> &'static dyn ReferenceBody {
@@ -86,15 +98,16 @@ impl TileProjection for HealpixAuthalic {
         Some(self.body)
     }
     fn to_face(&self, lon: f64, lat: f64) -> FaceXY {
-        hpx::to_face(lon, self.body.geodetic_to_authalic_lat(lat))
+        hpx::to_face(lon, self.cut_lat(lat))
     }
     fn to_lon_lat(&self, face: u8, x: f64, y: f64) -> (f64, f64) {
         let (lon, beta) = hpx::to_lon_lat(face, x, y);
-        (lon, self.body.authalic_to_geodetic_lat(beta))
+        let lat = self.body.authalic_to_geodetic_lat(beta);
+        (lon, if self.centric { self.body.planetodetic_to_planetocentric_lat(lat) } else { lat })
     }
     fn project_line(&self, line: &[Pt], tol: f64) -> Vec<(u8, Vec<Pt>)> {
-        // Edges are straight in geodetic latitude, so each point added to one is converted itself.
-        crate::vector::project::project_line_by(|lat| self.body.geodetic_to_authalic_lat(lat), line, tol)
+        // Edges are straight in the latitude given, so each point added to one is converted itself.
+        crate::vector::project::project_line_by(|lat| self.cut_lat(lat), line, tol)
     }
 }
 

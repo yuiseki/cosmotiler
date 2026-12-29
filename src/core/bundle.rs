@@ -15,6 +15,8 @@ use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use twox_hash::XxHash3_128;
 
+use crate::core::equaltiles::{self, Spec};
+
 mod equat;
 
 
@@ -104,14 +106,6 @@ impl TileKind {
         }
     }
 
-    pub fn kind_str(&self) -> &'static str {
-        match self {
-            TileKind::VectorMlt { .. } => "vector",
-            TileKind::Imagery { .. } => "imagery",
-            TileKind::Dem { .. } => "dem",
-        }
-    }
-
     pub fn tile_type(&self) -> TileType {
         match self {
             TileKind::VectorMlt { .. } => TileType::Mlt,
@@ -143,9 +137,11 @@ pub struct BundleSpec {
     /// Optional explicit `(lon, lat, optional_zoom)` written to XYZ PMTiles headers instead of the
     /// bounds midpoint.
     pub center: Option<(f64, f64, Option<u8>)>,
-    /// For EqualTiles A, the ellipsoid of the authalic latitude tiles are cut by; none for
-    /// EqualTiles G (geodetic latitude), which writes nothing about it.
+    /// For EqualTiles, the ellipsoid of the authalic latitude tiles are cut by; none for
+    /// tiles cut by the latitude as given, of which the metadata says nothing.
     pub authalic: Option<Ellipsoid>,
+    /// The revision of the EqualTiles SPEC whose words the metadata uses.
+    pub equaltiles: &'static Spec,
 }
 
 /// An ellipsoid as the metadata names it.
@@ -162,10 +158,10 @@ impl Ellipsoid {
         let f = b.flattening();
         Self { name: b.name().to_string(), semi_major_axis: b.semi_major_axis(), inverse_flattening: if f > 0.0 { 1.0 / f } else { 0.0 } }
     }
-    /// `"lat"` and `"ellipsoid"` for the metadata and index.json, as EqualTiles SPEC section 7
-    /// names them: the ellipsoid as `"WGS84"` or `"GRS80"`.
-    fn json(&self) -> [(String, Value); 2] {
-        [("lat".into(), json!("authalic")), ("ellipsoid".into(), json!(self.name.to_uppercase()))]
+    /// `"lat"` and `"ellipsoid"` for the metadata and index.json, as the SPEC's section 7 names them.
+    fn json(&self, spec: &Spec) -> [(String, Value); 2] {
+        let name = spec.ellipsoid(&self.name).map_or_else(|| self.name.to_uppercase(), str::to_string);
+        [("lat".into(), json!("authalic")), ("ellipsoid".into(), json!(name))]
     }
 }
 
@@ -195,6 +191,7 @@ impl BundleSpec {
             bounds: None,
             center: None,
             authalic: None,
+            equaltiles: equaltiles::latest(),
         }
     }
 
@@ -209,6 +206,7 @@ impl BundleSpec {
             bounds: None,
             center: None,
             authalic: None,
+            equaltiles: equaltiles::latest(),
         }
     }
 
@@ -223,6 +221,7 @@ impl BundleSpec {
             bounds: None,
             center: None,
             authalic: None,
+            equaltiles: equaltiles::latest(),
         }
     }
 
@@ -236,7 +235,13 @@ impl BundleSpec {
         self
     }
 
-    /// Notes the projection's latitude: for EqualTiles A, its ellipsoid.
+    /// Writes the metadata in the words of this revision of the EqualTiles SPEC.
+    pub fn with_equaltiles(mut self, spec: &'static Spec) -> Self {
+        self.equaltiles = spec;
+        self
+    }
+
+    /// Notes the projection's latitude: for EqualTiles, its ellipsoid.
     pub fn with_projection(mut self, proj: &dyn crate::core::projection::TileProjection) -> Self {
         self.authalic = proj.authalic_body().map(Ellipsoid::of);
         self
@@ -453,7 +458,7 @@ impl FaceWriters {
             let mut h = json!({"scheme": "healpix-face", "face": face, "z": "Norder", "x": "ix", "y": "iy", "tileY": "up"});
             h[size.0] = size.1;
             if let Some(e) = &self.spec.authalic {
-                for (k, v) in e.json() {
+                for (k, v) in e.json(self.spec.equaltiles) {
                     h[k] = v;
                 }
             }
@@ -472,14 +477,14 @@ impl FaceWriters {
             TileKind::Imagery { tile_size, .. } => {
                 meta.insert("type".into(), json!("baselayer"));
                 if self.xyz.is_none() {
-                    meta.insert("healpix".into(), healpix(("tileSize", json!(tile_size))));
+                    meta.insert("healpix".into(), healpix((self.spec.equaltiles.width_key, json!(tile_size))));
                 }
             }
             TileKind::Dem { encoding, tile_size, .. } => {
                 meta.insert("type".into(), json!("baselayer"));
                 meta.insert("encoding".into(), json!(encoding.as_str()));
                 if self.xyz.is_none() {
-                    meta.insert("healpix".into(), healpix(("tileSize", json!(tile_size))));
+                    meta.insert("healpix".into(), healpix((self.spec.equaltiles.width_key, json!(tile_size))));
                 }
             }
         }
@@ -742,8 +747,8 @@ fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Val
     index.insert("source".into(), json!(source));
     index.insert("attribution".into(), json!(spec.attribution));
     // The SPEC knows vector tiles by there being no kind: readers skip a kind they do not know.
-    if !matches!(spec.kind, TileKind::VectorMlt { .. }) {
-        index.insert("kind".into(), json!(spec.kind.kind_str()));
+    if let Some(kind) = spec.equaltiles.kind(&spec.kind) {
+        index.insert("kind".into(), json!(kind));
     }
     index.insert("format".into(), json!(spec.kind.format_str()));
     index.insert("minOrder".into(), json!(spec.min_order));
@@ -752,7 +757,7 @@ fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Val
         index.insert("levels".into(), json!({ "step": spec.order_step }));
     }
     if let Some(e) = &spec.authalic {
-        for (k, v) in e.json() {
+        for (k, v) in e.json(spec.equaltiles) {
             index.insert(k, v);
         }
     }
@@ -762,10 +767,10 @@ fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Val
             index.insert("extent".into(), json!(extent));
         }
         TileKind::Imagery { tile_size, .. } => {
-            index.insert("tileSize".into(), json!(tile_size));
+            index.insert(spec.equaltiles.width_key.into(), json!(tile_size));
         }
         TileKind::Dem { encoding, tile_size, .. } => {
-            index.insert("tileSize".into(), json!(tile_size));
+            index.insert(spec.equaltiles.width_key.into(), json!(tile_size));
             index.insert("encoding".into(), json!(encoding.as_str()));
         }
     }

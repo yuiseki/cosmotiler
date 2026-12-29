@@ -71,6 +71,7 @@ pub struct Options<'a> {
     pub default_layer: &'a str,
     pub attribution: String,
     pub profile: MltProfile,
+    pub equaltiles: &'static cosmotiler::core::equaltiles::Spec,
 }
 
 pub fn run(
@@ -206,7 +207,8 @@ pub fn run(
         &names,
     )
     .with_order_step(options.order_step)
-    .with_projection(projection);
+    .with_projection(projection)
+    .with_equaltiles(options.equaltiles);
     let mut writer = FaceWriters::with_spec(&bundle_dir, cache, spec.clone())?;
     for bucket in spill.finish()?.iter() {
         let pieces = bucket.read()?;

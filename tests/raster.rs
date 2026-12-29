@@ -91,9 +91,9 @@ fn build_global_imagery_bundle_covers_all_12_faces_and_pyramid() {
     assert_eq!(st.tiles, 60);
 
     let idx: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.path().join("index.json")).unwrap()).unwrap();
-    assert_eq!(idx["kind"], "imagery");
+    assert_eq!(idx["kind"], "raster");
     assert_eq!(idx["format"], "webp");
-    assert_eq!(idx["tileSize"], 32);
+    assert_eq!(idx["width"], 32);
     assert_eq!(idx["tiles"], 60);
     assert_eq!(idx["faces"].as_array().unwrap().len(), 12);
 }
@@ -124,10 +124,10 @@ fn build_regional_dem_bundle_prunes_empty_faces_and_writes_terrarium() {
     assert!(st.tiles >= 3, "expected tiles across z=0..=2");
 
     let idx: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.path().join("index.json")).unwrap()).unwrap();
-    assert_eq!(idx["kind"], "dem");
+    assert_eq!(idx["kind"], "raster-dem");
     assert_eq!(idx["format"], "webp");
     assert_eq!(idx["encoding"], "terrarium");
-    assert_eq!(idx["tileSize"], 32);
+    assert_eq!(idx["width"], 32);
 
     // Mapterhorn default: lossless WebP roundtrips Terrarium elevation bits exactly (with and without nodata).
     use cosmotiler::core::bundle::DemFormat;

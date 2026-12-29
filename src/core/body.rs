@@ -94,7 +94,7 @@ pub trait ReferenceBody: Send + Sync {
 
     /// Geodetic (planetodetic) latitude to authalic latitude, in degrees: the latitude on the sphere
     /// of the same area at which as much of the surface lies between it and the equator (Snyder,
-    /// Map Projections: A Working Manual, 3-11 and 3-12). EqualTiles A cuts tiles by it.
+    /// Map Projections: A Working Manual, 3-11 and 3-12). EqualTiles cut tiles by it.
     fn geodetic_to_authalic_lat(&self, lat_deg: f64) -> f64 {
         let e2 = self.eccentricity_sq();
         if e2 <= 0.0 {
@@ -200,6 +200,38 @@ impl ReferenceBody for Moon {
     }
 }
 
+/// Mercury's sphere of mean radius (IAU 2015, $R = 2\,439\,400\text{ m}$), as the EqualTiles SPEC has it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mercury;
+
+impl ReferenceBody for Mercury {
+    fn name(&self) -> &str {
+        "mercury"
+    }
+    fn semi_major_axis(&self) -> f64 {
+        2_439_400.0
+    }
+    fn semi_minor_axis(&self) -> f64 {
+        2_439_400.0
+    }
+}
+
+/// Venus IAU 2015 reference sphere ($R = 6\,051\,800\text{ m}$).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Venus;
+
+impl ReferenceBody for Venus {
+    fn name(&self) -> &str {
+        "venus"
+    }
+    fn semi_major_axis(&self) -> f64 {
+        6_051_800.0
+    }
+    fn semi_minor_axis(&self) -> f64 {
+        6_051_800.0
+    }
+}
+
 /// Mars IAU 2015 reference ellipsoid ($a = 3\,396\,190\text{ m}$, $b = 3\,376\,200\text{ m}$).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Mars;
@@ -251,7 +283,7 @@ impl ReferenceBody for CustomBody {
     }
 }
 
-static BUILTIN_BODIES: [&'static dyn ReferenceBody; 4] = [&Wgs84, &Grs80, &Moon, &Mars];
+static BUILTIN_BODIES: [&'static dyn ReferenceBody; 6] = [&Wgs84, &Grs80, &Moon, &Mercury, &Venus, &Mars];
 
 /// All built-in reference bodies.
 pub fn all() -> &'static [&'static dyn ReferenceBody] {
@@ -269,7 +301,15 @@ pub fn by_name(name: &str) -> Option<&'static dyn ReferenceBody> {
         "wgs84" | "earth" => Some(&Wgs84),
         "grs80" | "grs 80" | "grs1980" => Some(&Grs80),
         "moon" | "luna" => Some(&Moon),
+        "mercury" => Some(&Mercury),
+        "venus" => Some(&Venus),
         "mars" => Some(&Mars),
         _ => None,
     }
+}
+
+/// The built-in body with this equatorial radius in metres, within 0.3%: maps of a body are made on
+/// slightly different radii. The Earth is `"wgs84"`.
+pub fn by_semi_major_axis(a: f64) -> Option<&'static dyn ReferenceBody> {
+    all().iter().copied().find(|b| (a / b.semi_major_axis() - 1.0).abs() < 0.003)
 }

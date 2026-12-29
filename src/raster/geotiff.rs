@@ -141,15 +141,7 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
                 match coord_trans {
                     // 17 = CT_Equirectangular (Equidistant Cylindrical)
                     Some(17) => {
-                        let embedded = semi_major.map(|a| {
-                            if let Some(b) = semi_minor {
-                                CustomBody { name: "geotiff".into(), semi_major: a, semi_minor: b }
-                            } else if let Some(inv_f) = inv_flattening {
-                                CustomBody::from_inv_flattening("geotiff", a, inv_f)
-                            } else {
-                                CustomBody::sphere("geotiff", a)
-                            }
-                        });
+                        let embedded = semi_major.map(|a| embedded_body(a, semi_minor, inv_flattening));
                         let ref_body: &dyn ReferenceBody = match embedded.as_ref() {
                             Some(b) => b,
                             None => fallback_body,
@@ -244,9 +236,10 @@ pub fn read_imagery_file(path: &Path) -> Result<RgbaGrid> {
     read_imagery_file_on(path, body::default_body())
 }
 
-/// The semi-major axis a GeoTIFF names in its GeoKeys (`GeogSemiMajorAxisGeoKey`, 2057), if any:
-/// which body it maps, when the file says. None for other files and when it cannot be read.
-pub fn geotiff_semi_major_axis(path: &Path) -> Option<f64> {
+/// The ellipsoid a GeoTIFF names in its GeoKeys (`GeogSemiMajorAxisGeoKey`, 2057, with 2058 or 2059,
+/// or a sphere), if any: which body it maps, when the file says. None for other files and when it
+/// cannot be read.
+pub fn geotiff_ellipsoid(path: &Path) -> Option<CustomBody> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if !matches!(ext.as_str(), "tif" | "tiff") {
         return None;
@@ -255,7 +248,17 @@ pub fn geotiff_semi_major_axis(path: &Path) -> Option<f64> {
     let keys = dec.get_tag_u16_vec(Tag::GeoKeyDirectoryTag).ok()?;
     let doubles = dec.get_tag_f64_vec(Tag::GeoDoubleParamsTag).unwrap_or_default();
     let n = *keys.get(3)? as usize;
-    (0..n).filter_map(|k| keys.get(4 + k * 4..8 + k * 4)).find(|e| e[0] == 2057 && e[1] == 34736).and_then(|e| doubles.get(e[3] as usize).copied())
+    let value = |key: u16| (0..n).filter_map(|k| keys.get(4 + k * 4..8 + k * 4)).find(|e| e[0] == key && e[1] == 34736).and_then(|e| doubles.get(e[3] as usize).copied());
+    value(2057).map(|a| embedded_body(a, value(2058), value(2059)))
+}
+
+/// The body of an ellipsoid's GeoKeys: a sphere if they give the semi-major axis only.
+fn embedded_body(a: f64, semi_minor: Option<f64>, inv_flattening: Option<f64>) -> CustomBody {
+    match (semi_minor, inv_flattening) {
+        (Some(b), _) => CustomBody { name: "geotiff".into(), semi_major: a, semi_minor: b },
+        (None, Some(f)) => CustomBody::from_inv_flattening("geotiff", a, f),
+        (None, None) => CustomBody::sphere("geotiff", a),
+    }
 }
 
 /// Read an imagery raster file on `fallback_body`: GeoTIFF (`.tif`/`.tiff`) with embedded

@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use crate::core::bundle::{BundleSpec, DemEncoding, DemFormat, FaceSummary, FaceWriters, ImageFormat};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::raster::encode::{ImageryEncodeOptions, encode_dem_with_format, encode_imagery_with};
+use crate::core::equaltiles::{self, Spec};
 use crate::raster::grid::{DemSource, ImagerySource, LonLatBounds, Resampling};
 
 /// Options for raster tiling (shared between Imagery and DEM).
@@ -30,6 +31,8 @@ pub struct RasterOptions {
     pub lossless: bool,
     /// libwebp compression method `0..=6` for lossy WebP imagery tiles (default `4`).
     pub webp_method: u8,
+    /// The revision of the EqualTiles SPEC a bundle's metadata follows.
+    pub equaltiles: &'static Spec,
 }
 
 impl Default for RasterOptions {
@@ -45,6 +48,7 @@ impl Default for RasterOptions {
             quality: 85,
             lossless: false,
             webp_method: 4,
+            equaltiles: equaltiles::latest(),
         }
     }
 }
@@ -161,7 +165,7 @@ pub fn build_imagery_with(
     cache_dir: &Path,
 ) -> Result<RasterStats> {
     let b = src.bounds();
-    let mut spec = BundleSpec::imagery(format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj);
+    let mut spec = BundleSpec::imagery(format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj).with_equaltiles(opts.equaltiles);
     if xyz {
         spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
         if let Some((lon, lat, cz)) = opts.center {
@@ -516,7 +520,7 @@ pub fn build_dem_with(
     cache_dir: &Path,
 ) -> Result<RasterStats> {
     let b = src.bounds();
-    let mut spec = BundleSpec::dem(encoding, format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj);
+    let mut spec = BundleSpec::dem(encoding, format, opts.tile_size, opts.min_order, opts.max_order, &opts.attribution).with_projection(proj).with_equaltiles(opts.equaltiles);
     if xyz {
         spec = spec.with_bounds([b.west, b.south, b.east, b.north]);
         if let Some((lon, lat, cz)) = opts.center {

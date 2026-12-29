@@ -73,7 +73,7 @@ fn index(out: &Path) -> serde_json::Value {
 #[test]
 fn equaltiles_follow_the_spec_by_default_and_g_is_asked_for() {
     let dir = tempfile::tempdir().unwrap();
-    // EqualTiles A on WGS84 by default, as SPEC sections 2 and 7 (2026-12-20) take them, named as
+    // EqualTiles on WGS84 by default, as SPEC sections 2 and 7 (2026-12-20) take them, named as
     // section 7 names them.
     let a = dir.path().join("a");
     let o = run(Path::new(TOWN), &a, &["--max-zoom", "8"]);
@@ -86,7 +86,7 @@ fn equaltiles_follow_the_spec_by_default_and_g_is_asked_for() {
     let o = run(Path::new(TOWN), &r, &["--max-zoom", "8", "--ellipsoid", "grs80"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(index(&r)["ellipsoid"], "GRS80");
-    // EqualTiles G, as bundles made before 2026-12-08: no `lat`, which the SPEC reads as geodetic.
+    // Cut by geodetic latitude, as bundles made before 2026-12-08: no `lat`.
     let g = dir.path().join("g");
     let o = run(Path::new(TOWN), &g, &["--max-zoom", "8", "--latitude", "geodetic"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

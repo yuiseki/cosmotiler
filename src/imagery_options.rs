@@ -4,6 +4,7 @@
 use std::ops::RangeInclusive;
 
 use anyhow::{Result, bail};
+use cosmotiler::core::{body, equaltiles};
 use cosmotiler::raster::crs::Projection;
 use serde_json::{Value, json};
 
@@ -14,14 +15,18 @@ const SCHEMA_VERSION: u32 = 1;
 pub const ZOOMS: RangeInclusive<u8> = 0..=29;
 pub const TILE_SIZES: RangeInclusive<u32> = 2..=4096;
 
-pub const USAGE: &str = "cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--quality 85] [--webp-method 4] [--lossless] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--spill-memory SIZE] [--attribution TEXT] [--cache DIR] [--capabilities-json]";
+pub const USAGE: &str = "cosmotiler imagery <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80|moon|mercury|venus|mars] [--equaltiles-spec latest|2026-12-28|2026-12-20] [--body wgs84|grs80|earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 4] [--format png|webp|jpg] [--quality 85] [--webp-method 4] [--lossless] [--tile-size 256] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--spill-memory SIZE] [--attribution TEXT] [--cache DIR] [--capabilities-json]";
 
 fn options() -> Value {
+    let bodies: Vec<&str> = body::all().iter().map(|b| b.name()).collect();
+    let maps: Vec<&str> = bodies.iter().copied().chain(["earth"]).collect();
+    let revisions: Vec<&str> = std::iter::once("latest").chain(equaltiles::REVISIONS.iter().map(|r| r.revision)).collect();
     json!([
         {"name": "--projection", "type": "enum", "values": ["mercator", "healpix"], "default": "mercator"},
         {"name": "--latitude", "type": "enum", "values": ["authalic", "geodetic"], "default": null, "projections": ["healpix"]},
-        {"name": "--ellipsoid", "type": "enum", "values": ["wgs84", "grs80"], "default": null, "projections": ["healpix"]},
-        {"name": "--body", "type": "enum", "values": ["wgs84", "grs80", "earth", "moon", "mars"], "default": "wgs84"},
+        {"name": "--ellipsoid", "type": "enum", "values": bodies, "default": null, "projections": ["healpix"]},
+        {"name": "--equaltiles-spec", "type": "enum", "values": revisions, "default": "latest", "projections": ["healpix"]},
+        {"name": "--body", "type": "enum", "values": maps, "default": "wgs84"},
         {"name": "--min-zoom", "aliases": ["--min-order"], "type": "integer", "min": ZOOMS.start(), "max": ZOOMS.end(), "default": 0},
         {"name": "--max-zoom", "aliases": ["--max-order"], "type": "integer", "min": ZOOMS.start(), "max": ZOOMS.end(), "default": 4},
         {"name": "--format", "type": "enum", "values": ["png", "webp", "jpg"], "default": "png"},
