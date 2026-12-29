@@ -8,4 +8,5 @@ pub mod schemas;
 pub mod sources;
 pub mod spill;
 pub mod tiler;
+pub mod validity;
 pub mod within;

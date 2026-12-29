@@ -564,6 +564,7 @@ fn run_vector(args: &[String]) -> Result<()> {
                 if join_features {
                     fs = tiler::merge(fs);
                 }
+                fs = cosmotiler::vector::validity::repair(fs);
                 let count = fs.len();
                 let key = if mercator {
                     let (z, x, y) = tiler::to_xyz(key, &mut fs);

@@ -89,6 +89,20 @@ fn points(v: &Value) -> Vec<[f64; 2]> {
     v.as_array().unwrap().iter().map(|p| [p[0].as_f64().unwrap() / 16.0, p[1].as_f64().unwrap() / 16.0]).collect()
 }
 
+/// How many polygons of a tile's features cross or touch themselves.
+fn crossed(features: &[Value]) -> usize {
+    let ring = |r: &Value| r.as_array().unwrap().iter().map(|p| [p[0].as_i64().unwrap() as i32, p[1].as_i64().unwrap() as i32]).collect::<Vec<_>>();
+    let polygon = |p: &Value| !cosmotiler::vector::validity::is_plain(&p.as_array().unwrap().iter().map(ring).collect::<Vec<_>>());
+    features
+        .iter()
+        .map(|f| match (f["geometry"]["type"].as_str().unwrap(), &f["geometry"]["coordinates"]) {
+            ("Polygon", c) => polygon(c) as usize,
+            ("MultiPolygon", c) => c.as_array().unwrap().iter().filter(|p| polygon(p)).count(),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The points of any geometry's coordinates.
 fn count(c: &Value) -> usize {
     let c = c.as_array().unwrap();
@@ -111,6 +125,7 @@ fn seen(schema: &str, layers: &[&str], archive: &Path) -> Table {
         let (mut parser, mut dec) = (Parser::default(), Decoder::default());
         let parsed: Vec<_> = parser.parse_layers(&tile).unwrap().into_iter().map(|l| l.decode_all(&mut dec).unwrap()).collect();
         let all = serde_json::to_value(FeatureCollection::from_layers(parsed, &mut dec).unwrap()).unwrap();
+        assert_eq!(crossed(all["features"].as_array().unwrap()), 0, "{schema}: polygons that cross themselves at zoom {z} of {}", archive.display());
         for f in all["features"].as_array().unwrap() {
             let p = &f["properties"];
             let layer = p["_layer"].as_str().unwrap();
@@ -217,4 +232,28 @@ fn openmaptiles_makes_the_features_planetiler_makes() {
 #[test]
 fn protomaps_makes_the_features_planetiler_makes() {
     compare("protomaps");
+}
+
+/// A strip 2 to 11 m wide that bends for 3 km: rounded, its two sides meet at most zooms.
+#[test]
+fn a_thin_crooked_area_does_not_cross_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |i: usize, off: f64| {
+        let i = i as f64;
+        [10.03 + i * 0.0001, 50.035 + (i / 5.0).sin() * 0.0006 + (i * 2.3).sin() * 0.00004 + off]
+    };
+    let mut ring: Vec<[f64; 2]> = (0..420).map(|i| at(i, 0.0)).chain((0..420).rev().map(|i| at(i, 0.00006 + (i as f64 * 1.7).sin() * 0.00004))).collect();
+    ring.push(ring[0]);
+    let input = dir.path().join("strip.geojson");
+    std::fs::write(&input, serde_json::json!({"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"kind": "forest"}, "geometry": {"type": "Polygon", "coordinates": [ring]}}]}).to_string()).unwrap();
+    let archive = dir.path().join("strip.pmtiles");
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
+        .arg(&input)
+        .arg(&archive)
+        .args(["--schema", "shortbread", "--layer", "land", "--projection", "mercator", "--min-zoom", "8", "--max-zoom", "14"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let zooms: std::collections::BTreeSet<u8> = seen("shortbread", &["land"], &archive).keys().map(|k| k.1).collect();
+    assert!(zooms.contains(&12) && zooms.contains(&14), "{zooms:?}");
 }
