@@ -1,6 +1,7 @@
 //! Inverse-projection raster tiler (HEALPix or Web Mercator XYZ) with 2x2 pyramid downsampling
 //! for Imagery and DEM.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -242,8 +243,19 @@ fn uniform_pixel(rgba: &[u8]) -> Option<[u8; 4]> {
     Some(first)
 }
 
+/// The rows of a tile, which are drawn from the north, as the archive has them: an XYZ tile's as
+/// they are, an EqualTiles tile's from the south, along iy (SPEC section 5).
+fn stored_rows<T: Clone>(tile: &[T], size: u32, xyz: bool) -> Cow<'_, [T]> {
+    if xyz || tile.is_empty() {
+        return Cow::Borrowed(tile);
+    }
+    Cow::Owned(tile.chunks_exact(tile.len() / size as usize).rev().flatten().cloned().collect())
+}
+
+/// A tile drawn from the north, encoded as the archive has it.
 fn encode_imagery_cached(
     rgba: &[u8],
+    xyz: bool,
     size: u32,
     format: ImageFormat,
     enc_opts: ImageryEncodeOptions,
@@ -261,7 +273,7 @@ fn encode_imagery_cached(
         }
         return Ok(EncodedTile::Shared(arc));
     }
-    Ok(EncodedTile::Owned(encode_imagery_with(rgba, size, format, enc_opts)?))
+    Ok(EncodedTile::Owned(encode_imagery_with(&stored_rows(rgba, size, xyz), size, format, enc_opts)?))
 }
 
 fn write_encoded_tile(writers: &mut FaceWriters, face: u8, z: u8, x: u32, y: u32, tile: &EncodedTile) -> Result<()> {
@@ -330,7 +342,7 @@ fn process_imagery_subtree(
             if cur_z >= min_z {
                 let encoded: Vec<((u8, u32, u32), EncodedTile)> = level
                     .par_iter()
-                    .map(|(&k, rgba)| Ok((k, encode_imagery_cached(rgba, size, format, enc_opts, uniform_cache)?)))
+                    .map(|(&k, rgba)| Ok((k, encode_imagery_cached(rgba, xyz, size, format, enc_opts, uniform_cache)?)))
                     .collect::<Result<_>>()?;
                 let y_max = (1u32 << cur_z) - 1;
                 for ((f, cx, cy), tile) in encoded {
@@ -357,7 +369,7 @@ fn process_imagery_subtree(
     let out = downsample_imagery_quad([tl.as_deref(), tr.as_deref(), bl.as_deref(), br.as_deref()], size);
     drop((tl, tr, bl, br));
     if z >= min_z {
-        let tile = encode_imagery_cached(&out, size, format, enc_opts, uniform_cache)?;
+        let tile = encode_imagery_cached(&out, xyz, size, format, enc_opts, uniform_cache)?;
         let y_max = (1u32 << z) - 1;
         let y = if xyz { y_max - iy } else { iy };
         write_encoded_tile(writers, face, z, ix, y, &tile)?;
@@ -551,7 +563,7 @@ pub fn build_dem_with(
     for z in (min_z..=max_z).rev() {
         let encoded: Vec<((u8, u32, u32), Vec<u8>)> = level
             .par_iter()
-            .map(|(&k, elevs)| Ok((k, encode_dem_with_format(elevs, size, encoding, format)?)))
+            .map(|(&k, elevs)| Ok((k, encode_dem_with_format(&stored_rows(elevs, size, xyz), size, encoding, format)?)))
             .collect::<Result<_>>()?;
         let y_max = (1u32 << z) - 1;
         for ((face, ix, iy), bytes) in encoded {

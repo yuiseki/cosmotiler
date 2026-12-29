@@ -177,3 +177,65 @@ fn the_latest_revision_names_every_built_in_body() {
     assert!(equaltiles::REVISIONS.windows(2).all(|w| w[0].revision < w[1].revision));
     assert_eq!(equaltiles::by_name("latest").unwrap().revision, latest.revision);
 }
+
+/// The largest difference, away from the poles and the antimeridian, between a bundle's pixels and
+/// `want` at the longitude and latitude SPEC section 5 gives them: column along ix, row along iy,
+/// row 0 on the south side.
+fn worst_pixel(dir: &Path, orders: std::ops::RangeInclusive<u8>, w: u32, proj: &dyn TileProjection, read: impl Fn([u8; 4]) -> f64, want: impl Fn(f64, f64) -> f64) -> f64 {
+    let (mut worst, mut seen) = (0.0f64, 0);
+    for face in 0..12u8 {
+        let archive = pmtiles::PmTilesReader::new_with_path(dir.join(format!("face{face}.pmtiles"))).unwrap();
+        for z in orders.clone() {
+            let n = 1u32 << z;
+            for (ix, iy) in (0..n).flat_map(|x| (0..n).map(move |y| (x, y))) {
+                let bytes = archive.get_tile_decompressed(pmtiles::TileCoord::new(z, ix, iy).unwrap()).unwrap().unwrap();
+                let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+                assert_eq!(img.dimensions(), (w, w));
+                for (col, row, px) in img.enumerate_pixels() {
+                    let at = |i: u32, p: u32| (i as f64 + (p as f64 + 0.5) / w as f64) / n as f64;
+                    let (lon, lat) = proj.to_lon_lat(face, at(ix, col), at(iy, row));
+                    if lon.abs() < 150.0 && lat.abs() < 60.0 {
+                        worst = worst.max((read(px.0) - want(lon, lat)).abs());
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 1_000);
+    worst
+}
+
+#[test]
+fn row_0_of_a_raster_tile_is_on_the_south_side() {
+    use cosmotiler::core::bundle::{DemEncoding, DemFormat, ImageFormat};
+    use cosmotiler::raster::encode::decode_dem_pixel;
+    use cosmotiler::raster::grid::{DemGrid, GeoTransform, RgbaGrid};
+    use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_with};
+    let dir = tempfile::tempdir().unwrap();
+    let (out, cache) = (dir.path().join("out"), dir.path().join("cache"));
+    let tf = GeoTransform { origin_lon: -180.0, origin_lat: 90.0, pixel_lon: 1.0, pixel_lat: -1.0 };
+    let centre = |i: usize| ((i % 360) as f64 - 179.5, 89.5 - (i / 360) as f64);
+    let proj = HealpixAuthalic::new(&body::Wgs84);
+    // More orders than one subtree of imagery takes, so that every way of writing a tile is used.
+    let opts = RasterOptions { min_order: 0, max_order: 4, tile_size: 16, ..Default::default() };
+
+    let slope = |lon: f64, lat: f64| lon + 4.0 * lat;
+    let grid = DemGrid::new(360, 180, tf, (0..360 * 180).map(|i| { let (x, y) = centre(i); slope(x, y) as f32 }).collect(), None);
+    build_dem_with(&proj, false, &grid, DemEncoding::Terrarium, DemFormat::Webp, &opts, &out, &cache).unwrap();
+    let metres = |p: [u8; 4]| decode_dem_pixel([p[0], p[1], p[2]], DemEncoding::Terrarium) as f64;
+    // Upside down, a tile of order 4 is off by up to 14 degrees-times-four, of order 0 by over 200.
+    for (z, tol) in [(0, 8.0), (1, 5.0), (2, 3.0), (3, 2.0), (4, 1.0)] {
+        let worst = worst_pixel(&out, z..=z, 16, &proj, metres, slope);
+        assert!(worst < tol, "dem, order {z}: {worst}");
+    }
+
+    let grey = |_: f64, lat: f64| (lat + 90.0) * 255.0 / 180.0;
+    let rgba = (0..360 * 180).flat_map(|i| { let v = grey(0.0, centre(i).1).round() as u8; [v, v, v, 255] }).collect();
+    let out = dir.path().join("images");
+    build_imagery_with(&proj, false, &RgbaGrid::new(360, 180, tf, rgba), ImageFormat::Png, &opts, &out, &cache).unwrap();
+    for z in 0..=4 {
+        let worst = worst_pixel(&out, z..=z, 16, &proj, |p| p[0] as f64, grey);
+        assert!(worst < 3.0, "imagery, order {z}: {worst}");
+    }
+}
