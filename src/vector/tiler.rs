@@ -225,6 +225,7 @@ pub fn to_xyz(key: TileKey, features: &mut [TileFeature]) -> (u8, u32, u32) {
                     ring.reverse();
                 }
             }
+            TileGeom::Full { .. } => unreachable!("spilled pieces give a square for each tile"),
         }
     }
     (k, ix, (1u32 << k) - 1 - iy)
@@ -241,6 +242,31 @@ pub enum TileGeom {
     Points(Vec<[i32; 2]>),
     Lines(Vec<Vec<[i32; 2]>>),
     Polygons(Vec<Vec<Vec<[i32; 2]>>>),
+    /// A block of `nx` by `ny` tiles, the piece's own the lowest of both, each wholly covered with
+    /// its buffer of `m` units. Only on the way from the cutter to the spilled pieces, which give
+    /// a square for each tile back ([`unfold`]).
+    Full { nx: u32, ny: u32, m: i32 },
+}
+
+/// The square of a tile that is wholly covered, with its buffer of `m` units.
+pub fn full_square(m: i32) -> TileGeom {
+    let (lo, hi) = (-m, EXTENT as i32 + m);
+    TileGeom::Polygons(vec![vec![vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi], [lo, lo]]]])
+}
+
+/// A piece for each tile of a block of covered tiles ([`TileGeom::Full`]); any other piece as it is.
+pub fn unfold(piece: Piece) -> impl Iterator<Item = Piece> {
+    let ((k, face, ix, iy), f) = piece;
+    let (nx, ny, m) = match f.geom {
+        TileGeom::Full { nx, ny, m } => (nx, ny, Some(m)),
+        _ => (1, 1, None),
+    };
+    let (layer, props) = (f.layer, f.props);
+    let mut own = Some(f.geom);
+    (0..nx).flat_map(move |x| (0..ny).map(move |y| (x, y))).map(move |(x, y)| {
+        let geom = m.map_or_else(|| own.take().unwrap(), full_square);
+        ((k, face, ix + x, iy + y), TileFeature { layer, props, geom })
+    })
 }
 
 impl TileGeom {
@@ -251,6 +277,7 @@ impl TileGeom {
             Self::Lines(lines) if lines.len() == 1 => GeometryType::LineString,
             Self::Lines(_) => GeometryType::MultiLineString,
             Self::Polygons(polygons) if polygons.len() == 1 => GeometryType::Polygon,
+            Self::Full { .. } => GeometryType::Polygon,
             Self::Polygons(_) => GeometryType::MultiPolygon,
         }
     }
@@ -277,6 +304,7 @@ impl TileGeom {
                     }
                 }
             }
+            Self::Full { m, .. } => full_square(*m).write_geometry(writer)?,
         }
         Ok(())
     }
@@ -364,7 +392,8 @@ pub fn pieces_of_buffered_by<'a>(f: &'a FaceFeature, min_order: u8, max_order: u
 
 /// Same as [`pieces_of_buffered_by`], appending directly into `out` while hoisting `bbox` out of
 /// the zoom loop and reusing `simp_buf` for single-part ways, and with the simplification of each
-/// zoom, in pixels of a 256-pixel tile.
+/// zoom, in pixels of a 256-pixel tile. The tiles wholly inside a polygon come as blocks
+/// ([`TileGeom::Full`]) rather than one by one.
 pub fn pieces_of_buffered_into(
     f: &FaceFeature,
     min_order: u8,
@@ -573,7 +602,12 @@ pub fn pieces_of_buffered_into(
                     continue;
                 }
                 let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
-                cut_area_with_own(k, simp_buf, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
+                let mut full = vec![];
+                cut_area_with_own(k, simp_buf, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per, &mut full);
+                for [ix0, ix1, iy0, iy1] in full {
+                    let geom = TileGeom::Full { nx: ix1 - ix0 + 1, ny: iy1 - iy0 + 1, m: m.round() as i32 };
+                    out.push(((k, f.face, ix0, iy0), TileFeature { layer: f.layer, props: f.props, geom }));
+                }
                 for ((ix, iy), ps) in per {
                     out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Polygons(ps) }));
                 }
@@ -755,7 +789,7 @@ pub fn merge_unless(fs: Vec<TileFeature>, apart: impl Fn(&TileFeature) -> bool) 
         match f.geom {
             TileGeom::Lines(ls) => lines.push((f.layer, f.props, ls)),
             TileGeom::Polygons(ps) => polys.push((f.layer, f.props, ps)),
-            TileGeom::Point(_) | TileGeom::Points(_) => out.push(f),
+            TileGeom::Point(_) | TileGeom::Points(_) | TileGeom::Full { .. } => out.push(f),
         }
     }
     if !lines.is_empty() {
@@ -1076,7 +1110,7 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                     }
                 }
                 let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
-                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
+                cut_area_tiles(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
                 for ((ix, iy), ps) in per {
                     out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
                 }
@@ -1129,7 +1163,7 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                         continue;
                     }
                 }
-                cut_area_with_own(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
+                cut_area_tiles(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
             }
             for ((ix, iy), ps) in per {
                 out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
@@ -1153,11 +1187,28 @@ pub fn cut_area(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, per: &mut 
 pub fn cut_area_buffered(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
     let own = signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
     let Some(b) = bbox(o) else { return };
-    cut_area_with_own(k, o, hs, own, b, subdivide_from, m, per);
+    cut_area_tiles(k, o, hs, own, b, subdivide_from, m, per);
 }
 
+/// [`cut_area_with_own`], with a square for each covered tile.
 #[allow(clippy::too_many_arguments)]
-fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
+fn cut_area_tiles(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
+    let mut full = vec![];
+    cut_area_with_own(k, o, hs, own, b, subdivide_from, m, per, &mut full);
+    for [ix0, ix1, iy0, iy1] in full {
+        for iy in iy0..=iy1 {
+            for ix in ix0..=ix1 {
+                let TileGeom::Polygons(square) = full_square(m.round() as i32) else { unreachable!() };
+                per.entry((ix, iy)).or_default().extend(square);
+            }
+        }
+    }
+}
+
+/// The tiles wholly covered go to `full` as blocks `[ix0, ix1, iy0, iy1]` (ends included), the
+/// others to `per`; no tile is in both.
+#[allow(clippy::too_many_arguments)]
+fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>, full: &mut Vec<[u32; 4]>) {
     let last = (1u32 << k) - 1;
     let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
     let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
@@ -1173,7 +1224,7 @@ fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivi
             }
         }
     } else {
-        cut_polygon_subdivide(o, hs, own, ix0, ix1, iy0, iy1, m, per);
+        cut_polygon_subdivide(o, hs, own, ix0, ix1, iy0, iy1, m, per, full);
     }
 }
 
@@ -1223,7 +1274,7 @@ fn is_full_rect_area(area: f64, r: &Rect) -> bool {
 /// Recursively subdivide a multi-tile polygon along tile boundaries using exact half-plane
 /// Sutherland-Hodgman clipping, and run the bridge-free tile clipper only at single-tile leaves.
 /// Completely empty or hole-covered sub-rectangles are pruned in O(1), and completely covered
-/// hole-free rectangles emit full-tile squares without further clipping.
+/// hole-free rectangles go to `full` whole, without further clipping.
 #[allow(clippy::too_many_arguments)]
 fn cut_polygon_subdivide(
     outer: &[Pt],
@@ -1235,6 +1286,7 @@ fn cut_polygon_subdivide(
     iy1: u32,
     m: f64,
     per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>,
+    full: &mut Vec<[u32; 4]>,
 ) {
     let nx = ix1 - ix0 + 1;
     let ny = iy1 - iy0 + 1;
@@ -1257,7 +1309,7 @@ fn cut_polygon_subdivide(
         (0usize, bound, (ix0, mid, iy0, iy1), (mid + 1, ix1, iy0, iy1))
     };
 
-    let clip_half = |above: bool, (hx0, hx1, hy0, hy1): (u32, u32, u32, u32), out: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>| {
+    let clip_half = |above: bool, (hx0, hx1, hy0, hy1): (u32, u32, u32, u32), out: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>, full: &mut Vec<[u32; 4]>| {
         // Each half keeps the buffer of the tiles along the split: the halves overlap by 2m.
         let at = if above { split - m } else { split + m };
         let po = clip_ring_halfplane(outer, axis, at, above);
@@ -1287,13 +1339,7 @@ fn cut_polygon_subdivide(
             phs.push(ch);
         }
         if phs.is_empty() && o_area > 0.0 && is_rect(&po, o_area, &hr) {
-            let (lo, hi) = (-(m.round() as i32), EXTENT as i32 + m.round() as i32);
-            let full = vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi], [lo, lo]];
-            for iy in hy0..=hy1 {
-                for ix in hx0..=hx1 {
-                    out.entry((ix, iy)).or_default().push(vec![full.clone()]);
-                }
-            }
+            full.push([hx0, hx1, hy0, hy1]);
             return;
         }
         let Some(pb) = bbox(&po) else { return };
@@ -1304,12 +1350,14 @@ fn cut_polygon_subdivide(
         // The whole polygon's area, not this half's: the tile clipper's check (a piece no larger than
         // the polygon) must not depend on how the polygon was split. A ring that crosses itself can
         // leave a half with a net area of nothing or less, and area the tile clipper keeps.
-        cut_polygon_subdivide(&po, &phs, own, px0, px1, py0, py1, m, out);
+        cut_polygon_subdivide(&po, &phs, own, px0, px1, py0, py1, m, out, full);
     };
 
     if (nx as u64) * (ny as u64) >= 64 {
         let (mut ma, mut mb) = (BTreeMap::new(), BTreeMap::new());
-        rayon::join(|| clip_half(false, a, &mut ma), || clip_half(true, b, &mut mb));
+        let mut fb = vec![];
+        rayon::join(|| clip_half(false, a, &mut ma, full), || clip_half(true, b, &mut mb, &mut fb));
+        full.extend(fb);
         for (k, v) in ma {
             per.entry(k).or_default().extend(v);
         }
@@ -1317,8 +1365,8 @@ fn cut_polygon_subdivide(
             per.entry(k).or_default().extend(v);
         }
     } else {
-        clip_half(false, a, per);
-        clip_half(true, b, per);
+        clip_half(false, a, per, full);
+        clip_half(true, b, per, full);
     }
 }
 

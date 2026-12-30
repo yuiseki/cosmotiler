@@ -25,7 +25,7 @@ fn layers(schema: &dyn Schema, z: u8) -> BTreeMap<&'static str, Vec<(&'static st
                     TileGeom::Points(_) => unreachable!("only house numbers of OpenMapTiles are joined"),
                     TileGeom::Point(_) => "point",
                     TileGeom::Lines(_) => "line",
-                    TileGeom::Polygons(_) => "polygon",
+                    TileGeom::Polygons(_) | TileGeom::Full { .. } => "polygon",
                 };
                 out.entry(schema.layers()[f.layer as usize]).or_default().push((g, tp[f.props as usize].clone()));
             }

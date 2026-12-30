@@ -68,7 +68,7 @@ fn water_names(z: u8, centerlines: bool) -> Vec<(String, String, &'static str)> 
                     TileGeom::Points(_) => unreachable!("only house numbers are joined"),
                     TileGeom::Point(_) => "point",
                     TileGeom::Lines(_) => "line",
-                    TileGeom::Polygons(_) => "polygon",
+                    TileGeom::Polygons(_) | TileGeom::Full { .. } => "polygon",
                 };
                 out.push((s("name"), s("class"), g));
             }

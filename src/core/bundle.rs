@@ -579,6 +579,19 @@ impl FaceWriters {
         Ok(())
     }
 
+    /// Add tiles with the bytes of the one added last to `face`, by their ids from
+    /// [`Self::tile_id`].
+    pub fn add_same(&mut self, face: u8, ids: impl IntoIterator<Item = u64>) -> Result<()> {
+        let s = self.open.get_mut(&face).context("no tile to repeat")?;
+        let last = s.chunks.last().and_then(|c| c.last()).context("no tile to repeat")?;
+        let (off, len) = (last.off() as u64, last.len() as u32);
+        for id in ids {
+            s.push_tile(id, off, len)?;
+            s.dedup_hits += 1;
+        }
+        Ok(())
+    }
+
     /// Number of tiles deduplicated in the scratch file across all faces so far.
     pub fn scratch_dedup_hits(&self) -> u64 {
         self.open.values().map(|s| s.dedup_hits).sum()

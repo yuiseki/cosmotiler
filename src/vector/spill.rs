@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 
-use crate::tiler::{Piece, TileFeature, TileGeom};
+use crate::tiler::{Piece, TileFeature, TileGeom, TileKey, full_square, unfold};
 
 /// Fast non-cryptographic hasher for integer bucket keys `(k, face, block)`.
 #[derive(Default)]
@@ -106,6 +106,7 @@ pub struct Spill {
     orders: (u8, u8),
     on_disk: std::collections::BTreeSet<(u8, u8, u32)>,
     done: bool,
+    /// Pieces added, a block of covered tiles counted as one for each tile.
     pub pieces: u64,
     pub bytes: u64,
 }
@@ -117,6 +118,14 @@ pub struct Bucket {
     path: Option<PathBuf>,
     /// What was still buffered at the end, after the file's bytes.
     mem: Vec<u8>,
+}
+
+/// A bucket's pieces without those of tiles that are the same as another tile.
+#[derive(Default)]
+pub struct Folded {
+    pub pieces: Vec<Piece>,
+    /// Tiles left out of `pieces`, by the tile in it that has the same features.
+    pub same: HashMap<TileKey, Vec<TileKey>>,
 }
 
 /// The buckets on disk; removed when dropped.
@@ -193,19 +202,36 @@ impl Spill {
             if step > 1 && k.wrapping_sub(first) % step != 0 {
                 continue;
             }
-            let bkey = bucket_of(self.block_bits, k, face, ix, iy);
-            let buf = self.buffers.entry(bkey).or_default();
-            let before = buf.len();
-            encode(buf, self.block_bits, (k, face, ix, iy), &f);
-            let n = buf.len() - before;
-            self.buffered += n;
-            self.pieces += 1;
-            self.bytes += n as u64;
+            if let TileGeom::Full { nx, ny, m } = f.geom {
+                // A block of covered tiles: a record in each bucket it reaches into.
+                let shift = self.block_bits.min(k);
+                for bx in ix >> shift..=(ix + nx - 1) >> shift {
+                    for by in iy >> shift..=(iy + ny - 1) >> shift {
+                        let (x0, y0) = (ix.max(bx << shift), iy.max(by << shift));
+                        let (x1, y1) = ((ix + nx).min((bx + 1) << shift), (iy + ny).min((by + 1) << shift));
+                        let part = TileGeom::Full { nx: x1 - x0, ny: y1 - y0, m };
+                        self.put((k, face, x0, y0), &TileFeature { layer: f.layer, props: f.props, geom: part });
+                        self.pieces += (x1 - x0) as u64 * (y1 - y0) as u64;
+                    }
+                }
+            } else {
+                self.put((k, face, ix, iy), &f);
+                self.pieces += 1;
+            }
         }
         if self.buffered > self.limit {
             self.flush()?;
         }
         Ok(())
+    }
+
+    fn put(&mut self, key: TileKey, f: &TileFeature) {
+        let buf = self.buffers.entry(bucket_of(self.block_bits, key.0, key.1, key.2, key.3)).or_default();
+        let before = buf.len();
+        encode(buf, self.block_bits, key, f);
+        let n = buf.len() - before;
+        self.buffered += n;
+        self.bytes += n as u64;
     }
 
     fn path(&self, b: (u8, u8, u32)) -> PathBuf {
@@ -298,7 +324,105 @@ impl Bucket {
         file + self.mem.len() as u64
     }
 
+    /// The pieces of the bucket, one for each tile.
     pub fn read(&self) -> Result<Vec<Piece>> {
+        Ok(self.records()?.into_iter().flat_map(unfold).collect())
+    }
+
+    /// The pieces of the tiles that `keep` picks. Of the tiles with nothing but whole squares, and
+    /// the same ones, only the first has its pieces; the others are told in [`Folded::same`]. A
+    /// bucket with more than `limit` pieces comes whole, as from [`Bucket::read`].
+    pub fn read_folded(&self, keep: impl Fn(TileKey) -> bool, limit: usize) -> Result<Folded> {
+        let mut records = self.records()?;
+        if !records.iter().any(|(_, f)| matches!(f.geom, TileGeom::Full { .. })) {
+            records.retain(|(key, _)| keep(*key));
+            return Ok(Folded { pieces: records, ..Default::default() });
+        }
+        let (k, face, _) = self.key;
+        let shift = self.block_bits.min(k);
+        let side = 1usize << shift;
+        let (bx, by) = self.origin();
+        let cell = |ix: u32, iy: u32| (ix - bx) as usize * side + (iy - by) as usize;
+        let key_of = |c: usize| (k, face, bx + (c / side) as u32, by + (c % side) as u32);
+
+        // A tile's class: 0 with nothing yet; NONE when not kept; OWN with other pieces than
+        // squares; else a number for the squares it has, by the records they are from.
+        const NONE: u32 = u32::MAX;
+        const OWN: u32 = u32::MAX - 1;
+        let mut class: Vec<u32> = (0..side * side).map(|c| if keep(key_of(c)) { 0 } else { NONE }).collect();
+        records.retain(|((_, _, ix, iy), f)| matches!(f.geom, TileGeom::Full { .. }) || class[cell(*ix, *iy)] != NONE);
+        let mut total = 0;
+        for ((_, _, ix, iy), f) in &records {
+            if !matches!(f.geom, TileGeom::Full { .. }) {
+                class[cell(*ix, *iy)] = OWN;
+                total += 1;
+            }
+        }
+        let mut next = 1;
+        let mut finer: Vec<(u32, u32)> = vec![];
+        for ((_, _, ix, iy), f) in &records {
+            let TileGeom::Full { nx, ny, .. } = f.geom else { continue };
+            finer.clear();
+            for x in *ix..ix + nx {
+                let from = cell(x, *iy);
+                for c in &mut class[from..from + ny as usize] {
+                    if *c == NONE {
+                        continue;
+                    }
+                    total += 1;
+                    if *c != OWN {
+                        *c = match finer.iter().find(|(was, _)| was == c) {
+                            Some((_, now)) => *now,
+                            None => {
+                                finer.push((*c, next));
+                                next += 1;
+                                next - 1
+                            }
+                        };
+                    }
+                }
+            }
+        }
+        let fold = total <= limit;
+
+        // The first tile of each class stands for it.
+        let mut first: Vec<u32> = vec![u32::MAX; next as usize];
+        let mut same: HashMap<TileKey, Vec<TileKey>> = HashMap::new();
+        if fold {
+            for (c, &cl) in class.iter().enumerate() {
+                if cl == 0 || cl >= OWN {
+                    continue;
+                }
+                let of = &mut first[cl as usize];
+                if *of == u32::MAX {
+                    *of = c as u32;
+                } else {
+                    same.entry(key_of(*of as usize)).or_default().push(key_of(c));
+                }
+            }
+        }
+        let mut pieces = Vec::with_capacity(records.len());
+        for (key, f) in records {
+            let TileGeom::Full { nx, ny, m } = f.geom else {
+                pieces.push((key, f));
+                continue;
+            };
+            for ix in key.2..key.2 + nx {
+                for iy in key.3..key.3 + ny {
+                    let c = cell(ix, iy);
+                    let cl = class[c];
+                    if cl == NONE || (fold && cl != OWN && first[cl as usize] != c as u32) {
+                        continue;
+                    }
+                    pieces.push(((k, face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: full_square(m) }));
+                }
+            }
+        }
+        Ok(Folded { pieces, same })
+    }
+
+    /// The bucket's pieces as they were spilled, covered tiles in blocks.
+    fn records(&self) -> Result<Vec<Piece>> {
         let file = match &self.path {
             Some(p) => {
                 use std::io::Read;
@@ -320,12 +444,17 @@ impl Bucket {
         self.block_bits
     }
 
-    fn decode_all(&self, data: &[u8]) -> Result<Vec<Piece>> {
-        let (k, face, block) = self.key;
+    /// The lowest `ix` and `iy` of the bucket's tiles.
+    fn origin(&self) -> (u32, u32) {
+        let (k, _, block) = self.key;
         let shift = self.block_bits.min(k);
         let bits = k - shift;
-        let bx = (block >> bits) << shift;
-        let by = (block & ((1u32 << bits) - 1)) << shift;
+        ((block >> bits) << shift, (block & ((1u32 << bits) - 1)) << shift)
+    }
+
+    fn decode_all(&self, data: &[u8]) -> Result<Vec<Piece>> {
+        let (k, face, _) = self.key;
+        let (bx, by) = self.origin();
         let mut out = Vec::with_capacity(data.len() / 32);
         let mut pos = 0;
         while pos < data.len() {
@@ -406,19 +535,21 @@ fn encode(b: &mut Vec<u8>, block_bits: u8, key: (u8, u8, u32, u32), f: &TileFeat
             }
         }
         TileGeom::Polygons(ps) => {
-            const FULL_SQ: [[i32; 2]; 5] = [[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]];
-            if ps.len() == 1 && ps[0].len() == 1 && ps[0][0].as_slice() == FULL_SQ {
-                b.push(3);
-            } else {
-                b.push(2);
-                put_u32(b, ps.len() as u32);
-                for rings in ps {
-                    put_u32(b, rings.len() as u32);
-                    for r in rings {
-                        put_pts(b, r);
-                    }
+            b.push(2);
+            put_u32(b, ps.len() as u32);
+            for rings in ps {
+                put_u32(b, rings.len() as u32);
+                for r in rings {
+                    put_pts(b, r);
                 }
             }
+        }
+        // Within a bucket: up to 256 tiles each way, written less one.
+        TileGeom::Full { nx, ny, m } => {
+            b.push(3);
+            b.push((nx - 1) as u8);
+            b.push((ny - 1) as u8);
+            b.extend_from_slice(&m.to_le_bytes());
         }
     }
 }
@@ -486,7 +617,10 @@ fn decode(d: &[u8], pos: &mut usize, k: u8, face: u8, bx: u32, by: u32) -> Resul
             let n = get_u32(d, pos)?;
             TileGeom::Lines((0..n).map(|_| get_pts(d, pos)).collect::<Result<_>>()?)
         }
-        3 => TileGeom::Polygons(vec![vec![vec![[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]]]]),
+        3 => {
+            let (nx, ny) = (get_u8(d, pos)? as u32 + 1, get_u8(d, pos)? as u32 + 1);
+            TileGeom::Full { nx, ny, m: i32::from_le_bytes(take(d, pos, 4)?.try_into()?) }
+        }
         2 => {
             let n = get_u32(d, pos)?;
             TileGeom::Polygons(

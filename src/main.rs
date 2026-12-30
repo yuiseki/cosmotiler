@@ -42,6 +42,14 @@ enum TileBytes {
     Shared(Arc<[u8]>),
 }
 
+/// An encoded tile, and the ids of the tiles that have the same features.
+struct MadeTile {
+    id: u64,
+    key: tiler::TileKey,
+    data: TileBytes,
+    same: Vec<u64>,
+}
+
 /// Exact canonical key for simple tiles (<= 2 features, <= 16 total vertices) such as full-tile
 /// ocean, land, water, forest, or single-feature tiles. Exact `Eq` prevents any hash-collision
 /// deduplication errors.
@@ -82,6 +90,7 @@ thread_local! {
 fn geom_vertex_count(g: &TileGeom) -> usize {
     match g {
         TileGeom::Point(_) => 1,
+        TileGeom::Full { .. } => 5,
         TileGeom::Points(ps) => ps.len(),
         TileGeom::Lines(ls) => ls.iter().map(|l| l.len()).sum(),
         TileGeom::Polygons(ps) => ps.iter().flat_map(|r| r.iter()).map(|ring| ring.len()).sum(),
@@ -534,19 +543,20 @@ fn run_vector(args: &[String]) -> Result<()> {
     // adds them to the archives as they come (the archives sort tiles when they are finished).
     let t_par = Instant::now();
     let (writers, tiles, features, d_writers_add) = std::thread::scope(|sc| -> Result<_> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<(u64, tiler::TileKey, TileBytes)>, usize)>(2 * rayon::current_num_threads());
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<MadeTile>, usize)>(2 * rayon::current_num_threads());
         let writer = sc.spawn(move || -> Result<_> {
             let mut writers = writers;
             let (mut tiles, mut features, mut d_add) = (0usize, 0usize, Duration::ZERO);
             for (enc, n) in rx {
                 let t_wa = Instant::now();
                 features += n;
-                tiles += enc.len();
-                for (tid, (k, face, ix, iy), data) in enc {
+                for MadeTile { id: tid, key: (k, face, ix, iy), data, same } in enc {
+                    tiles += 1 + same.len();
                     match &data {
                         TileBytes::Shared(arc) => writers.add_shared(face, tid, k, ix, iy, arc.as_ptr() as usize, arc.as_ref())?,
                         TileBytes::Owned(v) => writers.add_with_id(face, tid, k, ix, iy, v.as_slice())?,
                     }
+                    writers.add_same(face, same)?;
                 }
                 d_add += t_wa.elapsed();
             }
@@ -558,7 +568,7 @@ fn run_vector(args: &[String]) -> Result<()> {
         // thread count so concurrent smaller buckets stay within ~128 MB raw (~0.6-1 GB expanded).
         let big_threshold = ((128usize << 20) / rayon::current_num_threads().max(1)).clamp(8 << 20, 32 << 20) as u64;
         let (big, small): (Vec<_>, Vec<_>) = list.iter().copied().partition(|b| b.bytes() >= big_threshold);
-        let process_run = |tx: &std::sync::mpsc::SyncSender<_>, raw: Vec<tiler::Piece>, sorted: bool, par_tiles: bool| -> Result<()> {
+        let process_run = |tx: &std::sync::mpsc::SyncSender<_>, raw: Vec<tiler::Piece>, same: &HashMap<tiler::TileKey, Vec<tiler::TileKey>>, sorted: bool, par_tiles: bool| -> Result<()> {
             let t1 = Instant::now();
             let (mut tiles, tprops) = tiler::group_vec_with_order(raw, &props, Some(schema), sorted, par_tiles);
             ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -661,10 +671,19 @@ fn run_vector(args: &[String]) -> Result<()> {
                 ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 Ok(((tid, key, TileBytes::Owned(gz)), count))
             };
+            let make_tile = |tile: (tiler::TileKey, Vec<tiler::TileFeature>)| -> Result<(MadeTile, usize)> {
+                let like = same.get(&tile.0).map_or(&[][..], Vec::as_slice);
+                let ((id, key, data), count) = encode_tile(tile)?;
+                let row = |z: u8, iy: u32| if mercator { (1u32 << z) - 1 - iy } else { iy };
+                let same = like.iter().map(|&(z, _, ix, iy)| bundle::FaceWriters::tile_id(z, ix, row(z, iy))).collect::<Result<Vec<_>>>()?;
+                tile_cache_hits.fetch_add(same.len() as u64, Ordering::Relaxed);
+                let count = count * (1 + same.len());
+                Ok((MadeTile { id, key, data, same }, count))
+            };
             let enc = if par_tiles {
-                tiles.into_par_iter().map(encode_tile).collect::<Result<Vec<_>>>()?
+                tiles.into_par_iter().map(make_tile).collect::<Result<Vec<_>>>()?
             } else {
-                tiles.into_iter().map(encode_tile).collect::<Result<Vec<_>>>()?
+                tiles.into_iter().map(make_tile).collect::<Result<Vec<_>>>()?
             };
             let n: usize = enc.iter().map(|(_, c)| *c).sum();
             let enc: Vec<_> = enc.into_iter().map(|(t, _)| t).collect();
@@ -678,17 +697,20 @@ fn run_vector(args: &[String]) -> Result<()> {
         // per-run property ID ordering) and schedule all runs in parallel (heaviest first) so all
         // cores stay busy with no batch barrier while each worker only holds one run's decoded props.
         const RUN: usize = 50_000;
-        let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, mut raw: Vec<tiler::Piece>| -> Result<()> {
-            if mercator {
-                if let Some(cb) = clip_bounds {
-                    raw.retain(|(key, _)| WebMercator::tile_in_bounds(*key, cb));
-                    if raw.is_empty() {
-                        return Ok(());
-                    }
-                }
+        // A bucket's tiles within the bounds, those alike once. Overture's runs are counted in
+        // pieces: a bucket that will be split comes whole, for the same runs.
+        let read = |b: &cosmotiler::spill::Bucket| -> Result<cosmotiler::spill::Folded> {
+            let within = clip_bounds.filter(|_| mercator).map(|cb| WebMercator::tile_range(b.key.0, cb));
+            let keep = |(_, _, ix, iy): tiler::TileKey| within.is_none_or(|(ix0, ix1, iy0, iy1)| (ix0..=ix1).contains(&ix) && (iy0..=iy1).contains(&iy));
+            b.read_folded(keep, if is_overture { RUN } else { usize::MAX })
+        };
+        let process_raw = |tx: &std::sync::mpsc::SyncSender<_>, folded: cosmotiler::spill::Folded| -> Result<()> {
+            let (mut raw, same) = (folded.pieces, folded.same);
+            if raw.is_empty() {
+                return Ok(());
             }
             if !is_overture || raw.len() <= RUN {
-                return process_run(tx, raw, false, true);
+                return process_run(tx, raw, &same, false, true);
             }
             raw.par_sort_by_key(|(key, _)| *key);
             let mut runs: Vec<Vec<tiler::Piece>> = Vec::with_capacity(raw.len() / RUN + 1);
@@ -703,20 +725,21 @@ fn run_vector(args: &[String]) -> Result<()> {
                 runs.push(run);
             }
             if runs.len() == 1 {
-                return process_run(tx, runs.pop().unwrap(), true, true);
+                return process_run(tx, runs.pop().unwrap(), &same, true, true);
             }
             runs.sort_unstable_by_key(|r| std::cmp::Reverse(r.len()));
-            runs.into_par_iter().with_max_len(1).try_for_each_with(tx.clone(), |tx, r| process_run(tx, r, true, false))
+            runs.into_par_iter().with_max_len(1).try_for_each_with(tx.clone(), |tx, r| process_run(tx, r, &same, true, false))
         };
         let ns_bread_ref = &ns_bread;
         let made = (|| -> Result<()> {
             if !big.is_empty() {
                 std::thread::scope(|bsc| -> Result<()> {
-                    let (btx, brx) = std::sync::mpsc::sync_channel::<Result<Vec<tiler::Piece>>>(1);
+                    let (btx, brx) = std::sync::mpsc::sync_channel::<Result<cosmotiler::spill::Folded>>(1);
+                    let read = &read;
                     let reader = bsc.spawn(move || {
                         for b in big {
                             let t0 = Instant::now();
-                            let r = b.read();
+                            let r = read(b);
                             ns_bread_ref.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                             if btx.send(r).is_err() {
                                 break;
@@ -732,7 +755,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
             small.par_iter().with_max_len(1).try_for_each_with(tx, |tx, b| {
                 let t0 = Instant::now();
-                let raw = b.read()?;
+                let raw = read(b)?;
                 ns_bread_ref.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 process_raw(tx, raw)
             })
