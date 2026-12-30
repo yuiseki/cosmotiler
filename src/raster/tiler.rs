@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use rayon::prelude::*;
 
 use crate::core::bundle::{BundleSpec, DemEncoding, DemFormat, FaceSummary, FaceWriters, ImageFormat};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::raster::encode::{ImageryEncodeOptions, encode_dem_with_format, encode_imagery_with};
 use crate::core::equaltiles::{self, Spec};
+use crate::raster::hpxd;
 use crate::raster::grid::{DemSource, ImagerySource, LonLatBounds, Resampling};
 
 /// Options for raster tiling (shared between Imagery and DEM).
@@ -581,6 +582,64 @@ pub fn build_dem_with(
     if !xyz {
         crate::core::bundle::write_index_with_spec(out, &faces, &spec, &opts.source)?;
     }
+    Ok(RasterStats { tiles: total_tiles, bytes, faces })
+}
+
+/// The heights of the tiles of an order, as `hpxd` has them.
+type Heights = BTreeMap<(u8, u32, u32), Vec<f32>>;
+
+/// Render an EqualTiles bundle of `hpxd` elevation tiles in `out`, with `index.json`: the orders from
+/// `min_order` up, `gap` apart, each predicted from the one before as a reader decodes it.
+pub fn build_hpxd(proj: &dyn TileProjection, src: &dyn DemSource, hpxd: &hpxd::Options, opts: &RasterOptions, out: &Path, cache_dir: &Path) -> Result<RasterStats> {
+    let (size, min_z, max_z, gap) = (opts.tile_size, opts.min_order, opts.max_order, hpxd.gap);
+    hpxd.check(size)?;
+    ensure!(min_z <= max_z && (max_z - min_z) % gap == 0, "hpxd: orders {gap} apart do not lead from {min_z} to {max_z}");
+    let spec = BundleSpec::hpxd(*hpxd, size, min_z, max_z, &opts.attribution).with_projection(proj).with_equaltiles(opts.equaltiles);
+    let mut writers = FaceWriters::with_spec(out, cache_dir, spec.clone())?;
+
+    // Finer orders are averaged into coarser ones, but coarser tiles come first in the prediction:
+    // the orders kept wait here, from the finest.
+    let mut level: BTreeMap<(u8, u32, u32), Vec<Option<f32>>> = tiles_for_bounds_in(proj, max_z, src.bounds())
+        .into_par_iter()
+        .filter_map(|(face, ix, iy)| Some(((face, ix, iy), render_dem_tile_in(proj, false, src, face, max_z, ix, iy, size, opts.resampling)?)))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect();
+    let mut kept: Vec<(u8, Heights)> = vec![];
+    for z in (min_z..=max_z).rev() {
+        let coarser = if z > min_z { downsample_dem_level(&level, size) } else { BTreeMap::new() };
+        let level = std::mem::replace(&mut level, coarser);
+        if (z - min_z) % gap == 0 {
+            let heights = |t: Vec<Option<f32>>| stored_rows(&t, size, false).iter().map(|h| h.filter(|h| h.is_finite()).unwrap_or(f32::NAN)).collect();
+            kept.push((z, level.into_par_iter().map(|(k, t)| (k, heights(t))).collect()));
+        }
+    }
+
+    let mut decoded = Heights::new();
+    let mut total_tiles = 0;
+    while let Some((z, tiles)) = kept.pop() {
+        let encoded = tiles
+            .into_par_iter()
+            .map(|((face, ix, iy), heights)| {
+                let prediction = decoded.get(&(face, ix >> gap, iy >> gap)).map(|ancestor| {
+                    let sub = (0..gap).fold(0, |s, i| s | (ix >> i & 1 | (iy >> i & 1) << 1) << (2 * i));
+                    hpxd::predict(ancestor, sub, gap, size, hpxd.step_m())
+                });
+                let Some((payload, heights)) = hpxd::encode(&heights, prediction.as_deref(), size, hpxd)? else { return Ok(None) };
+                Ok(Some(((face, ix, iy), hpxd::deflate(&payload)?, heights)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        decoded.clear();
+        for ((face, ix, iy), bytes, heights) in encoded.into_iter().flatten() {
+            writers.add(face, z, ix, iy, &bytes)?;
+            total_tiles += 1;
+            decoded.insert((face, ix, iy), heights);
+        }
+    }
+
+    let faces = writers.finish()?;
+    let bytes = faces.iter().map(|f| f.bytes).sum();
+    crate::core::bundle::write_index_with_spec(out, &faces, &spec, &opts.source)?;
     Ok(RasterStats { tiles: total_tiles, bytes, faces })
 }
 

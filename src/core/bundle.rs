@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use twox_hash::XxHash3_128;
 
 use crate::core::equaltiles::{self, Spec};
+use crate::raster::hpxd;
 
 mod equat;
 
@@ -95,6 +96,8 @@ pub enum TileKind {
     VectorMlt { layers: Vec<String>, extent: u32 },
     Imagery { format: ImageFormat, tile_size: u32 },
     Dem { encoding: DemEncoding, format: DemFormat, tile_size: u32 },
+    /// EqualTiles' own elevation tiles, in every `gap`-th order from `min_order`.
+    Hpxd { options: hpxd::Options, tile_size: u32 },
 }
 
 impl TileKind {
@@ -103,6 +106,7 @@ impl TileKind {
             TileKind::VectorMlt { .. } => "mlt",
             TileKind::Imagery { format, .. } => format.as_str(),
             TileKind::Dem { format, .. } => format.as_str(),
+            TileKind::Hpxd { .. } => "hpxd",
         }
     }
 
@@ -111,13 +115,15 @@ impl TileKind {
             TileKind::VectorMlt { .. } => TileType::Mlt,
             TileKind::Imagery { format, .. } => format.tile_type(),
             TileKind::Dem { format, .. } => format.tile_type(),
+            TileKind::Hpxd { .. } => TileType::Unknown,
         }
     }
 
     pub fn compression(&self) -> Compression {
         match self {
             TileKind::VectorMlt { .. } => Compression::Gzip,
-            TileKind::Imagery { .. } | TileKind::Dem { .. } => Compression::None,
+            // An hpxd tile is compressed, in a way PMTiles has no name for.
+            TileKind::Imagery { .. } | TileKind::Dem { .. } | TileKind::Hpxd { .. } => Compression::None,
         }
     }
 }
@@ -223,6 +229,10 @@ impl BundleSpec {
             authalic: None,
             equaltiles: equaltiles::latest(),
         }
+    }
+
+    pub fn hpxd(options: hpxd::Options, tile_size: u32, min_order: u8, max_order: u8, attribution: impl Into<String>) -> Self {
+        Self { kind: TileKind::Hpxd { options, tile_size }, ..Self::dem(DemEncoding::default(), DemFormat::default(), tile_size, min_order, max_order, attribution) }
     }
 
     pub fn with_bounds(mut self, bounds: [f64; 4]) -> Self {
@@ -486,6 +496,11 @@ impl FaceWriters {
                 if self.xyz.is_none() {
                     meta.insert("healpix".into(), healpix((self.spec.equaltiles.width_key, json!(tile_size))));
                 }
+            }
+            TileKind::Hpxd { options, tile_size } => {
+                meta.insert("type".into(), json!("baselayer"));
+                meta.insert("encoding".into(), json!(options.version.as_str()));
+                meta.insert("healpix".into(), healpix((self.spec.equaltiles.width_key, json!(tile_size))));
             }
         }
         Value::Object(meta)
@@ -772,6 +787,16 @@ fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Val
         TileKind::Dem { encoding, tile_size, .. } => {
             index.insert(spec.equaltiles.width_key.into(), json!(tile_size));
             index.insert("encoding".into(), json!(encoding.as_str()));
+        }
+        // HPXD.md section 4.
+        TileKind::Hpxd { options, tile_size } => {
+            index.insert(spec.equaltiles.width_key.into(), json!(tile_size));
+            index.insert("encoding".into(), json!(options.version.as_str()));
+            index.insert("rootOrder".into(), json!(spec.min_order));
+            index.insert("orderStep".into(), json!(options.gap));
+            index.insert("tol".into(), json!(options.tolerance));
+            let units: Map<_, _> = (spec.min_order..=spec.max_order).step_by(options.gap.into()).map(|k| (k.to_string(), json!(options.step_m()))).collect();
+            index.insert("units".into(), Value::Object(units));
         }
     }
     index.insert(

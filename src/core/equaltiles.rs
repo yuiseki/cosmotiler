@@ -71,7 +71,7 @@ impl Spec {
         match tiles {
             TileKind::VectorMlt { .. } => None,
             TileKind::Imagery { .. } => Some(self.imagery_kind),
-            TileKind::Dem { .. } => Some(self.dem_kind),
+            TileKind::Dem { .. } | TileKind::Hpxd { .. } => Some(self.dem_kind),
         }
     }
     /// The SPEC's name of a reference body's ellipsoid, if it has one.

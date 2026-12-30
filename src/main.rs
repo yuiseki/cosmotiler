@@ -19,7 +19,8 @@ use cosmotiler::core::equaltiles::{self, Spec};
 use cosmotiler::core::projection::{Healpix, HealpixAuthalic, TileProjection, WebMercator};
 use cosmotiler::raster::geotiff::{OverviewTarget, TiledGeoTiff, geotiff_dimensions, read_dem_geotiff_on, read_imagery_file_for_zoom_on, read_imagery_file_on};
 use cosmotiler::raster::grid::{BoxedImageryMosaic, DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
-use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_imagery_with};
+use cosmotiler::raster::hpxd;
+use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_hpxd, build_imagery_with};
 use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::{self as schemas, Schema, TileProps};
 use cosmotiler::vector::spill::Spill;
@@ -122,7 +123,7 @@ fn main() -> Result<()> {
                 "usage:\n  \
                  cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--order-step 1] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--join-features] [--profile]\n  \
                  {}\n  \
-                 cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--body wgs84|grs80|earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]",
+                 cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--body wgs84|grs80|earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 4] [--format webp|png|hpxd] [--encoding terrarium|mapbox|hpxd-v4|hpxd-v3] [--height-step 1] [--tolerance 0] [--order-step 1] [--tile-size 512] [--resampling bilinear|nearest] [--attribution TEXT] [--cache DIR]",
                 imagery_options::USAGE
             );
             Ok(())
@@ -1218,8 +1219,10 @@ fn run_dem(args: &[String]) -> Result<()> {
     let mut pos = vec![];
     // Mapterhorn Terrain-RGB defaults: Terrarium encoding, 512px, lossless WebP.
     let mut opts = RasterOptions { tile_size: 512, ..RasterOptions::default() };
-    let mut encoding = DemEncoding::Terrarium;
-    let mut format = DemFormat::Webp;
+    let mut encoding: Option<String> = None;
+    let mut format = Some(DemFormat::Webp); // None for hpxd.
+    let mut hpxd = hpxd::Options::default();
+    let mut hpxd_only: Option<&str> = None;
     let mut mercator = true;
     let mut latitude: Option<String> = None;
     let mut ellipsoid: Option<String> = None;
@@ -1231,22 +1234,27 @@ fn run_dem(args: &[String]) -> Result<()> {
             "--min-order" | "--min-zoom" => { opts.min_order = args.get(i + 1).context("--min-zoom N")?.parse()?; i += 1; }
             "--max-order" | "--max-zoom" => { opts.max_order = args.get(i + 1).context("--max-zoom N")?.parse()?; i += 1; }
             "--tile-size" => { opts.tile_size = args.get(i + 1).context("--tile-size N")?.parse()?; i += 1; }
-            "--encoding" => {
-                encoding = match args.get(i + 1).context("--encoding terrarium|mapbox")?.as_str() {
-                    "terrarium" | "mapterhorn" => DemEncoding::Terrarium,
-                    "mapbox" => DemEncoding::Mapbox,
-                    other => bail!("unknown --encoding {other:?} (expected terrarium or mapbox)"),
-                };
-                i += 1;
-            }
+            "--encoding" => { encoding = Some(args.get(i + 1).context("--encoding terrarium|mapbox|hpxd-v4|hpxd-v3")?.clone()); i += 1; }
             "--format" => {
-                format = match args.get(i + 1).context("--format webp|png")?.as_str() {
-                    "webp" => DemFormat::Webp,
-                    "png" => DemFormat::Png,
-                    other => bail!("unknown --format {other:?} (expected webp or png)"),
+                format = match args.get(i + 1).context("--format webp|png|hpxd")?.as_str() {
+                    "webp" => Some(DemFormat::Webp),
+                    "png" => Some(DemFormat::Png),
+                    "hpxd" => None,
+                    other => bail!("unknown --format {other:?} (expected webp, png or hpxd)"),
                 };
                 i += 1;
             }
+            "--height-step" => {
+                let m: f64 = args.get(i + 1).context("--height-step METRES")?.parse()?;
+                if !(m > 0.0 && m.log2().fract() == 0.0 && (-4.0..=6.0).contains(&m.log2())) {
+                    bail!("--height-step {m} is not a power of 2 from 0.0625 to 64 (metres)");
+                }
+                hpxd.exponent = m.log2() as i8;
+                hpxd_only = Some("--height-step");
+                i += 1;
+            }
+            "--tolerance" => { hpxd.tolerance = args.get(i + 1).context("--tolerance STEPS (0 to 255)")?.parse()?; hpxd_only = Some("--tolerance"); i += 1; }
+            "--order-step" => { hpxd.gap = args.get(i + 1).context("--order-step 1..4")?.parse()?; hpxd_only = Some("--order-step"); i += 1; }
             "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
             "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
             "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
@@ -1262,7 +1270,7 @@ fn run_dem(args: &[String]) -> Result<()> {
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--body wgs84|grs80|earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 4] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]")
+        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--body wgs84|grs80|earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 4] [--format webp|png|hpxd] [--encoding terrarium|mapbox|hpxd-v4|hpxd-v3] [--height-step 1] [--tolerance 0] [--order-step 1] [--tile-size 512] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]")
     }
     check_tiling(&opts)?;
     if opts.min_order > opts.max_order {
@@ -1270,6 +1278,28 @@ fn run_dem(args: &[String]) -> Result<()> {
     }
     if !mercator && opts.center.is_some() {
         bail!("--center is for Web Mercator (--projection mercator), not EqualTiles");
+    }
+    let encoding = match (format, encoding.as_deref()) {
+        (Some(_), None | Some("terrarium" | "mapterhorn")) => DemEncoding::Terrarium,
+        (Some(_), Some("mapbox")) => DemEncoding::Mapbox,
+        (None, None) => DemEncoding::Terrarium, // Not used.
+        (None, Some(name)) if hpxd::Version::ALL.iter().any(|v| v.as_str() == name) => {
+            hpxd.version = *hpxd::Version::ALL.iter().find(|v| v.as_str() == name).unwrap();
+            DemEncoding::Terrarium
+        }
+        (Some(_), Some(other)) => bail!("--encoding {other:?} is not one of images (terrarium or mapbox; hpxd-v4 and hpxd-v3 go with --format hpxd)"),
+        (None, Some(other)) => bail!("--encoding {other:?} does not go with --format hpxd (expected hpxd-v4 or hpxd-v3)"),
+    };
+    if format.is_none() {
+        if mercator {
+            bail!("--format hpxd is for EqualTiles (--projection healpix), not Web Mercator");
+        }
+        hpxd.check(opts.tile_size)?;
+        if (opts.max_order - opts.min_order) % hpxd.gap != 0 {
+            bail!("--order-step {} does not lead from order {} to order {}", hpxd.gap, opts.min_order, opts.max_order);
+        }
+    } else if let Some(option) = hpxd_only {
+        bail!("{option} is for --format hpxd");
     }
     let out = PathBuf::from(pos.pop().unwrap());
     let inputs: Vec<PathBuf> = pos.into_iter().map(PathBuf::from).collect();
@@ -1296,17 +1326,21 @@ fn run_dem(args: &[String]) -> Result<()> {
     let map = if mercator || latitude.as_deref() == Some("geodetic") { None } else { Some(mapped(ref_body, &inputs)?) };
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), opts.equaltiles, map)?;
     let t2 = Instant::now();
+    let build = |src: &dyn DemSource| match format {
+        Some(format) => build_dem_with(proj, mercator, src, encoding, format, &opts, &out, &cache),
+        None => build_hpxd(proj, src, &hpxd, &opts, &out, &cache),
+    };
     let st = if grids.len() == 1 {
         let src: &dyn DemSource = &grids[0];
-        build_dem_with(proj, mercator, src, encoding, format, &opts, &out, &cache)?
+        build(src)?
     } else {
         let mosaic = DemMosaic::new(grids)?;
-        build_dem_with(proj, mercator, &mosaic, encoding, format, &opts, &out, &cache)?
+        build(&mosaic)?
     };
     eprintln!(
         "dem ({}/{}, {}px, {}): {} faces, {} tiles, {} bytes in {:.2?} {}",
-        encoding.as_str(),
-        format.as_str(),
+        if format.is_none() { hpxd.version.as_str() } else { encoding.as_str() },
+        format.map_or("hpxd", DemFormat::as_str),
         opts.tile_size,
         if mercator { "mercator" } else { "healpix" },
         st.faces.len(),

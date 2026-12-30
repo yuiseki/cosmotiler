@@ -5,4 +5,5 @@ pub mod crs;
 pub mod encode;
 pub mod geotiff;
 pub mod grid;
+pub mod hpxd;
 pub mod tiler;
