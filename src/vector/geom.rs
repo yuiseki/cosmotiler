@@ -398,6 +398,87 @@ pub fn simplify_ring_scaled(pts: &[Pt], s: f64, tol: f64) -> Vec<Pt> {
     out
 }
 
+/// How far down the zooms each point of a line or a ring is kept: simplified once, for all zooms.
+///
+/// Douglas-Peucker parts a line at the point farthest from its chord, whatever the tolerance: the
+/// tolerance only says where it stops. So a point is kept at every tolerance smaller than the
+/// distances of the points parted at on the way to it, itself included; `of` has the smallest of
+/// them (squared, unscaled). Scales are powers of two, so that scaled distances compare as these
+/// do and the result is that of [`simplify_scaled`] or [`simplify_ring_scaled`], to the last bit.
+pub struct Levels {
+    of: Vec<f64>,
+}
+
+impl Levels {
+    /// For a line, at tolerances whose square over the square of their scale is `finest` or more.
+    pub fn of_line(pts: &[Pt], finest: f64) -> Levels {
+        let n = pts.len();
+        if n <= 2 {
+            return Levels { of: vec![f64::INFINITY; n] };
+        }
+        let mut of = vec![-1.0; n];
+        of[0] = f64::INFINITY;
+        of[n - 1] = f64::INFINITY;
+        Self::part(pts, finest, of, vec![(0, n - 1, f64::INFINITY)])
+    }
+
+    /// For a closed ring, as [`Self::of_line`].
+    pub fn of_ring(pts: &[Pt], finest: f64) -> Levels {
+        let n = pts.len();
+        if n <= 4 {
+            return Levels { of: vec![f64::INFINITY; n] };
+        }
+        let mut of = vec![-1.0; n];
+        let (mid, _) = farthest(pts, 0, n - 1, -1.0);
+        let mut parts = vec![(mid, n - 1, f64::INFINITY)];
+        for k in [0, mid, n - 1] {
+            of[k] = f64::INFINITY;
+        }
+        if mid > 1 {
+            let (before, _) = farthest(pts, 0, mid, -1.0);
+            of[before] = f64::INFINITY;
+            parts.extend([(before, mid, f64::INFINITY), (0, before, f64::INFINITY)]);
+        }
+        Self::part(pts, finest, of, parts)
+    }
+
+    fn part(pts: &[Pt], finest: f64, mut of: Vec<f64>, mut parts: Vec<(usize, usize, f64)>) -> Levels {
+        while let Some((i, j, above)) = parts.pop() {
+            let (k, d) = farthest(pts, i, j, finest);
+            if k != 0 {
+                let d = d.min(above);
+                of[k] = d;
+                parts.extend([(i, k, d), (k, j, d)]);
+            }
+        }
+        Levels { of }
+    }
+
+    /// `pts` (those the levels are of) scaled by `s`, a power of two, and simplified with the
+    /// tolerance `tol`.
+    pub fn simplify_into(&self, pts: &[Pt], s: f64, tol: f64, out: &mut Vec<Pt>) {
+        debug_assert_eq!(pts.len(), self.of.len());
+        let min = tol * tol / (s * s);
+        out.clear();
+        out.extend(pts.iter().zip(&self.of).filter(|(_, d)| **d > min).map(|(p, _)| [p[0] * s, p[1] * s]));
+    }
+}
+
+/// The point farthest from the chord between `i` and `j`, and its distance squared, if farther
+/// than `min` (squared); else 0. The first of those as far.
+fn farthest(pts: &[Pt], i: usize, j: usize, min: f64) -> (usize, f64) {
+    let (a, b) = (pts[i], pts[j]);
+    let (mut best, mut bd) = (0, min);
+    for (k, p) in pts[i + 1..j].iter().enumerate() {
+        let d = seg_dist2(*p, a, b);
+        if d > bd {
+            bd = d;
+            best = i + 1 + k;
+        }
+    }
+    (best, bd)
+}
+
 fn seg_dist2(p: Pt, a: Pt, b: Pt) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l2 = dx * dx + dy * dy;

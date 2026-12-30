@@ -47,7 +47,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{FeatureWriter, GeometryType, LayerWriter, PropKind};
 
-use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, Levels, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup, Schema};
@@ -409,6 +409,8 @@ pub fn pieces_of_buffered_into(
     if lo > hi {
         return;
     }
+    // Simplified once for all zooms where there are several, when the first of them needs it.
+    let finest = || (lo..=hi).map(|k| tolerance_px(k) * EXTENT / 256.0 / ((1u64 << k) as f64 * EXTENT)).fold(f64::INFINITY, f64::min).powi(2);
     match &f.geom {
         FaceGeom::Point(p) => {
             for k in lo..=hi {
@@ -429,6 +431,7 @@ pub fn pieces_of_buffered_into(
             let raw = &lines[0];
             let Some(fb) = bbox(raw) else { return };
             let fb_span = (fb.x1 - fb.x0).max(fb.y1 - fb.y0);
+            let mut levels = None;
             for k in lo..=hi {
                 let m = buffer_px(k) * EXTENT / 256.0;
                 let min_length = match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
@@ -439,7 +442,12 @@ pub fn pieces_of_buffered_into(
                 if min_length.is_none() && fb_span * s < 1.0 {
                     continue;
                 }
-                simplify_scaled_into(raw, s, tolerance_px(k) * EXTENT / 256.0, simp_buf);
+                let tolerance = tolerance_px(k) * EXTENT / 256.0;
+                if k == hi && levels.is_none() {
+                    simplify_scaled_into(raw, s, tolerance, simp_buf);
+                } else {
+                    levels.get_or_insert_with(|| Levels::of_line(raw, finest())).simplify_into(raw, s, tolerance, simp_buf);
+                }
                 let Some(b) = bbox(simp_buf) else { continue };
                 match min_length {
                     None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => continue,
@@ -488,6 +496,9 @@ pub fn pieces_of_buffered_into(
             let (outer, holes) = &polys[0];
             let Some(fb) = bbox(outer) else { return };
             let fb_area = (fb.x1 - fb.x0) * (fb.y1 - fb.y0);
+            let mut levels = None;
+            // Each hole with the area of its box.
+            let mut hole_levels: Vec<(f64, Option<Levels>)> = holes.iter().map(|h| (bbox(h).map_or(-1.0, |b| (b.x1 - b.x0) * (b.y1 - b.y0)), None)).collect();
             for k in lo..=hi {
                 let s = (1u64 << k) as f64 * EXTENT;
                 let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
@@ -495,7 +506,14 @@ pub fn pieces_of_buffered_into(
                     continue;
                 }
                 let tolerance = tolerance_px(k) * EXTENT / 256.0;
-                simplify_ring_scaled_into(outer, s, tolerance, simp_buf);
+                let simplify = |ring: &[Pt], levels: &mut Option<Levels>, out: &mut Vec<Pt>| {
+                    if k == hi && levels.is_none() {
+                        simplify_ring_scaled_into(ring, s, tolerance, out);
+                    } else {
+                        levels.get_or_insert_with(|| Levels::of_ring(ring, finest())).simplify_into(ring, s, tolerance, out);
+                    }
+                };
+                simplify(outer, &mut levels, simp_buf);
                 if simp_buf.len() < 4 {
                     continue;
                 }
@@ -507,12 +525,13 @@ pub fn pieces_of_buffered_into(
                 let mut hs: Vec<Vec<Pt>> = Vec::new();
                 let mut hs_area = 0.0f64;
                 let mut all_holes_neg = true;
-                for h in holes {
-                    let Some(hfb) = bbox(h) else { continue };
-                    if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
+                for (h, (box_area, levels)) in holes.iter().zip(&mut hole_levels) {
+                    // (Below 0: no points.)
+                    if *box_area < 0.0 || *box_area * s * s < min_area {
                         continue;
                     }
-                    let sh = simplify_ring_scaled(h, s, tolerance);
+                    let mut sh = vec![];
+                    simplify(h, levels, &mut sh);
                     if sh.len() < 4 {
                         continue;
                     }
@@ -614,6 +633,8 @@ pub fn pieces_of_buffered_into(
             }
         }
         _ => {
+            let line = matches!(f.geom, FaceGeom::Lines(_));
+            let mut levels: Vec<Option<Levels>> = vec![];
             for k in lo..=hi {
                 let buffer = buffer_px(k) * EXTENT / 256.0;
                 let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
@@ -621,7 +642,20 @@ pub fn pieces_of_buffered_into(
                     Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
                     None => None,
                 };
-                for (key, geom) in cut_simplified(f, k, min_area, min_length, buffer, tolerance_px(k) * EXTENT / 256.0) {
+                let (s, tolerance) = ((1u64 << k) as f64 * EXTENT, tolerance_px(k) * EXTENT / 256.0);
+                let simplify = |i: usize, pts: &[Pt]| {
+                    if levels.len() <= i {
+                        levels.resize_with(i + 1, || None);
+                    }
+                    let mut out = vec![];
+                    match (&mut levels[i], line) {
+                        (None, true) if k == hi => simplify_scaled_into(pts, s, tolerance, &mut out),
+                        (None, false) if k == hi => simplify_ring_scaled_into(pts, s, tolerance, &mut out),
+                        (levels, _) => levels.get_or_insert_with(|| if line { Levels::of_line(pts, finest()) } else { Levels::of_ring(pts, finest()) }).simplify_into(pts, s, tolerance, &mut out),
+                    }
+                    out
+                };
+                for (key, geom) in cut_simplified_by(f, k, min_area, min_length, buffer, simplify) {
                     out.push((key, TileFeature { layer: f.layer, props: f.props, geom }));
                 }
             }
@@ -950,6 +984,13 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
 
 /// [`cut_buffered`], simplified with a tolerance of `tolerance` units of the 4096 grid.
 pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>, m: f64, tolerance: f64) -> Vec<(TileKey, TileGeom)> {
+    let s = (1u64 << k) as f64 * EXTENT;
+    cut_simplified_by(f, k, min_area, min_length, m, |_, pts| if matches!(f.geom, FaceGeom::Lines(_)) { simplify_scaled(pts, s, tolerance) } else { simplify_ring_scaled(pts, s, tolerance) })
+}
+
+/// [`cut_simplified`], where `simplify` scales and simplifies each line or ring, given with its
+/// number among those of the feature (a polygon's outer ring, its holes, the next polygon's).
+fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>, m: f64, mut simplify: impl FnMut(usize, &[Pt]) -> Vec<Pt>) -> Vec<(TileKey, TileGeom)> {
     let n = (1u64 << k) as f64;
     let s = n * EXTENT; // face units to pixels of Norder k
     let px = |p: &Pt| [p[0] * s, p[1] * s];
@@ -973,7 +1014,7 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                 if min_length.is_none() && (fb.x1 - fb.x0).max(fb.y1 - fb.y0) * s < 1.0 {
                     return out;
                 }
-                let l = simplify_scaled(raw, s, tolerance);
+                let l = simplify(0, raw);
                 let Some(b) = bbox(&l) else { return out };
                 match min_length {
                     None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => return out,
@@ -1010,12 +1051,12 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                 return out;
             }
             let mut per: BTreeMap<(u32, u32), Vec<Vec<[i32; 2]>>> = BTreeMap::new();
-            for raw in lines {
+            for (i, raw) in lines.iter().enumerate() {
                 let Some(fb) = bbox(raw) else { continue };
                 if min_length.is_none() && (fb.x1 - fb.x0).max(fb.y1 - fb.y0) * s < 1.0 {
                     continue;
                 }
-                let l = simplify_scaled(raw, s, tolerance);
+                let l = simplify(i, raw);
                 let Some(b) = bbox(&l) else { continue };
                 match min_length {
                     None if (b.x1 - b.x0).max(b.y1 - b.y0) < 1.0 => continue,
@@ -1057,7 +1098,7 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                 if (fb.x1 - fb.x0) * (fb.y1 - fb.y0) * s * s < min_area {
                     return out;
                 }
-                let o = simplify_ring_scaled(outer, s, tolerance);
+                let o = simplify(0, outer);
                 if o.len() < 4 {
                     return out;
                 }
@@ -1068,12 +1109,12 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                 let mut hs: Vec<Vec<Pt>> = Vec::new();
                 let mut hs_area = 0.0f64;
                 let mut all_holes_neg = true;
-                for h in holes {
+                for (i, h) in holes.iter().enumerate() {
                     let Some(hfb) = bbox(h) else { continue };
                     if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
                         continue;
                     }
-                    let sh = simplify_ring_scaled(h, s, tolerance);
+                    let sh = simplify(1 + i, h);
                     if sh.len() < 4 {
                         continue;
                     }
@@ -1117,12 +1158,15 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                 return out;
             }
             let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
+            let mut next = 0;
             for (outer, holes) in polys {
+                let at = next;
+                next += 1 + holes.len();
                 let Some(fb) = bbox(outer) else { continue };
                 if (fb.x1 - fb.x0) * (fb.y1 - fb.y0) * s * s < min_area {
                     continue;
                 }
-                let o = simplify_ring_scaled(outer, s, tolerance);
+                let o = simplify(at, outer);
                 if o.len() < 4 {
                     continue;
                 }
@@ -1133,12 +1177,12 @@ pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<
                 let mut hs: Vec<Vec<Pt>> = Vec::new();
                 let mut hs_area = 0.0f64;
                 let mut all_holes_neg = true;
-                for h in holes {
+                for (i, h) in holes.iter().enumerate() {
                     let Some(hfb) = bbox(h) else { continue };
                     if (hfb.x1 - hfb.x0) * (hfb.y1 - hfb.y0) * s * s < min_area {
                         continue;
                     }
-                    let sh = simplify_ring_scaled(h, s, tolerance);
+                    let sh = simplify(at + 1 + i, h);
                     if sh.len() < 4 {
                         continue;
                     }

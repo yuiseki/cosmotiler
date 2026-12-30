@@ -1213,75 +1213,74 @@ pub fn read_schema_with_ocean(
     );
 
     // Relations, streamed back from disk in bounded chunks so assembled geometries do not
-    // accumulate in RAM on planet builds. Spilling overlaps on a dedicated thread so
-    // `late_assemble` + `late_cut` never block on `intern_and_spill`.
-    const REL_CHUNK: usize = 4096;
+    // accumulate in RAM on planet builds: a few hundred at a time are assembled and cut, and none
+    // waits for the largest of them. Spilling overlaps on a dedicated thread.
+    const REL_CHUNK: usize = 1 << 16;
+    const RELS: usize = 64;
     let mut interner = std::thread::scope(|sc| -> Result<PropsInterner> {
-        let (ltx, lrx) = sync_channel::<Vec<BlockOut>>(2);
+        let threads = rayon::current_num_threads().max(1);
+        let (ltx, lrx) = sync_channel::<BlockOut>(threads);
         let spill_to = &mut *out;
         let mut interner = interner;
         let late_spill_h = sc.spawn(move || -> Result<PropsInterner> {
-            for outs in lrx {
-                for o in outs {
-                    intern_and_spill(&mut interner, o.pieces, o.props, spill_to)?;
-                }
+            for o in lrx {
+                intern_and_spill(&mut interner, o.pieces, o.props, spill_to)?;
             }
             Ok(interner)
         });
         let mut ltx = Some(ltx);
         let mut late_spill_h = Some(late_spill_h);
         let res = rel_store.read_chunks(REL_CHUNK, |chunk| {
-            let t_la = Instant::now();
-            let assembled: Vec<Option<Vec<Feature>>> = chunk
-                .par_iter()
-                .map(|r| {
-                    // As Planetiler: the rings that close, of the member ways in the file whatever
-                    // their roles, nested by what holds what.
-                    let ways = r.outer.iter().chain(&r.inner).filter_map(|&id| members.get(id)).collect();
-                    let polys: Vec<Polygon> = group_rings(assemble_closed(ways));
-                    // No outer ring that closes (none of its ways in the file, say): nothing to draw.
-                    if polys.is_empty() {
-                        return None;
-                    }
-                    let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
-                    let (area, world, bbox) = if schema.measures_area() { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) } else { (0.0, 0.0, 0.0) };
-                    let made = schema.relation(&t, Shape { area_world: world, bbox_world: bbox, at: polys[0].0.first().copied(), id: r.id, ..Shape::polygon(area) });
-                    let mut fs = Vec::with_capacity(made.len());
-                    draw_into(schema, r.id, made, &polys[0].0, &polys, &mut fs);
-                    Some(fs)
-                })
-                .collect();
-            let mut batch_feats = Vec::with_capacity(assembled.len());
-            for f in assembled {
-                match f {
-                    Some(feats) => batch_feats.extend(feats),
-                    None => stats.broken_relations += 1,
+            let assemble = |r: &Relation, fs: &mut Vec<Feature>| -> bool {
+                // As Planetiler: the rings that close, of the member ways in the file whatever
+                // their roles, nested by what holds what.
+                let ways = r.outer.iter().chain(&r.inner).filter_map(|&id| members.get(id)).collect();
+                let polys: Vec<Polygon> = group_rings(assemble_closed(ways));
+                // No outer ring that closes (none of its ways in the file, say): nothing to draw.
+                if polys.is_empty() {
+                    return false;
                 }
-            }
-            stats.timings.late_assemble += t_la.elapsed();
-
-            let t_lc = Instant::now();
-            let outs: Vec<BlockOut> = batch_feats
-                .par_chunks(64)
-                .map(|fs| {
-                    let mut o = BlockOut::default();
-                    cut_features(schema, proj, fs, min, max, &mut o);
-                    o
-                })
-                .collect();
-            stats.timings.late_cut += t_lc.elapsed();
-
-            let t_ls = Instant::now();
-            for o in &outs {
+                let t: Vec<(&str, &str)> = r.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
+                let (area, world, bbox) = if schema.measures_area() { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) } else { (0.0, 0.0, 0.0) };
+                let made = schema.relation(&t, Shape { area_world: world, bbox_world: bbox, at: polys[0].0.first().copied(), id: r.id, ..Shape::polygon(area) });
+                draw_into(schema, r.id, made, &polys[0].0, &polys, fs);
+                true
+            };
+            let t = Instant::now();
+            let ns = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+            let mut d_spill = Duration::ZERO;
+            let rels: Vec<&[Relation]> = chunk.chunks(RELS).collect();
+            let work = |i: usize| {
+                let t_a = Instant::now();
+                let (mut o, mut fs) = (BlockOut::default(), vec![]);
+                let broken = rels[i].iter().filter(|r| !assemble(r, &mut fs)).count() as u64;
+                let t_c = Instant::now();
+                cut_features(schema, proj, &fs, min, max, &mut o);
+                for (ns, d) in ns.iter().zip([t_c - t_a, t_c.elapsed()]) {
+                    ns.fetch_add(d.as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                (o, broken)
+            };
+            crate::core::ordered::ordered(rels.len(), 4 * threads, work, |(o, broken)| {
+                let t_ls = Instant::now();
                 stats.across_faces += o.across_faces;
-            }
-            if ltx.as_ref().unwrap().send(outs).is_err() {
-                return Err(match joined(late_spill_h.take().unwrap()) {
-                    Err(e) => e,
-                    Ok(_) => anyhow::anyhow!("the late spill thread stopped"),
-                });
-            }
-            stats.timings.late_spill += t_ls.elapsed();
+                stats.broken_relations += broken;
+                if ltx.as_ref().unwrap().send(o).is_err() {
+                    return Err(match joined(late_spill_h.take().unwrap()) {
+                        Err(e) => e,
+                        Ok(_) => anyhow::anyhow!("the late spill thread stopped"),
+                    });
+                }
+                d_spill += t_ls.elapsed();
+                Ok(())
+            })?;
+            // Both are done at once: the time that passed, shared as the threads' was.
+            let [a, c] = ns.map(|n| n.into_inner() as f64);
+            let wall = t.elapsed().saturating_sub(d_spill);
+            let assembling = wall.mul_f64(if a > 0.0 { a / (a + c) } else { 0.0 });
+            stats.timings.late_assemble += assembling;
+            stats.timings.late_cut += wall - assembling;
+            stats.timings.late_spill += d_spill;
             Ok(())
         });
         let t_ls = Instant::now();
@@ -1386,42 +1385,38 @@ pub fn read_schema_with_ocean(
         let spilled_before = stats.timings.late_spill;
         let chunks: Vec<&[Feature]> = coast_feats.chunks(4).collect();
         // Overlap `cut_features` with `intern_and_spill` on a dedicated spill thread with a tight
-        // channel bound (1 batch of `n_threads * 4` features) so land/ocean pieces stay in RAM cap.
+        // channel bound so land/ocean pieces stay in RAM cap. The sea's polygons differ in size a
+        // thousandfold: no thread waits for the others' to be done.
         interner = std::thread::scope(|sc| -> Result<PropsInterner> {
-            let (ctx, crx) = sync_channel::<Vec<BlockOut>>(1);
+            let threads = rayon::current_num_threads().max(1);
+            let (ctx, crx) = sync_channel::<BlockOut>(threads);
             let spill_to = &mut *out;
             let mut interner = interner;
             let spill_h = sc.spawn(move || -> Result<PropsInterner> {
-                for outs in crx {
-                    for o in outs {
-                        intern_and_spill(&mut interner, o.pieces, o.props, spill_to)?;
-                    }
+                for o in crx {
+                    intern_and_spill(&mut interner, o.pieces, o.props, spill_to)?;
                 }
                 Ok(interner)
             });
             let mut ctx = Some(ctx);
             let mut spill_h = Some(spill_h);
-            for batch in chunks.chunks(rayon::current_num_threads().max(1)) {
-                let outs: Vec<BlockOut> = batch
-                    .par_iter()
-                    .map(|fs| {
-                        let mut o = BlockOut::default();
-                        cut_features_within(schema, proj, fs, min, max, tiles.map(|b| [b.x0, b.y0, b.x1, b.y1]), &mut o);
-                        o
-                    })
-                    .collect();
+            let cut = |i: usize| {
+                let mut o = BlockOut::default();
+                cut_features_within(schema, proj, chunks[i], min, max, tiles.map(|b| [b.x0, b.y0, b.x1, b.y1]), &mut o);
+                o
+            };
+            crate::core::ordered::ordered(chunks.len(), 4 * threads, cut, |o| {
                 let t_ls = Instant::now();
-                for o in &outs {
-                    stats.across_faces += o.across_faces;
-                }
-                if ctx.as_ref().unwrap().send(outs).is_err() {
+                stats.across_faces += o.across_faces;
+                if ctx.as_ref().unwrap().send(o).is_err() {
                     return Err(match joined(spill_h.take().unwrap()) {
                         Err(e) => e,
                         Ok(_) => anyhow::anyhow!("the coast spill thread stopped"),
                     });
                 }
                 stats.timings.late_spill += t_ls.elapsed();
-            }
+                Ok(())
+            })?;
             let t_ls = Instant::now();
             drop(ctx.take());
             let interner = match spill_h.take() {

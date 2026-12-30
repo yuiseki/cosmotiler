@@ -118,3 +118,44 @@ fn a_ring_simplified_away_is_still_a_triangle() {
         assert_eq!(simplify_ring_scaled(&ring, 2.0, 0.1), vec![[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0], [0.0, 0.0]], "{n}");
     }
 }
+
+/// Simplified once for all zooms or at each on its own: the same points, to the last bit.
+#[test]
+fn levels_keep_what_each_zoom_simplified_alone_keeps() {
+    let mut x = 1u64;
+    let mut random = move || {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for n in [0usize, 1, 2, 3, 4, 5, 8, 40, 64, 65, 300, 3000] {
+        for case in 0..12 {
+            // A walk whose steps are of all sizes; some points repeated, some on a grid (ties).
+            let mut p = [0.3 + random() * 0.4, 0.3 + random() * 0.4];
+            let mut pts: Vec<[f64; 2]> = vec![];
+            while pts.len() < n {
+                let step = 0.5f64.powf(6.0 + random() * 20.0);
+                p = [p[0] + (random() - 0.5) * step, p[1] + (random() - 0.5) * step];
+                if case % 3 == 1 {
+                    p = [(p[0] * 65536.0).round() / 65536.0, (p[1] * 65536.0).round() / 65536.0];
+                }
+                pts.push(p);
+                if case % 3 == 2 && pts.len() < n && random() < 0.2 {
+                    pts.push(p);
+                }
+            }
+            let mut ring = pts.clone();
+            ring.extend(pts.first());
+            // Tolerances that differ by zoom, 0 among them, not always smaller for a larger zoom.
+            let zooms: Vec<(f64, f64)> = (0..=15).map(|z| ((1u64 << z) as f64 * 4096.0, [1.6, 0.0, 16.0, 6.4][if case < 6 { (z == 15) as usize } else { (z * 7 % 4) as usize }])).collect();
+            let finest = zooms.iter().map(|&(s, tol)| tol * tol / (s * s)).fold(f64::INFINITY, f64::min);
+            let (line_levels, ring_levels) = (Levels::of_line(&pts, finest), Levels::of_ring(&ring, finest));
+            let mut got = vec![];
+            for (s, tol) in zooms {
+                line_levels.simplify_into(&pts, s, tol, &mut got);
+                assert_eq!(got, simplify_scaled(&pts, s, tol), "line of {n}, case {case}, scale {s}");
+                ring_levels.simplify_into(&ring, s, tol, &mut got);
+                assert_eq!(got, simplify_ring_scaled(&ring, s, tol), "ring of {n}, case {case}, scale {s}");
+            }
+        }
+    }
+}
