@@ -6,7 +6,7 @@ Vector tiles are made not only from **OpenStreetMap** but also from **[Overture 
 
 - **Vector (MLT)**: OpenStreetMap `.osm.pbf`, Overture Maps GeoParquet, and GeoJSON / GeoJSONSeq → MLT + gzip PMTiles (`shortbread`, `openmaptiles`, `protomaps`, `equaltiles`, `overture`)
 - **Imagery**: Geographic / planetographic and projected Equirectangular GeoTIFFs (single file or mosaic; U8 / U16 / Float32 gray or RGB with opacity, internal masks, palettes, YCbCr JPEG, bands stored together or apart) on any `ReferenceBody` → PNG / WebP / JPEG PMTiles
-- **DEM**: Single-band GeoTIFFs on any `ReferenceBody` → **[Mapterhorn](https://mapterhorn.com/)-compatible Terrain-RGB lossless WebP (Terrarium, 512×512 default)** PMTiles (PNG and Mapbox Terrain-RGB also supported)
+- **DEM**: Single-band GeoTIFFs on any `ReferenceBody` → **[Mapterhorn](https://mapterhorn.com/)-compatible Terrain-RGB lossless WebP (Terrarium, 512×512 default)** PMTiles (PNG and Mapbox Terrain-RGB also supported), or EqualTiles' own `hpxd` elevation tiles
 
 | Earth (NASA Blue Marble 500m, WebP) | Moon (NASA LRO LROC WAC 400m, WebP) | Mars (ESA/DLR HRSC Color, WebP) |
 |---|---|---|
@@ -164,9 +164,9 @@ On 8 threads unless noted:
 | Superior (EqualTiles z4-12) | 24.6M / 1.1M | 222,896 | 168 MB | 7.64 s | 2.1 GB |
 | Kanto (EqualTiles z4-12) | 63M / 10M | 20,488 | 133 MB | 19 s | 3.2 GB |
 | Japan (Web Mercator, EqualTiles z4-12) | 305M / 44M | 11,070 | 417 MB | 42 s | 8.0 GB peak RSS (~2.4 GB anon) |
-| Japan (HEALPix, EqualTiles G z4-12) | 305M / 44M | 219,199 | 896 MB | 48 s | 5.6 GB peak RSS (~1.5 GB anon) |
+| Japan (HEALPix by geodetic latitude, EqualTiles z4-12) | 305M / 44M | 219,199 | 896 MB | 48 s | 5.6 GB peak RSS (~1.5 GB anon) |
 | US (Web Mercator, EqualTiles z4-12, 16t) | 1.62B / 164M | 281,475 | 2.8 GB | 5 min 34 s | 13.4 GB peak RSS (runs in 16 GB) |
-| Planet (HEALPix, EqualTiles G z4-12, 16t) | 10.8B / 1.21B | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (runs in 40 GB) |
+| Planet (HEALPix by geodetic latitude, EqualTiles z4-12, 16t) | 10.8B / 1.21B | 45,246,524 | 47 GB | 2 h 13 min 51 s | 32.8 GB peak RSS (runs in 40 GB) |
 
 </details>
 
@@ -191,7 +191,7 @@ cargo build --release
 ./target/release/cosmotiler vector overture:latest out/monaco.pmtiles --schema protomaps --download --bounds 7.40,43.72,7.45,43.76 --min-zoom 0 --max-zoom 15
 
 # Vector (HEALPix multi-face bundle)
-./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
+./target/release/cosmotiler vector monaco.osm.pbf out/monaco --projection healpix [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
 
 # Vector (one .equat archive, with no intermediate face PMTiles)
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.equat --projection healpix [--ellipsoid wgs84|grs80] [--min-zoom 4] [--max-zoom 14]
@@ -199,18 +199,19 @@ cargo build --release
 ./target/release/cosmotiler vector monaco.osm.pbf out/monaco.equat --projection healpix --min-zoom 0 --max-zoom 10 --order-step 2
 
 # Imagery (single or multi-file GeoTIFF mosaic: Geographic, Equirectangular, EPSG:3857, UTM and other Transverse Mercator, or Polar Stereographic)
-./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--min-zoom 0] [--max-zoom 6] [--format webp|png|jpg] [--quality 85] [--webp-method 4] [--lossless] [--center lon,lat[,zoom]] [--spill-memory 512M]
+./target/release/cosmotiler imagery earth_*.tif out/earth.pmtiles [--min-zoom 0] [--max-zoom 6] [--format webp|png|jpg] [--quality 85] [--webp-method 4] [--lossless] [--center lon,lat[,zoom]] [--spill-memory 512M]
 ./target/release/cosmotiler imagery WAC_HAPKE_3BAND_*.TIF out/moon.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 ./target/release/cosmotiler imagery hrsc_globalmosaic.rgb.tif out/mars.pmtiles --min-zoom 0 --max-zoom 6 --format webp
 # What this build of imagery can do (options and their ranges, formats, resampling, inputs) as JSON, for programs that call it
 ./target/release/cosmotiler imagery --capabilities-json
-# EqualTiles (experimental): HEALPix cut by authalic latitude on WGS84 (a directory of faces and index.json)
-./target/release/cosmotiler imagery earth_*.tif out/earth-a --projection healpix --min-zoom 0 --max-zoom 6 --format webp
+# EqualTiles (experimental): a directory of HEALPix faces and index.json
+./target/release/cosmotiler imagery earth_*.tif out/earth --projection healpix --min-zoom 0 --max-zoom 6 --format webp
 
 # DEM (Mapterhorn-compatible Terrarium lossless WebP, 512x512 default)
-./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--body wgs84|grs80|earth|moon|mars] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512]
-# EqualTiles on GRS80 (experimental)
-./target/release/cosmotiler dem srtm.tif out/dem-a --projection healpix --ellipsoid grs80 --min-zoom 0 --max-zoom 6
+./target/release/cosmotiler dem srtm.tif out/dem.pmtiles [--body earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 6] [--encoding terrarium|mapbox] [--format webp|png] [--tile-size 512]
+# EqualTiles (experimental), as Terrarium images, or as hpxd: heights in steps of 1 m, every second order
+./target/release/cosmotiler dem srtm.tif out/dem --projection healpix --min-zoom 0 --max-zoom 6
+./target/release/cosmotiler dem srtm.tif out/dem-hpxd --projection healpix --format hpxd --order-step 2 --min-zoom 0 --max-zoom 6
 ```
 
 <details>
@@ -229,6 +230,7 @@ cargo build --release
 - **`--water-polygons FILE.parquet|none`**: Takes the sea from water polygons (Planetiler's `water_polygons.parquet`, made from the whole planet's coastlines) instead of from the extract's coastlines, which cannot say where the sea ends: land beyond an extract but within its header's bounds has no coastline in the file and would be filled with sea. Only row groups that meet the bounds are read (0.07 s for Japan, 1.5 s for the planet).
 - **`--lake-centerlines FILE.parquet|none`**: OpenMapTiles only. Labels large lakes and bays along their centerlines (Planetiler's `lake_centerline.parquet`, joined to the waters by their OpenStreetMap id) in `water_name`: a line where the lake is long enough for its name, and the point only below the zoom the line starts at. Without it every water has a point. Only row groups that meet the bounds are read (about 10 ms for Japan).
 - **`--join-features`**: Writes the features of a layer with the same attributes in a tile as one. By default only those are merged that the Planetiler profile a schema follows merges, so that a building or a field can be picked out where it can be in Planetiler's tiles; the `equaltiles` schema always joins them.
+- **EqualTiles** (`--projection healpix`): `--equaltiles-spec`, `--ellipsoid`, `--latitude`, and for `dem --format hpxd` `--encoding`, `--height-step`, `--tolerance` and `--order-step` are described under [EqualTiles](#equaltiles).
 - **`--mlt-profile fast|web`**: Defaults to `fast` (FastEncoding); gzipped output is virtually identical in size and faster to encode.
 
 </details>
@@ -260,15 +262,36 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 ### Projections (`src/core/projection.rs`)
 
 - **`WebMercator`** (default, `--projection mercator`): Single face (`z/x/y` XYZ archive, latitude clamped to ±85.0511°, antimeridian cutting), writing one `.pmtiles` file.
-- **EqualTiles** (`--projection healpix [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80]`, experimental): 12 equal-area HEALPix faces (`level = Norder`), writing `face{f}.pmtiles` + `index.json` following the [EqualTiles](https://equaltiles.org) `SPEC.md`, which may change from week to week. Cosmotiler follows its revision of 2026-12-20 ([e20f792](https://github.com/kenjiyoshidahome2026-bit/equaltiles/commit/e20f792)).
-  - By default (`HealpixAuthalic`, "EqualTiles A") tiles are cut by **authalic latitude** on WGS84 (`--ellipsoid grs80` for GRS80), so that a level's tiles have equal areas on the ellipsoid and not only on the sphere. Features stay in geodetic longitude and latitude; the authalic latitude (up to 0.128° below geodetic) only places tile edges and coordinates inside tiles. `index.json` and each face's `healpix` metadata say `"lat": "authalic"` and `"ellipsoid": "WGS84"` (or `"GRS80"`), as `SPEC.md` section 7 names them. GRS80 and WGS84 give the same tile edges within 0.1 mm.
-  - `--latitude geodetic` (`Healpix`, "EqualTiles G") cuts by geodetic latitude, as bundles made before 2026-12-08 are, and writes neither key, which `SPEC.md` reads as geodetic. Maps of other bodies (`--body moon|mars`, or a GeoTIFF whose ellipsoid is not the Earth's) are cut by their own latitude this way, and refuse `--latitude authalic`.
-  - [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles) (24e2fcc) reads every bundle as geodetic, so it draws EqualTiles A up to about 14 km off; use `--latitude geodetic` to view bundles there until it reads `lat`.
-- HEALPix tiles have no buffer: `SPEC.md` section 5 cuts geometry exactly at the tile edge. A schema's buffer around tiles (Shortbread's, OpenMapTiles' and Protomaps') applies to Web Mercator only.
+- **EqualTiles** (`--projection healpix`, experimental): 12 equal-area HEALPix faces (`level = Norder`), described next.
+
+### EqualTiles
+
+`--projection healpix` writes a directory with `face{f}.pmtiles` and `index.json`, or with vector tiles one `.equat` file, following the [EqualTiles](https://equaltiles.org) `SPEC.md`. That is a draft that changes from week to week; Cosmotiler follows its revision of 2026-12-28 ([229c529](https://github.com/kenjiyoshidahome2026-bit/equaltiles/commit/229c529)). Vector tiles, images and `hpxd` elevation have been opened with that revision's own reader, and their coordinates and heights compared with the source.
+
+- **Revisions**: What the SPEC names (the `kind` of a bundle, the key of a tile's width, the ellipsoids) is one table with a row per revision, [`equaltiles.rs`](src/core/equaltiles.rs). `--equaltiles-spec 2026-12-20` names things as Cosmotiler did before; the default is `latest`.
+- **Latitude**: Tiles are cut by authalic latitude, so that a level's tiles have equal areas on the ellipsoid and not only on the sphere. Features stay in geodetic longitude and latitude: the authalic latitude (up to 0.128° below geodetic on the Earth) only places tile edges and coordinates inside tiles.
+- **Ellipsoid**: WGS84 for the Earth, or GRS80 with `--ellipsoid grs80` (the same tile edges within 0.1 mm). Images and elevation of the Moon, Mercury, Venus and Mars are cut on their own, found from the ellipsoid the GeoTIFF names, or else `--body`. Maps of two bodies are refused as one bundle.
+- **Planetocentric maps**: A GeoTIFF of Mars on a sphere, as many are, is taken to be in planetocentric latitude and converted; read as planetodetic it would be up to 0.34° (20 km) off.
+- **Not EqualTiles**: `--latitude geodetic` cuts by the latitude as given, as bundles made before 2026-12-08 are, and writes no `lat`. So are maps of bodies the SPEC has no name for. The SPEC tells its readers to refuse such bundles.
+- **No buffer**: Geometry is cut exactly at the tile edge. A schema's buffer around tiles (Shortbread's, OpenMapTiles' and Protomaps') applies to Web Mercator only.
+- **Rows of images and elevation** go from south to north. Cosmotiler wrote them the other way until 2026-12-30: make bundles from before that again.
+
+Elevation is written as Terrarium or Mapbox images, or with `dem --format hpxd` as EqualTiles' own tiles ([`HPXD.md`](https://github.com/kenjiyoshidahome2026-bit/equaltiles/blob/main/HPXD.md)), which hold heights as differences from a coarser tile. The `elevation()` of the EqualTiles readers needs those.
+
+| Option of `--format hpxd` | Meaning | Default |
+|---|---|---|
+| `--encoding hpxd-v4\|hpxd-v3` | Version 4 (range coder) or 3 (varints) | `hpxd-v4` |
+| `--height-step METRES` | The step heights are rounded to, a power of 2 from 0.0625 to 64 | 1 |
+| `--tolerance STEPS` | How many steps a height may be off besides | 0 |
+| `--order-step 1..4` | Keep every order, or every 2nd to 4th | 1 |
+
+On the Moon (LOLA at about 1 km, Norder 0-2, 512 px) a bundle took 62 MB in steps of 1 m, 134 MB in steps of 1/16 m, and 191 MB as Terrarium WebP, which has steps of 1/256 m.
+
+In MapLibre GL JS, [maplibre-gl-equaltiles](https://github.com/yuiseki/maplibre-gl-equaltiles) draws vector bundles of the Earth, cut by either latitude.
 
 ### Reference Bodies (`src/core/body.rs`)
 
-- Earth (`Wgs84`, and `Grs80`: a = 6,378,137 m, 1/f = 298.257222101, the ellipsoid of JGD2011, ETRS89, NAD83 and GDA2020) is not a hardcoded primitive; it implements `ReferenceBody` (with geodetic, planetocentric and authalic latitudes) alongside `Moon` (IAU 2015 sphere, R = 1,737,400 m), `Mars` (IAU 2015 ellipsoid, a = 3,396,190 m, b = 3,376,200 m), and `CustomBody`.
+- Earth (`Wgs84`, and `Grs80`: a = 6,378,137 m, 1/f = 298.257222101, the ellipsoid of JGD2011, ETRS89, NAD83 and GDA2020) is not a hardcoded primitive; it implements `ReferenceBody` (with geodetic, planetocentric and authalic latitudes) alongside `Moon` (IAU 2015 sphere, R = 1,737,400 m), `Mercury` (sphere, R = 2,439,400 m), `Venus` (sphere, R = 6,051,800 m), `Mars` (IAU 2015 ellipsoid, a = 3,396,190 m, b = 3,376,200 m), and `CustomBody`.
 - Projected Equirectangular GeoTIFFs automatically construct a `CustomBody` from embedded GeoKeys (`GeogSemiMajorAxisGeoKey`, `GeogSemiMinorAxisGeoKey`, `GeogInvFlatteningGeoKey`), falling back to `--body` only when absent.
 
 ## Architecture & Internals
@@ -276,9 +299,9 @@ All vector schemas implement the same `Schema` trait and are equal citizens (the
 <details>
 <summary>Module layout</summary>
 
-- `src/core/`: pluggable reference bodies ([`body.rs`](src/core/body.rs)), tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), and PMTiles bundle / XYZ writer ([`bundle.rs`](src/core/bundle.rs)).
+- `src/core/`: pluggable reference bodies ([`body.rs`](src/core/body.rs)), tile projections ([`projection.rs`](src/core/projection.rs)), HEALPix math ([`hpx.rs`](src/core/hpx.rs)), the words of the EqualTiles SPEC by revision ([`equaltiles.rs`](src/core/equaltiles.rs)), and PMTiles bundle / XYZ writer ([`bundle.rs`](src/core/bundle.rs)).
 - `src/vector/`: geometry, clipping & Y-band `RingIndex` ([`geom.rs`](src/vector/geom.rs)), face projection ([`project.rs`](src/vector/project.rs)), schema trait ([`schema.rs`](src/vector/schema.rs)) and implementations (`src/vector/schemas/`), line/polygon merging ([`linemerge.rs`](src/vector/linemerge.rs), [`polymerge.rs`](src/vector/polymerge.rs)), properties ([`props.rs`](src/vector/props.rs)), tiling & MLT encoding ([`tiler.rs`](src/vector/tiler.rs)), compact disk spill ([`spill.rs`](src/vector/spill.rs)), and input sources (`src/vector/sources/`: OSM PBF, delta-compressed `NodeStore`, disk-backed `MemberStore`/`CoastStore`, GeoJSON, Overture Maps, Natural Earth, GeoPackage, QRank).
-- `src/raster/`: pure-Rust raster pipeline (no GDAL dependency): body-agnostic grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), planetary & Earth GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Mapterhorn Terrarium lossless WebP/PNG DEM encoders ([`encode.rs`](src/raster/encode.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
+- `src/raster/`: pure-Rust raster pipeline (no GDAL dependency): body-agnostic grids & nodata-safe resampling ([`grid.rs`](src/raster/grid.rs)), planetary & Earth GeoTIFF reader ([`geotiff.rs`](src/raster/geotiff.rs)), PNG/WebP/JPEG and Mapterhorn Terrarium lossless WebP/PNG DEM encoders ([`encode.rs`](src/raster/encode.rs)), EqualTiles' `hpxd` encoder ([`hpxd.rs`](src/raster/hpxd.rs)), and inverse-projection warp + 2×2 pyramid builder ([`tiler.rs`](src/raster/tiler.rs)).
 
 </details>
 
@@ -312,6 +335,7 @@ cargo bench --bench pipeline   # micro-benchmarks for projection, clipping, MLT,
 - An area covering an entire face with no rings passing through that face.
 - Unbounded extracts whose coastlines end inside the data box (extract with `osmium extract --set-bounds` so coastlines are clipped cleanly).
 - GeoTIFFs in other projections than Equirectangular, EPSG:3857, Transverse Mercator, and Polar Stereographic (e.g. Lambert Conformal Conic, Albers), those on datums that are not near WGS84 (e.g. Tokyo, NAD27, OSGB36), and rotated ones, which are refused; LERC and LZMA compression; internal masks of DEMs, which are ignored; remote HTTP range COG reading, and bounded-memory streaming for DEM.
+- Of the EqualTiles SPEC: faces split into parts, coarse orders of land and water only (`overview`), trees, and 3D meshes.
 - Shortbread TODO items also omitted by Planetiler's profile (z-order, disputed boundaries from relations).
 
 </details>
@@ -320,5 +344,5 @@ cargo bench --bench pipeline   # micro-benchmarks for projection, clipping, MLT,
 
 Apache License 2.0 (`LICENSE`), copyright 2026 yuiseki.
 
-`tests/fixtures/face-xy.json` was computed with the HEALPix code of the EqualTiles repository
-(MIT, Kenji Yoshida).
+`tests/fixtures/face-xy.json` was computed with the HEALPix code of the EqualTiles repository, and
+`tests/fixtures/hpxd.tsv` with its `hpxd` encoder (MIT, Kenji Yoshida).
