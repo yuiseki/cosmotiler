@@ -8,6 +8,8 @@ use crate::raster::crs::Projection;
 pub const WEB_MERCATOR_R: f64 = 6_378_137.0;
 /// Half-circumference of the Web Mercator world (`PI * 6378137`), in metres.
 pub const WEB_MERCATOR_HALF_WORLD: f64 = std::f64::consts::PI * WEB_MERCATOR_R;
+/// Once around that world.
+pub(crate) const WORLD: f64 = 2.0 * WEB_MERCATOR_HALF_WORLD;
 
 /// Coordinate reference system of a raster grid's [`GeoTransform`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -79,26 +81,31 @@ impl LonLatBounds {
         if self.is_global_lon() {
             return true;
         }
-        let l = self.normalize_lon(lon);
+        // The first turn on which it lies east of the western edge.
+        let l = lon - ((lon - self.west) / 360.0).floor() * 360.0;
         l >= self.west && l <= self.east
     }
 
-    fn normalize_lon(&self, lon: f64) -> f64 {
-        let lon = lon + turns(self.west - 180.0 - lon) * 360.0;
-        lon - turns(lon - self.east - 180.0) * 360.0
-    }
-
-    /// A longitude as whole turns bring it from `west` up to, not including, `east`, for bounds that
-    /// go round the world.
-    pub(crate) fn wrap_lon(&self, lon: f64) -> f64 {
-        let lon = lon + turns(self.west - lon) * 360.0;
-        if lon >= self.east { lon - ((lon - self.east) / 360.0).floor().max(0.0) * 360.0 - 360.0 } else { lon }
+    /// `x`, in degrees or metres, on the turn of the world on which it lies in these bounds, `world`
+    /// being once around: as whole turns bring it for bounds that go all round (`round`); in others,
+    /// which may go beyond the antimeridian, if a turn brings it there.
+    pub(crate) fn turn_in(&self, x: f64, world: f64, round: bool) -> f64 {
+        if round {
+            let x = x + turns(self.west - x, world) * world;
+            if x >= self.east { x - ((x - self.east) / world).floor() * world - world } else { x }
+        } else if x < self.west && x + world <= self.east {
+            x + world
+        } else if x > self.east && x - world >= self.west {
+            x - world
+        } else {
+            x
+        }
     }
 }
 
-/// The fewest whole turns that make up `degrees`, none for what is not above 0.
-fn turns(degrees: f64) -> f64 {
-    if degrees > 0.0 { (degrees / 360.0).ceil() } else { 0.0 }
+/// The fewest whole turns, once around being `world`, that make up `by`, none for what is not above 0.
+fn turns(by: f64, world: f64) -> f64 {
+    if by > 0.0 { (by / world).ceil() } else { 0.0 }
 }
 
 /// Resampling kernel for inverse-projection raster warping.
@@ -238,10 +245,7 @@ pub fn precompute_mercator_col_row(z: u8, ix: u32, iy: u32, size: u32, tf: &GeoT
             let wrap_x = raw.is_global_lon();
             for col in 0..size {
                 let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
-                let mut lon = fx * 360.0 - 180.0;
-                if wrap_x {
-                    lon = raw.wrap_lon(lon);
-                }
+                let lon = raw.turn_in(fx * 360.0 - 180.0, 360.0, wrap_x);
                 cols.push((lon - tf.origin_lon) / tf.pixel_lon - 0.5);
             }
             for row in 0..size {
@@ -256,7 +260,7 @@ pub fn precompute_mercator_col_row(z: u8, ix: u32, iy: u32, size: u32, tf: &GeoT
             for col in 0..size {
                 let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
                 let mx = (fx * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
-                cols.push((mx - tf.origin_lon) / tf.pixel_lon - 0.5);
+                cols.push((raw.turn_in(mx, WORLD, false) - tf.origin_lon) / tf.pixel_lon - 0.5);
             }
             for row in 0..size {
                 let fy = (iy as f64 + ((size - 1 - row) as f64 + 0.5) / s) / n;
@@ -378,7 +382,7 @@ impl ImagerySource for RgbaGrid {
             GridCrs::Geographic => {
                 let b = self.transform.bounds(self.width, self.height);
                 let wrap_x = b.is_global_lon();
-                let lon = if wrap_x { b.wrap_lon(lon) } else { lon };
+                let lon = b.turn_in(lon, 360.0, wrap_x);
                 let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
@@ -386,7 +390,7 @@ impl ImagerySource for RgbaGrid {
                 let (mx, my) = lon_lat_to_mercator_m(lon, lat);
                 let raw = self.transform.bounds(self.width, self.height);
                 let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
-                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                let (col, row) = self.transform.lon_lat_to_pixel(raw.turn_in(mx, WORLD, false), my);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
             GridCrs::Projected(p) => {
@@ -408,7 +412,7 @@ impl ImagerySource for RgbaGrid {
                 let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
                 let raw = self.transform.bounds(self.width, self.height);
                 let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
-                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                let (col, row) = self.transform.lon_lat_to_pixel(raw.turn_in(mx, WORLD, false), my);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
         }
@@ -544,7 +548,7 @@ impl DemSource for DemGrid {
             GridCrs::Geographic => {
                 let b = self.transform.bounds(self.width, self.height);
                 let wrap_x = b.is_global_lon();
-                let lon = if wrap_x { b.wrap_lon(lon) } else { lon };
+                let lon = b.turn_in(lon, 360.0, wrap_x);
                 let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
                 self.sample_value(col, row, wrap_x, mode)
             }
@@ -552,7 +556,7 @@ impl DemSource for DemGrid {
                 let (mx, my) = lon_lat_to_mercator_m(lon, lat);
                 let raw = self.transform.bounds(self.width, self.height);
                 let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
-                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                let (col, row) = self.transform.lon_lat_to_pixel(raw.turn_in(mx, WORLD, false), my);
                 self.sample_value(col, row, wrap_x, mode)
             }
             GridCrs::Projected(p) => {
@@ -574,7 +578,7 @@ impl DemSource for DemGrid {
                 let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
                 let raw = self.transform.bounds(self.width, self.height);
                 let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
-                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                let (col, row) = self.transform.lon_lat_to_pixel(raw.turn_in(mx, WORLD, false), my);
                 self.sample_value(col, row, wrap_x, mode)
             }
         }

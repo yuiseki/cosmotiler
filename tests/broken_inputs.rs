@@ -409,6 +409,42 @@ mod strange {
         assert_eq!(dem.sample(11.2, 48.8, Resampling::Bilinear), Some(100.0));
     }
 
+    /// A file read as it goes shows beyond the antimeridian too, as one read whole does.
+    #[test]
+    fn a_geotiff_across_the_antimeridian() {
+        let shades: Vec<u8> = (0..100).map(|i| i % 10 * 10 + 10).collect();
+        let metres = 20_037_508.342_789_244 / 180.0;
+        for (west, unit, keys) in [
+            (170.0, 1.0, [1, 1, 0, 1, 1024, 0, 1, 2].as_slice()),
+            (-190.0, 1.0, &[1, 1, 0, 1, 1024, 0, 1, 2]),
+            (170.0, metres, &[1, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, 3857]),
+            (-190.0, metres, &[1, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, 3857]),
+        ] {
+            let (scale, tie) = ([2.0 * unit, 2.0 * unit, 0.0], [0.0, 0.0, 0.0, west * unit, 10.0 * unit, 0.0]);
+            let mut tags = image([&[10], &[10]], &[1], &[8], &[1], &[1]);
+            tags.extend([(33550, Tag::Double(&scale)), (33922, Tag::Double(&tie)), (34735, Tag::Short(keys))]);
+            let path = written(&tif(&tags, &shades));
+            let (whole, tiled) = (read_imagery_file(&path).unwrap(), TiledGeoTiff::open_on(&path, default_body(), 0).unwrap());
+            for s in [&whole as &dyn ImagerySource, &tiled] {
+                for (lon, shade) in [(171.0, 10), (179.0, 50), (-179.0, 60), (-171.0, 100)] {
+                    for mode in [Resampling::Nearest, Resampling::Bilinear] {
+                        assert_eq!(s.sample(lon, 1.0, mode).map(|p| p[0]), Some(shade), "{lon} of {west} in {unit}");
+                        assert_eq!(s.sample_mercator(lon / 360.0 + 0.5, 0.503, mode).map(|p| p[0]), Some(shade), "{lon} of {west} in {unit}");
+                    }
+                }
+            }
+            for (x, there) in [(7, true), (0, true), (6, false), (1, false)] {
+                let places = cosmotiler::raster::grid::mercator_lon_lats(3, x, 4, 16);
+                let bounds = cosmotiler::raster::grid::mercator_tile_bounds(3, x, 4);
+                for mode in [Resampling::Nearest, Resampling::Bilinear] {
+                    let [a, b] = [&whole as &dyn ImagerySource, &tiled].map(|s| (s.render_tile_mercator(3, x, 4, 16, mode), s.render_tile_lon_lats(&places, bounds, 16, mode)));
+                    assert_eq!(a, b);
+                    assert_eq!((a.0.is_some(), a.1.is_some()), (there, there));
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_geotiff_of_unknown_codes() {
         // Compressions that no one has (or that we do not read), and one that the pixels are not in.

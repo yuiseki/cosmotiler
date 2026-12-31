@@ -156,6 +156,20 @@ proptest! {
         }
     }
 
+    /// A little beyond an edge is a little away from it, in the caps too, where it is held to it.
+    #[test]
+    fn beyond_an_edge_is_next_to_it(face in 0..12u8, t in 0.02..0.98f64, edge in 0..4usize, d in 0.0..1e-9f64) {
+        let (on, beyond) = [([0.0, t], [-d, t]), ([1.0, t], [1.0 + d, t]), ([t, 0.0], [t, -d]), ([t, 1.0], [t, 1.0 + d])][edge];
+        let (a, b) = (hpx::to_lon_lat(face, on[0], on[1]), hpx::to_lon_lat(face, beyond[0], beyond[1]));
+        prop_assert!(apart(a.0, b.0) < 1e-5 && (a.1 - b.1).abs() < 1e-5, "{a:?} {b:?}");
+        prop_assert!((-180.0..180.0).contains(&b.0));
+        prop_assert!((a.1.to_radians().sin() - face_z(face, on[0], on[1])).abs() < 1e-12);
+        prop_assert!(apart(a.0, face_lon(face, on[0], on[1]).to_degrees()) < 1e-7);
+        // The corners: the poles, where all longitudes are one, and places on the equator between.
+        let pole = |f: u8, v: f64| hpx::to_lon_lat(f, v, v);
+        prop_assert!((pole(face % 4, 1.0 + d).1 - 90.0).abs() < 1e-4 && (pole(8 + face % 4, -d).1 + 90.0).abs() < 1e-4);
+    }
+
     /// `faceZ_strict` and `faceLon_strict`: north is where x + y grows, east where x - y does.
     #[test]
     fn north_and_east_are_where_they_are(face in 0..12u8, x in 0.0..0.99f64, y in 0.01..0.99f64, d in 1e-6..0.01f64) {
@@ -288,6 +302,25 @@ proptest! {
         prop_assert!(signs.iter().all(|(_, o, hs)| *o > -1e-20 && hs.iter().all(|h| *h < 1e-20)), "{signs:?}");
         prop_assert!((got - want).abs() < 1e-6, "{got} for {want}: {signs:?}");
     }
+}
+
+/// The ends of the world and the corners of the square, to the last bit where they are asked to be.
+#[test]
+fn web_mercator_at_its_ends() {
+    let at = |lon: f64, lat: f64| {
+        let p = WebMercator.to_face(lon, lat);
+        (p.x, p.y)
+    };
+    for (lat, y) in [(MAX_LAT, 1.0), (90.0, 1.0), (-MAX_LAT, 0.0), (-90.0, 0.0), (0.0, 0.5)] {
+        assert_eq!((at(-180.0, lat), at(180.0, lat), at(0.0, lat)), ((0.0, y), (0.0, y), (0.5, y)));
+    }
+    // Below and above, tiles that a box meets: from the edge's own on, to the last there is.
+    let range = |z, b| WebMercator::tile_range(z, b);
+    assert_eq!(range(0, [-180.0, -90.0, 180.0, 90.0]), (0, 0, 0, 0));
+    assert_eq!(range(2, [-180.0, -90.0, 180.0, 90.0]), (0, 3, 0, 3));
+    assert_eq!(range(2, [-90.0, 0.0, 0.0, 10.0]), (1, 2, 2, 2));
+    assert_eq!(range(2, [-500.0, -10.0, -170.0, -1.0]), (0, 0, 1, 1));
+    assert_eq!(range(2, [170.0, 80.0, 500.0, 89.0]), (3, 3, 3, 3));
 }
 
 /// Every revision of the EqualTiles words can be asked for by its date, and the last is the newest.

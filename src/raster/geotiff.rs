@@ -18,8 +18,8 @@ use crate::core::projection::{MAX_LAT, TileProjection, WebMercator};
 use crate::raster::bands::{Bands, Tiff, TiffFile, limits, read_mask};
 use crate::raster::crs::{Keys, Projection};
 use crate::raster::grid::{
-    DemGrid, GeoTransform, GridCrs, ImagerySource, LonLatBounds, Resampling, RgbaGrid, WEB_MERCATOR_HALF_WORLD, lon_lat_to_mercator_m, mercator_lon_lats, mercator_m_to_lon_lat,
-    mercator_tile_bounds, precompute_mercator_col_row,
+    DemGrid, GeoTransform, GridCrs, ImagerySource, LonLatBounds, Resampling, RgbaGrid, WEB_MERCATOR_HALF_WORLD, WORLD, lon_lat_to_mercator_m, mercator_lon_lats,
+    mercator_m_to_lon_lat, mercator_tile_bounds, precompute_mercator_col_row,
 };
 
 /// Read raw affine transform in the file's native CRS units (degrees or metres).
@@ -985,7 +985,7 @@ impl ImagerySource for TiledGeoTiff {
             GridCrs::Geographic => {
                 let b = self.transform.bounds(self.width, self.height);
                 let wrap_x = b.is_global_lon();
-                let lon = if wrap_x { b.wrap_lon(lon) } else { lon };
+                let lon = b.turn_in(lon, 360.0, wrap_x);
                 let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
@@ -993,7 +993,7 @@ impl ImagerySource for TiledGeoTiff {
                 let (mx, my) = lon_lat_to_mercator_m(lon, lat);
                 let raw = self.transform.bounds(self.width, self.height);
                 let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
-                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                let (col, row) = self.transform.lon_lat_to_pixel(raw.turn_in(mx, WORLD, false), my);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
             GridCrs::Projected(p) => {
@@ -1015,7 +1015,7 @@ impl ImagerySource for TiledGeoTiff {
                 let my = (fy * 2.0 - 1.0) * WEB_MERCATOR_HALF_WORLD;
                 let raw = self.transform.bounds(self.width, self.height);
                 let wrap_x = (raw.east - raw.west) >= (2.0 * WEB_MERCATOR_HALF_WORLD - 1e3);
-                let (col, row) = self.transform.lon_lat_to_pixel(mx, my);
+                let (col, row) = self.transform.lon_lat_to_pixel(raw.turn_in(mx, WORLD, false), my);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
         }
@@ -1365,12 +1365,12 @@ impl ImagerySource for TiledGeoTiff {
         for &(lon, lat) in lon_lats {
             let (col, row) = match self.crs {
                 GridCrs::Geographic => {
-                    let lon = if wrap_x { raw.wrap_lon(lon) } else { lon };
+                    let lon = raw.turn_in(lon, 360.0, wrap_x);
                     self.transform.lon_lat_to_pixel(lon, lat)
                 }
                 GridCrs::WebMercator3857 => {
                     let (mx, my) = lon_lat_to_mercator_m(lon, lat);
-                    self.transform.lon_lat_to_pixel(mx, my)
+                    self.transform.lon_lat_to_pixel(raw.turn_in(mx, WORLD, false), my)
                 }
                 GridCrs::Projected(p) => match p.forward(lon, lat) {
                     Some((x, y)) => self.transform.lon_lat_to_pixel(x, y),
