@@ -1,0 +1,450 @@
+//! What plane geometry must keep, whatever it is given: how often rings go round a point, areas,
+//! lengths, ends. The theorems named are LeanGeodesy's (`VectorTile/`) and
+//! LeanComputationalGeometry's; that code runs on floats and grids of whole numbers is what is
+//! asked here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cosmotiler::geom::{self, Geom, Levels, Polygon, Pt, Rect, RingIndex};
+use cosmotiler::linemerge::{LineMerge, merge};
+use cosmotiler::polymerge::{Poly, merge_nearby};
+use cosmotiler::tiler::{self, EXTENT, TileFeature, TileGeom};
+use cosmotiler::vector::validity::{is_plain, repair};
+use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
+
+fn config(cases: u32) -> ProptestConfig {
+    let var = |name: &str| std::env::var(name).ok().and_then(|s| s.parse().ok());
+    ProptestConfig {
+        cases: var("PROPTEST_CASES").unwrap_or(cases),
+        rng_seed: RngSeed::Fixed(u64::from(var("LAWS_SEED").unwrap_or(1))),
+        failure_persistence: None,
+        ..Default::default()
+    }
+}
+
+/// A whole number near those of the rectangle `RECT`, often on its edges.
+fn near_rect() -> impl Strategy<Value = f64> {
+    prop_oneof![2 => prop::sample::select(vec![0.0, 8.0, 16.0, 24.0, 32.0]), 3 => (-8..40i32).prop_map(f64::from)]
+}
+
+const RECT: Rect = Rect { x0: 0.0, y0: 0.0, x1: 32.0, y1: 32.0 };
+
+fn point() -> impl Strategy<Value = Pt> {
+    (near_rect(), near_rect()).prop_map(|(x, y)| [x, y])
+}
+
+fn close(mut r: Vec<Pt>) -> Vec<Pt> {
+    r.push(r[0]);
+    r
+}
+
+/// Any points one after another: a ring that crosses, touches and follows itself.
+fn tangle() -> impl Strategy<Value = Vec<Pt>> {
+    prop::collection::vec(point(), 3..12).prop_map(close)
+}
+
+/// A ring that does not cross itself, around the middle of the rectangle.
+fn star(from: f64, to: f64) -> impl Strategy<Value = Vec<Pt>> {
+    prop::collection::vec((0.1..0.9f64, from..to), 5..40).prop_map(|spokes| {
+        let n = spokes.len() as f64;
+        close(
+            spokes
+                .iter()
+                .enumerate()
+                .map(|(i, (a, d))| {
+                    let a = (i as f64 + a) / n * std::f64::consts::TAU;
+                    [16.0 + d * a.cos(), 16.0 + d * a.sin()]
+                })
+                .collect(),
+        )
+    })
+}
+
+/// Places between whole numbers, and not on a line between two of them.
+fn asked() -> impl Iterator<Item = Pt> {
+    (0..12).flat_map(|i| (0..12).map(move |j| [0.31 + 2.7 * f64::from(i) + 0.0113 * f64::from(j), 0.17 + 2.7 * f64::from(j) + 0.0171 * f64::from(i)]))
+}
+
+fn distance(p: Pt, a: Pt, b: Pt) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0] * d[0] + d[1] * d[1];
+    let t = if l == 0.0 { 0.0 } else { (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l).clamp(0.0, 1.0) };
+    (a[0] + t * d[0] - p[0]).hypot(a[1] + t * d[1] - p[1])
+}
+
+fn off(rings: &[Vec<Pt>], p: Pt) -> bool {
+    rings.iter().all(|r| r.windows(2).all(|w| distance(p, w[0], w[1]) > 1e-6))
+}
+
+fn length(l: &[Pt]) -> f64 {
+    l.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
+}
+
+proptest! {
+    #![proptest_config(config(10_000))]
+
+    /// `windingNumber_clipRings`: cut to a rectangle, a ring goes round each point in it as before.
+    /// [`geom::area_within`] says the area without cutting.
+    #[test]
+    fn cutting_a_ring_keeps_its_turns(r in tangle()) {
+        let cut = geom::clip_ring(&r, &RECT);
+        prop_assert!(cut.is_empty() || (cut.len() >= 4 && cut[0] == cut[cut.len() - 1]));
+        prop_assert!(cut.iter().flatten().all(|v| (0.0..=32.0).contains(v)));
+        for p in asked().filter(|p| off(std::slice::from_ref(&r), *p)) {
+            prop_assert_eq!(geom::goes_round(&cut, p), geom::goes_round(&r, p), "{:?}", p);
+        }
+        prop_assert!((geom::area_within(&r, &RECT) - geom::signed_area(&cut)).abs() < 1e-9);
+        // Side by side, halves have the area of the whole; one side at a time is the same as all four.
+        for axis in 0..2 {
+            for bound in [8.0, 13.5, 32.0] {
+                let [a, b] = [true, false].map(|above| geom::clip_ring_halfplane(&r, axis, bound, above));
+                prop_assert!((geom::signed_area(&a) + geom::signed_area(&b) - geom::signed_area(&r)).abs() < 1e-9);
+                for (half, above) in [(&a, true), (&b, false)] {
+                    prop_assert!(half.iter().all(|p| (p[axis] >= bound) == above || p[axis] == bound));
+                    prop_assert!(half.is_empty() || (half.len() >= 4 && half[0] == half[half.len() - 1]));
+                }
+            }
+        }
+        // `area2_reverse` and `area2_shift`.
+        let back: Vec<Pt> = r.iter().rev().copied().collect();
+        let moved: Vec<Pt> = r.iter().map(|p| [p[0] + 100.0, p[1] - 7.0]).collect();
+        prop_assert_eq!(geom::signed_area(&back), -geom::signed_area(&r));
+        prop_assert!((geom::signed_area(&moved) - geom::signed_area(&r)).abs() < 1e-9);
+    }
+
+    /// The area of a polygon within tiles side by side is that of the whole.
+    #[test]
+    fn tiles_share_out_the_area(o in prop_oneof![tangle(), star(5.0, 40.0)], h in star(1.0, 30.0)) {
+        let whole = geom::area_within(&o, &RECT);
+        let mut parts = 0.0;
+        for i in 0..4 {
+            for j in 0..4 {
+                let (x, y) = (f64::from(i) * 8.0, f64::from(j) * 8.0);
+                parts += geom::area_within(&o, &Rect { x0: x, y0: y, x1: x + 8.0, y1: y + 8.0 });
+            }
+        }
+        prop_assert!((whole - parts).abs() < 1e-9, "{whole} {parts}");
+        // Cut with a hole that may cross the outline: closed rings within the rectangle.
+        let turned = |mut r: Vec<Pt>, left: bool| {
+            if (geom::signed_area(&r) > 0.0) != left {
+                r.reverse();
+            }
+            r
+        };
+        let (o, h) = (turned(o, true), turned(h, false));
+        for r in geom::clip_polygon(&o, &[h], &RECT).iter().flat_map(|(o, hs)| std::iter::once(o).chain(hs)) {
+            prop_assert!(r.len() >= 4 && r[0] == r[r.len() - 1] && r.iter().flatten().all(|v| (-1e-9..=32.0 + 1e-9).contains(v)), "{r:?}");
+        }
+        // Of an outline that goes round every place once all parts do too, and leave no hole.
+        if o.iter().any(|p| p[0].fract() != 0.0) {
+            for (o, hs) in geom::clip_polygon(&o, &[], &RECT) {
+                prop_assert!(geom::signed_area(&o) > -1e-9 && hs.is_empty(), "{o:?} {hs:?}");
+            }
+        }
+    }
+
+    /// A line cut to a rectangle: every stretch within and nothing else, in order.
+    #[test]
+    fn cutting_a_line_keeps_what_is_within(l in prop::collection::vec(point(), 2..10)) {
+        let pieces = geom::clip_line(&l, &RECT);
+        prop_assert!(pieces.iter().all(|p| p.len() >= 2 && p.iter().flatten().all(|v| (-1e-9..=32.0 + 1e-9).contains(v))), "{pieces:?}");
+        // Points along each edge, those within, are on a piece; and pieces are on the line.
+        for w in l.windows(2) {
+            for t in [0.0137, 0.21, 0.503, 0.77, 0.991] {
+                let p = [w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1])];
+                let on = pieces.iter().flat_map(|q| q.windows(2)).any(|v| distance(p, v[0], v[1]) < 1e-9);
+                let within = p.iter().all(|v| (1e-6..=32.0 - 1e-6).contains(v));
+                prop_assert!(!within || on || w[0] == w[1], "{p:?} of {l:?}: {pieces:?}");
+            }
+        }
+        for p in pieces.iter().flatten() {
+            prop_assert!(l.windows(2).any(|w| distance(*p, w[0], w[1]) < 1e-9));
+        }
+        // Strictly within, the lengths add up over halves.
+        let of = |r: Rect| geom::clip_line(&l, &r).iter().map(|p| length(p)).sum::<f64>();
+        let line_on_the_cut = l.windows(2).any(|w| w[0][0] == 13.5 && w[1][0] == 13.5);
+        if !line_on_the_cut {
+            let halves = of(Rect { x1: 13.5, ..RECT }) + of(Rect { x0: 13.5, ..RECT });
+            prop_assert!((halves - of(RECT)).abs() < 1e-9);
+        }
+    }
+
+    /// Simplifying keeps the ends and leaves out only points near what is left; the levels made once
+    /// for all zooms say the same as simplifying at each.
+    #[test]
+    fn simplifying_stays_near(l in prop::collection::vec(point(), 2..90), tol in prop::sample::select(vec![0.0, 0.5, 1.0, 3.0, 50.0]), zoom in -3..4i32, closed in any::<bool>()) {
+        let l = if closed { close(l) } else { l };
+        let s = 2f64.powi(zoom);
+        let scaled: Vec<Pt> = l.iter().map(|p| p.map(|v| v * s)).collect();
+        let short = if closed { geom::simplify_ring_scaled(&l, s, tol) } else { geom::simplify_scaled(&l, s, tol) };
+        prop_assert_eq!((short[0], short[short.len() - 1]), (scaled[0], scaled[scaled.len() - 1]));
+        // What is left is in the line in this order, and what is between two of them is near.
+        let mut at = 0;
+        for w in short.windows(2) {
+            // The first place where the next one is with all before it near.
+            let end = (at + 1..scaled.len()).find(|&e| scaled[e] == w[1] && scaled[at + 1..e].iter().all(|p| distance(*p, w[0], w[1]) <= tol + 1e-9));
+            prop_assert!(end.is_some(), "{w:?} of {scaled:?}");
+            at = end.unwrap();
+        }
+        let finest = (tol / s).powi(2);
+        let levels = if closed { Levels::of_ring(&l, finest) } else { Levels::of_line(&l, finest) };
+        let mut by_levels = vec![[9.0; 2]; 3];
+        levels.simplify_into(&l, s, tol, &mut by_levels);
+        prop_assert_eq!(&by_levels, &short);
+        if !closed {
+            prop_assert_eq!(&geom::simplify(&scaled, tol), &short);
+        }
+    }
+
+    /// Inside is where a ring goes round an odd number of times, by a scan and by the index.
+    #[test]
+    fn inside_is_gone_round_an_odd_number_of_times(r in prop_oneof![tangle(), prop::collection::vec(point(), 256..400).prop_map(close), star(3.0, 30.0)]) {
+        let index = RingIndex::build(&r);
+        for p in asked() {
+            let inside = geom::contains(&r, p);
+            prop_assert_eq!(inside, index.contains(&r, p), "{:?}", p);
+            if off(std::slice::from_ref(&r), p) {
+                prop_assert_eq!(inside, geom::goes_round(&r, p) % 2 != 0, "{:?}", p);
+            }
+        }
+        // On the points themselves, and level with them, scan and index are one too.
+        for p in &r {
+            for q in [*p, [p[0] - 0.5, p[1]], [p[0] + 0.5, p[1]]] {
+                prop_assert_eq!(geom::contains(&r, q), index.contains(&r, q));
+            }
+        }
+    }
+
+    /// Rings cut into ways, turned and shuffled, are put together again.
+    #[test]
+    fn ways_make_their_rings_again(r in star(3.0, 15.0), cuts in prop::collection::btree_set(1..38usize, 0..6), turned in prop::collection::vec(any::<bool>(), 8), first in 0..8usize) {
+        let mut parts = vec![];
+        let mut from = 0;
+        for c in cuts.into_iter().filter(|c| *c < r.len() - 1).chain([r.len() - 1]) {
+            parts.push(r[from..=c].to_vec());
+            from = c;
+        }
+        let ends: BTreeSet<[u64; 2]> = parts.iter().map(|p| p[0].map(f64::to_bits)).collect();
+        prop_assume!(ends.len() == parts.len());
+        // Those that know their way: open pieces as they are.
+        let k = first % parts.len();
+        parts.rotate_left(k);
+        let (closed, open) = geom::assemble_open(parts.clone());
+        prop_assert!(open.is_empty() && closed.len() == 1);
+        let same = |got: &[Pt]| got.len() == r.len() && got[0] == got[got.len() - 1] && (geom::signed_area(got).abs() - geom::signed_area(&r).abs()).abs() < 1e-9;
+        prop_assert!(same(&closed[0]) && geom::signed_area(&closed[0]) > 0.0);
+        // One less, and nothing closes.
+        if parts.len() > 1 {
+            let (closed, open) = geom::assemble_open(parts[1..].to_vec());
+            prop_assert!(closed.is_empty() && open.len() == 1 && open[0].len() == r.len() + 1 - parts[0].len(), "{open:?}");
+            prop_assert_eq!(geom::assemble(parts[1..].to_vec()), None);
+            prop_assert!(geom::assemble_closed(parts[1..].to_vec()).is_empty());
+        }
+        for (p, t) in parts.iter_mut().zip(turned) {
+            if t { p.reverse(); }
+        }
+        let whole = geom::assemble(parts.clone()).unwrap();
+        prop_assert!(whole.len() == 1 && same(&whole[0]), "{whole:?}");
+        prop_assert_eq!(geom::assemble_closed(parts), whole);
+    }
+
+    /// Rings in rings: in turns outlines and holes, whichever way and order they come; the point on
+    /// the surface is on it.
+    #[test]
+    fn rings_within_rings_take_turns(spokes in prop::collection::vec(0.8..1.0f64, 8..20), n in 1..6usize, turned in prop::collection::vec(any::<bool>(), 6), first in 0..6usize) {
+        // Each is within the last: 1.5 times smaller, and no spoke is more than a fifth shorter.
+        let ring = |size: f64| close(spokes.iter().enumerate().map(|(i, d)| {
+            let a = i as f64 / spokes.len() as f64 * std::f64::consts::TAU;
+            [16.0 + size * d * a.cos(), 16.0 + size * d * a.sin()]
+        }).collect());
+        let sizes: Vec<f64> = (0..n).map(|i| 30.0 / 1.5f64.powi(i as i32)).collect();
+        let mut rings: Vec<Vec<Pt>> = sizes.iter().map(|s| ring(*s)).collect();
+        for (r, t) in rings.iter_mut().zip(turned) {
+            if t { r.reverse(); }
+        }
+        rings.rotate_left(first % n);
+        let polys = geom::group_rings(rings.clone());
+        prop_assert_eq!(polys.len(), n.div_ceil(2));
+        for (i, (o, hs)) in polys.iter().enumerate() {
+            let area = |k: usize| geom::signed_area(&ring(sizes[k]));
+            prop_assert!((geom::signed_area(o) - area(2 * i)).abs() < 1e-9);
+            prop_assert_eq!(hs.len(), usize::from(2 * i + 1 < n));
+            prop_assert!(hs.iter().all(|h| (geom::signed_area(h) + area(2 * i + 1)).abs() < 1e-9));
+        }
+        let p = geom::point_on_surface(&polys);
+        prop_assert!(polys.iter().any(|(o, hs)| geom::contains(o, p) && !hs.iter().any(|h| geom::contains(h, p))), "{p:?}");
+        // The middle, moved with the polygons, moves as much.
+        let away: Vec<Polygon> = polys.iter().map(|(o, hs)| { let m = |r: &Vec<Pt>| r.iter().map(|p| [p[0] + 5.0, p[1] - 3.0]).collect::<Vec<_>>(); (m(o), hs.iter().map(m).collect()) }).collect();
+        let (c, d) = (geom::centroid(&polys), geom::centroid(&away));
+        prop_assert!((d[0] - c[0] - 5.0).abs() < 1e-6 && (d[1] - c[1] + 3.0).abs() < 1e-6);
+    }
+
+    /// Joining lines leaves none shorter than asked, and makes up no point; nor does simplifying them.
+    #[test]
+    fn joined_lines_are_long_enough_and_stay(lines in prop::collection::vec(prop::collection::vec((0..40i32, 0..40i32), 2..7), 1..10), least in prop::sample::select(vec![0.5, 1.0, 2.0])) {
+        let lines: Vec<Vec<[i32; 2]>> = lines.into_iter().map(|l| l.into_iter().map(|(x, y)| [x, y]).collect()).collect();
+        let given: BTreeSet<[i32; 2]> = lines.iter().flatten().copied().collect();
+        let out = merge(lines.clone(), &LineMerge::line_strings(least, -1.0));
+        for l in &out {
+            let px: Vec<Pt> = l.iter().map(|p| p.map(|v| f64::from(v) / 16.0)).collect();
+            prop_assert!(length(&px) >= least - 1e-9, "{l:?}");
+            prop_assert!(l.iter().all(|p| given.contains(p)) && l.windows(2).all(|w| w[0] != w[1]), "{l:?}");
+        }
+        let short = merge(lines, &LineMerge::line_strings(least, 0.1));
+        prop_assert!(short.iter().flatten().all(|p| given.contains(p)) && short.iter().all(|l| l.len() >= 2), "{short:?}");
+    }
+}
+
+type Q = [i32; 2];
+
+fn turns(r: &[Q], p: Pt) -> i32 {
+    geom::goes_round(&r.iter().map(|q| q.map(f64::from)).collect::<Vec<_>>(), p)
+}
+
+fn filled(polys: &[Poly], p: Pt) -> bool {
+    polys.iter().any(|q| turns(&q[0], p) != 0 && !q[1..].iter().any(|h| turns(h, p) != 0))
+}
+
+/// A valid polygon on the grid, a star rounded and repaired, with a hole or not.
+fn whole_star() -> impl Strategy<Value = Vec<Poly>> {
+    (star(100.0, 900.0), prop::option::of(star(10.0, 90.0)), 0..1500i32, 0..1500i32).prop_map(|(o, h, x, y)| {
+        let on_grid = |r: &Vec<Pt>| r.iter().map(|p| [p[0].round() as i32 + x, p[1].round() as i32 + y]).collect::<Vec<Q>>();
+        let mut poly = vec![on_grid(&o)];
+        poly.extend(h.map(|h| {
+            let mut h = on_grid(&h);
+            h.reverse();
+            h
+        }));
+        repaired(vec![poly])
+    })
+}
+
+fn repaired(ps: Vec<Poly>) -> Vec<Poly> {
+    match repair(vec![TileFeature { layer: 0, props: 0, geom: TileGeom::Polygons(ps) }]).pop() {
+        Some(TileFeature { geom: TileGeom::Polygons(ps), .. }) => ps,
+        _ => vec![],
+    }
+}
+
+fn area(polys: &[Poly]) -> i64 {
+    polys.iter().flatten().map(|r| r.windows(2).map(|w| i64::from(w[0][0]) * i64::from(w[1][1]) - i64::from(w[1][0]) * i64::from(w[0][1])).sum::<i64>()).sum()
+}
+
+proptest! {
+    #![proptest_config(config(1_000))]
+
+    /// Polygons grown, joined and shrunk back: what they filled is filled, nothing is that was far
+    /// from them, and none of what is left overlaps or is wrong.
+    #[test]
+    fn joining_polygons_fills_what_they_did(given in prop::collection::vec(whole_star(), 1..5), buffer in prop::sample::select(vec![0.0, 0.0625, 0.5, 4.0])) {
+        let given: Vec<Poly> = given.into_iter().flatten().collect();
+        let made = repaired(merge_nearby(given.clone(), 0.0, 0.0, 2.0 * buffer, buffer));
+        prop_assert!(made.iter().all(|p| is_plain(p) || repaired(vec![p.clone()]).len() == 1));
+        let rings: Vec<Vec<Pt>> = given.iter().flatten().map(|r| r.iter().map(|q| q.map(f64::from)).collect()).collect();
+        // A gap as wide as two buffers closes. Corners are mitred, as in Planetiler (JTS), up to five
+        // buffers long: so far apart sharp ones may meet, and so deep a notch they meet in is cut.
+        let near = 3.0 + buffer * 16.0 * 5.0;
+        let to_edge = |p: Pt| rings.iter().flat_map(|r| r.windows(2)).map(|w| distance(p, w[0], w[1])).fold(f64::MAX, f64::min);
+        for i in 0..24 {
+            for j in 0..24 {
+                let p = [-870.3 + 175.0 * f64::from(i), -870.7 + 175.0 * f64::from(j)];
+                let (was, is, d) = (filled(&given, p), filled(&made, p), to_edge(p));
+                prop_assert!(!was || is || d < near, "{p:?} is lost, {d} from an edge");
+                prop_assert!(was || !is || d < near, "{p:?} is filled, {d} from an edge");
+                prop_assert!(made.iter().filter(|q| filled(std::slice::from_ref(*q), p)).count() <= 1, "{p:?} is filled twice");
+            }
+        }
+        // The order they come in is nothing to it.
+        let mut other = given.clone();
+        other.reverse();
+        let other = repaired(merge_nearby(other, 0.0, 0.0, 2.0 * buffer, buffer));
+        prop_assert!((area(&made) - area(&other)).abs() <= 8 * rings.iter().map(|r| r.len() as i64).sum::<i64>() * 4, "{} {}", area(&made), area(&other));
+    }
+
+    /// `drop_triangles_no_gap`: a map of triangles that share their corners, rounded, those that
+    /// lost their area or turned over left out, has no gap. The triangles are a few units large, so
+    /// that rounding hurts, and lie across the edge between tiles.
+    #[test]
+    fn a_map_of_triangles_has_no_gap(moved in prop::collection::vec((-0.4..0.4f64, -0.4..0.4f64), 81), step in prop::sample::select(vec![0.7, 1.3, 2.6, 9.0]), flipped in prop::collection::vec(any::<bool>(), 64)) {
+        const ZOOM: u8 = 4;
+        // The corners, around the point where four tiles meet.
+        let corner = |i: usize, j: usize| -> Pt {
+            let (dx, dy) = moved[i * 9 + j];
+            [5.0 * EXTENT + (i as f64 - 4.0 + dx) * step, 6.0 * EXTENT + (j as f64 - 4.0 + dy) * step]
+        };
+        let mut tiles: BTreeMap<(u32, u32), Vec<Poly>> = BTreeMap::new();
+        for i in 0..8 {
+            for j in 0..8 {
+                let [a, b, c, d] = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)];
+                let (one, other) = ([[a, b, c], [a, c, d]], [[a, b, d], [b, c, d]]);
+                let fits = |t: &[[Pt; 3]; 2]| t.iter().all(|t| geom::signed_area(&close(t.to_vec())) > 0.0);
+                let (first, second) = if flipped[i * 8 + j] { (one, other) } else { (other, one) };
+                let halves = if fits(&first) { first } else { second };
+                prop_assume!(fits(&halves));
+                for t in halves {
+                    let ring = close(t.to_vec());
+                    let mut per = BTreeMap::new();
+                    tiler::cut_area_buffered(ZOOM, &ring, &[], u64::MAX, 64.0, &mut per);
+                    for (tile, ps) in per {
+                        tiles.entry(tile).or_default().extend(ps.into_iter().flat_map(|p| repaired(vec![p])));
+                    }
+                }
+            }
+        }
+        // Rounding moves a corner by half a unit at most: that far within the outline all is covered.
+        let inner = 3.0 * step - 1.5;
+        for ((tx, ty), polys) in &tiles {
+            for i in 0..14 {
+                for j in 0..14 {
+                    let at = |k: i32| (f64::from(k) - 6.43) / 7.0 * inner;
+                    let p = [5.0 * EXTENT + at(i) - f64::from(*tx) * EXTENT, 6.0 * EXTENT + at(j) + 0.013 - f64::from(*ty) * EXTENT];
+                    prop_assert!(inner <= 0.0 || filled(polys, p), "{p:?} of {tx}/{ty} is in no triangle: {polys:?}");
+                }
+            }
+        }
+    }
+
+    /// Repairing makes what is valid: again, it changes nothing; and valid polygons stay as they are.
+    #[test]
+    fn repairing_twice_is_repairing_once(rings in prop::collection::vec(prop::collection::vec((0..24i32, 0..24i32), 3..9), 1..3)) {
+        let poly: Poly = rings.into_iter().map(|r| { let mut r: Vec<Q> = r.into_iter().map(|(x, y)| [x, y]).collect(); r.push(r[0]); r }).collect();
+        let once = repaired(vec![poly.clone()]);
+        let twice = repaired(once.clone());
+        prop_assert_eq!(area(&once), area(&twice));
+        if is_plain(&poly) && poly.len() == 1 {
+            prop_assert_eq!(area(&once), area(&[poly]).abs());
+        }
+        for p in &once {
+            prop_assert!(area(&[vec![p[0].clone()]]) > 0 && p[1..].iter().all(|h| area(&[vec![h.clone()]]) < 0), "{p:?}");
+        }
+    }
+}
+
+/// Across the rectangle and back the same way: nothing, not a ring of three points.
+#[test]
+fn a_line_there_and_back_is_no_polygon() {
+    let r = close(vec![[-8.0, 16.0], [40.0, 16.0], [-8.0, 16.0], [-8.0, 40.0]]);
+    assert!(geom::clip_polygon(&r, &[], &RECT).iter().all(|(o, _)| o.len() >= 4));
+}
+
+/// The ways into geometries that say whether they can be places.
+#[test]
+fn places_are_degrees() {
+    for (v, place) in [(3600.0, true), (-3600.0, true), (3600.1, false), (f64::NAN, false), (f64::NEG_INFINITY, false)] {
+        for p in [[v, 0.0], [0.0, v]] {
+            assert_eq!(geom::is_place(&p), place, "{p:?}");
+            let ring = vec![[0.0, 0.0], [1.0, 0.0], p, [0.0, 0.0]];
+            let sound = vec![[0.0, 0.0], [3.0, 0.0], [3.0, 3.0], [0.0, 0.0]];
+            for g in [
+                Geom::Point(p),
+                Geom::Line(ring.clone()),
+                Geom::Lines(vec![sound.clone(), ring.clone()]),
+                Geom::Area(vec![(ring.clone(), vec![])]),
+                Geom::Area(vec![(sound.clone(), vec![]), (sound.clone(), vec![ring.clone()])]),
+            ] {
+                assert_eq!(g.is_placed(), place, "{g:?}");
+            }
+        }
+    }
+}

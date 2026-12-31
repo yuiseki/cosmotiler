@@ -492,7 +492,10 @@ fn close_along_box(open: Vec<Vec<Pt>>, b: &Rect) -> Vec<Vec<Pt>> {
             used[next] = true;
             ring.extend_from_slice(&open[next]);
         }
-        rings.push(ring);
+        // A line across and back the same way encloses nothing.
+        if ring.len() >= 4 {
+            rings.push(ring);
+        }
     }
     rings
 }
