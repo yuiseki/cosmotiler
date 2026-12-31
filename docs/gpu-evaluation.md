@@ -2,7 +2,7 @@
 
 > **Decision: No-Go** for offloading vector geometry projection/clipping/quantization to the GPU in the current PBF → PMTiles pipeline.
 >
-> **Summary**: On Apple M4 Max (14-core CPU / 32-core Metal GPU), geometry cutting (`way.cut_geom`) accounts for **less than 10% of total wall time** (Amdahl's Law ceiling), and a verified zero-allocation `wgpu`/WGSL Monoid + Prefix Scan PoC for Web Mercator z14 lines was **0.64x** of the existing 14-core Rust CPU implementation end-to-end (1.11x pure kernel compute) at 10M vertices.
+> **Summary**: On Apple M4 Max (14-core CPU / 32-core Metal GPU), geometry cutting (`way.cut_geom`) accounts for **less than 10% of total wall time** on a regional extract without external datasets (Amdahl's Law ceiling; [other builds spend more on it](#where-the-10-holds)), and a verified zero-allocation `wgpu`/WGSL Monoid + Prefix Scan PoC for Web Mercator z14 lines was **0.64x** of the existing 14-core Rust CPU implementation end-to-end (1.11x pure kernel compute) at 10M vertices.
 
 ---
 
@@ -40,7 +40,24 @@ Measured on `kanto.osm.pbf` (57.8M nodes, 9.3M ways, Web Mercator, no external d
 | `schema.tile+xyz` | 1.449s | 16.0% |
 | `tiler.group` | 0.270s | 3.0% |
 
-**Amdahl's Law takeaway**: All geometry cutting combined (points, lines, and polygons) represents only **~9.2% of total wall time at z14** (~0.50s / 5.41s) and **~8.8% at z4–z14** (~0.60s / 6.80s). Even an infinitely fast (0 ms) GPU geometry stage cannot speed up the end-to-end build by more than ~10%.
+**Amdahl's Law takeaway**: All geometry cutting combined (points, lines, and polygons) represents only **~9.2% of total wall time at z14** (~0.50s / 5.41s) and **~8.8% at z4–z14** (~0.60s / 6.80s). Even an infinitely fast (0 ms) GPU geometry stage cannot speed up this build by more than ~10%.
+
+### Where the 10% Holds
+
+The profile above is of one kind of build: a regional extract, without water polygons or any other external dataset. Cutting takes a larger share of others. Measured later with `--profile` at commit `00336c5`, on another machine (Linux x86-64, 4 threads, shared with other work, so to be read as rough), minimum zoom 0:
+
+| Build | Wall | Cutting (`way.cut_geom` share of `pass2_ways_cut` + `osm.late_cut`) | Ceiling if cutting took no time | `schema.tile` (joining, merging and repairing in tiles) |
+|---|---:|---:|---:|---:|
+| Kanto, OpenMapTiles, z0–14, with its external datasets | 61s | 11% | 1.12x | 37% |
+| Kanto, Protomaps, z0–15, with its external datasets | 57s | 17% | 1.20x | 33% |
+| Kanto, Shortbread, z0–14, with water polygons | 32s | 20% | 1.24x | 6% |
+| Sea of the world alone (water polygons, no OSM data), Shortbread, z0–12 | 36s | 37% | 1.60x | 19% |
+
+- `osm.late_cut` is wall time and includes waiting for the spill, so the shares are upper bounds.
+- `schema.tile` is geometry too (unions of polygons), but not what the PoC below does: it needs all of a tile's features at once.
+- A build of the whole planet was not measured.
+
+**This does not change the decision**: it rests as much on the PoC, which was slower end to end than the CPU (0.64x) whatever the share of the build. It does mean that "less than 10%" should not be quoted for builds with water polygons, and that a kernel that did beat the CPU would have more to gain there.
 
 ---
 
@@ -95,7 +112,7 @@ To test whether a GPU-native data-parallel algorithm could still significantly o
 ### When to Re-evaluate GPU Acceleration
 
 GPU offload should only be revisited if:
-- The **entire downstream tile pipeline** (multi-zoom expansion + GPU Radix Sort by `tile_key` + tile-local assembly) stays resident in VRAM without host readback, **and** CPU bottlenecks (`NodeStore` lookup, MLT encoding, gzip) have already been reduced so geometry work dominates wall time; or
+- The **entire downstream tile pipeline** (multi-zoom expansion + GPU Radix Sort by `tile_key` + tile-local assembly) stays resident in VRAM without host readback, **and** geometry work dominates wall time, because CPU bottlenecks (`NodeStore` lookup, MLT encoding, gzip) have already been reduced or because the build is of that kind (see [above](#where-the-10-holds)); or
 - Compute-heavy projections such as **HEALPix authalic projection** are processed in 100M+ vertex batches where ALU cost outweighs multi-pass memory bandwidth.
 
 ---
