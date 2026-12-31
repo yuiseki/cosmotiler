@@ -47,7 +47,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{FeatureWriter, GeometryType, LayerWriter, PropKind};
 
-use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon, clip_ring_halfplane, signed_area, Levels, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon, clip_polygon_by_rings, clip_ring_halfplane, signed_area, Levels, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup, Schema};
@@ -594,22 +594,7 @@ pub fn pieces_of_buffered_into(
                                 }
                                 continue;
                             }
-                            let mut ps = Vec::new();
-                            for (po, phs) in clip_polygon(simp_buf, &hs, &r) {
-                                let co = quantize_ring(&po, ix, iy);
-                                if co.is_empty() {
-                                    continue;
-                                }
-                                let mut rings = Vec::with_capacity(1 + phs.len());
-                                rings.push(co);
-                                for h in &phs {
-                                    let ch = quantize_ring(h, ix, iy);
-                                    if !ch.is_empty() {
-                                        rings.push(ch);
-                                    }
-                                }
-                                ps.push(rings);
-                            }
+                            let ps = tile_polys(simp_buf, &hs, &r, ix, iy);
                             if !ps.is_empty() {
                                 out.push(((k, f.face, ix, iy), TileFeature { layer: f.layer, props: f.props, geom: TileGeom::Polygons(ps) }));
                             }
@@ -1254,8 +1239,9 @@ fn cut_area_in(k: u8, o: &[Pt], hs: &[Vec<Pt>], b: Rect, subdivide_from: u64, m:
         for iy in iy0..=iy1 {
             for ix in ix0..=ix1 {
                 let r = tile_rect_m(ix, iy, m);
-                for (po, phs) in clip_polygon(o, hs, &r) {
-                    push_tile_poly(per, ix, iy, &po, &phs);
+                let ps = tile_polys(o, hs, &r, ix, iy);
+                if !ps.is_empty() {
+                    per.entry((ix, iy)).or_default().extend(ps);
                 }
             }
         }
@@ -1282,13 +1268,44 @@ fn span_rect(ix0: u32, ix1: u32, iy0: u32, iy1: u32) -> Rect {
 }
 
 fn push_tile_poly(per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>, ix: u32, iy: u32, po: &[Pt], phs: &[Vec<Pt>]) {
-    let co = quantize_ring(po, ix, iy);
-    if co.is_empty() {
-        return;
+    if let Some(p) = on_grid(po, phs, ix, iy) {
+        per.entry((ix, iy)).or_default().push(p);
     }
-    let mut rings = vec![co];
-    rings.extend(phs.iter().map(|h| quantize_ring(h, ix, iy)).filter(|h| !h.is_empty()));
-    per.entry((ix, iy)).or_default().push(rings);
+}
+
+/// A polygon rounded to a tile's grid; none if nothing is left of it.
+fn on_grid(o: &[Pt], hs: &[Vec<Pt>], ix: u32, iy: u32) -> Option<Vec<Vec<[i32; 2]>>> {
+    let co = quantize_ring(o, ix, iy);
+    if co.is_empty() {
+        return None;
+    }
+    let mut rings = Vec::with_capacity(1 + hs.len());
+    rings.push(co);
+    rings.extend(hs.iter().map(|h| quantize_ring(h, ix, iy)).filter(|h| !h.is_empty()));
+    Some(rings)
+}
+
+/// A polygon cut to the tile `r` and rounded to its grid. Pieces that each stand on their own; but
+/// where one of several touches or crosses itself, the polygon stays one, cut ring by ring:
+/// [`crate::vector::validity::repair`] tells the inside by how often the rings go round it, and
+/// where two pieces go round it opposite ways only both of them say that it is outside.
+fn tile_polys(o: &[Pt], hs: &[Vec<Pt>], r: &Rect, ix: u32, iy: u32) -> Vec<Vec<Vec<[i32; 2]>>> {
+    let ps: Vec<_> = clip_polygon(o, hs, r).into_iter().filter_map(|(o, hs)| on_grid(&o, &hs, ix, iy)).collect();
+    if ps.len() > 1 && !ps.iter().all(|p| crate::vector::validity::is_plain(p)) {
+        return clip_polygon_by_rings(o, hs, r).and_then(|(o, hs)| on_grid(&o, &hs, ix, iy)).into_iter().collect();
+    }
+    ps
+}
+
+/// Whether a ring in the rectangle, of no area, goes round nothing: it only runs along the
+/// rectangle's edge, or is tiny. (One that crosses itself can go round as much one way as the
+/// other.)
+fn holds_nothing(ring: &[Pt], r: &Rect) -> bool {
+    let along = ring.windows(2).all(|w| {
+        let (a, b) = (w[0], w[1]);
+        (a[0] == b[0] && (a[0] == r.x0 || a[0] == r.x1)) || (a[1] == b[1] && (a[1] == r.y0 || a[1] == r.y1))
+    });
+    along || bbox(ring).is_none_or(|b| (b.x1 - b.x0) * (b.y1 - b.y0) < MIN_AREA_PX)
 }
 
 /// Whether a ring is the rectangle itself, once round either way: its area is the rectangle's and
@@ -1327,9 +1344,9 @@ fn cut_polygon_subdivide(
     let ny = iy1 - iy0 + 1;
     if nx == 1 && ny == 1 {
         let r = tile_rect_m(ix0, iy0, m);
-        let res = clip_polygon(outer, holes, &r);
-        for (po, phs) in res {
-            push_tile_poly(per, ix0, iy0, &po, &phs);
+        let ps = tile_polys(outer, holes, &r, ix0, iy0);
+        if !ps.is_empty() {
+            per.entry((ix0, iy0)).or_default().extend(ps);
         }
         return;
     }
@@ -1351,12 +1368,13 @@ fn cut_polygon_subdivide(
         if po.is_empty() {
             return;
         }
-        let o_area = signed_area(&po);
-        if o_area.abs() < MIN_AREA_PX {
-            return;
-        }
         let hr = span_rect(hx0, hx1, hy0, hy1);
         let hr = Rect { x0: hr.x0 - m, y0: hr.y0 - m, x1: hr.x1 + m, y1: hr.y1 + m };
+        let o_area = signed_area(&po);
+        if o_area.abs() < MIN_AREA_PX && holds_nothing(&po, &hr) {
+            return;
+        }
+        let covered = o_area > 0.0 && is_rect(&po, o_area, &hr);
         let mut phs = Vec::new();
         for h in holes {
             let ch = clip_ring_halfplane(h, axis, at, above);
@@ -1364,16 +1382,18 @@ fn cut_polygon_subdivide(
                 continue;
             }
             let a = signed_area(&ch);
-            if a.abs() < MIN_AREA_PX {
+            if a.abs() < MIN_AREA_PX && holds_nothing(&ch, &hr) {
                 continue;
             }
-            if is_rect(&ch, a, &hr) {
-                // This hole covers the entire sub-rectangle: nothing of the polygon survives here.
+            if covered && is_rect(&ch, a, &hr) {
+                // This hole covers the entire sub-rectangle, as the outline does once: nothing of
+                // the polygon survives here. (Where the outline runs through what a hole covers,
+                // it may go round some of it twice.)
                 return;
             }
             phs.push(ch);
         }
-        if phs.is_empty() && o_area > 0.0 && is_rect(&po, o_area, &hr) {
+        if phs.is_empty() && covered {
             full.push([hx0, hx1, hy0, hy1]);
             return;
         }

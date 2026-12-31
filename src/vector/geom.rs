@@ -538,24 +538,47 @@ pub fn clip_polygon(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<Polygon> {
 /// Used by recursive subdivision so intermediate multi-tile strips keep single-tile precision.
 ///
 /// The chains know how the rings run inside the rectangle, but not how often they go round it as a
-/// whole. Of rings that cross themselves the closing can take the wrong side, and [`contains`]
-/// takes a rectangle gone round twice for one outside. Either way every point is off by the same
-/// number of turns, so the area is off by that number of rectangles: half a rectangle tells the two
-/// apart. (That the polygon is larger than the piece does not: a loop the other way takes from the
-/// polygon's area, and a polygon may be larger than the rectangle.) The rings are then cut one by
-/// one (Sutherland-Hodgman), which may leave zero-width bridges but keeps the turns.
+/// whole. Of rings that touch or cross themselves or each other the closing can take the wrong side
+/// (every point is then off by the same number of turns, and the area by that many rectangles),
+/// [`contains`] takes a rectangle gone round twice for one outside, and a ring inside that has its
+/// first point in no piece is left out. All of it shows in the area: it has to be the one the rings
+/// have in the rectangle, but for the needles left out. Where it is not, the rings are cut one by one.
 pub fn clip_polygon_with_tol(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect, small: f64) -> Vec<Polygon> {
     let out = clip_polygon_chains(outer, holes, r, small);
     let area_of = |o: &[Pt], hs: &[Vec<Pt>]| area_within(o, r) + hs.iter().map(|h| area_within(h, r)).sum::<f64>();
     let got: f64 = out.iter().map(|(o, hs)| area_of(o, hs)).sum();
-    if (got - area_of(outer, holes)).abs() < 0.5 * (r.x1 - r.x0) * (r.y1 - r.y0) {
+    let needles = 16.0 * small * small + 1e-7 * (r.x1 - r.x0) * (r.y1 - r.y0);
+    if (got - area_of(outer, holes)).abs() <= needles {
         return out;
     }
+    clip_polygon_by_rings(outer, holes, r).into_iter().collect()
+}
+
+/// Whether a hole has a point inside the outline or on it, whichever way either crosses itself.
+fn reaches_into(hole: &[Pt], outer: &[Pt]) -> bool {
+    let Some(b) = ring_bbox(hole) else { return false };
+    let side = |a: Pt, b: Pt, p: Pt| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    goes_round(outer, hole[0]) != 0
+        || outer.windows(2).any(|w| {
+            let (c, d) = (w[0], w[1]);
+            rects_overlap(&Rect { x0: c[0].min(d[0]), y0: c[1].min(d[1]), x1: c[0].max(d[0]), y1: c[1].max(d[1]) }, &b)
+                && hole.windows(2).any(|v| {
+                    let (p, q) = (v[0], v[1]);
+                    side(c, d, p) * side(c, d, q) <= 0.0 && side(p, q, c) * side(p, q, d) <= 0.0
+                })
+        })
+}
+
+/// A polygon cut to a rectangle ring by ring (Sutherland-Hodgman): one polygon, whose rings may run
+/// along the rectangle's edge and back (zero-width bridges), and go round every point inside as often
+/// as before.
+pub fn clip_polygon_by_rings(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Option<Polygon> {
     let o = clip_ring(outer, r);
     if o.is_empty() {
-        return vec![];
+        return None;
     }
-    vec![(orient(o, true), holes.iter().map(|h| clip_ring(h, r)).filter(|h| !h.is_empty()).map(|h| orient(h, false)).collect())]
+    let holes = holes.iter().map(|h| clip_ring(h, r)).filter(|h| !h.is_empty() && reaches_into(h, &o)).map(|h| orient(h, false)).collect();
+    Some((orient(o, true), holes))
 }
 
 fn ring_bbox(ring: &[Pt]) -> Option<Rect> {
@@ -1006,6 +1029,23 @@ pub fn assemble_open(parts: Vec<Vec<Pt>>) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
         if chain.first() == chain.last() && chain.len() >= 4 { closed.push(chain) } else { open.push(chain) }
     }
     (closed, open)
+}
+
+/// How often a closed ring goes round a point, to the left.
+pub fn goes_round(ring: &[Pt], p: Pt) -> i32 {
+    ring.windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let left = || (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+            if a[1] <= p[1] && p[1] < b[1] {
+                (left() > 0.0) as i32
+            } else if b[1] <= p[1] && p[1] < a[1] {
+                -((left() < 0.0) as i32)
+            } else {
+                0
+            }
+        })
+        .sum()
 }
 
 /// Even-odd point in ring.

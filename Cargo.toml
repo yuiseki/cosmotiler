@@ -40,6 +40,7 @@ name = "gpu_poc"
 required-features = ["gpu-exp"]
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 serde_json = "1.0.157"
 
