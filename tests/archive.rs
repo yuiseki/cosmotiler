@@ -101,3 +101,34 @@ fn face_writers_drop_removes_scratch_on_abort() {
     }
     assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
 }
+
+/// Tiles are hashed many at once, and those that share a place in the scratch file once: each must
+/// still come back as it was put in, and alike ones be held once.
+#[test]
+fn tiles_of_many_come_back_as_they_were() {
+    let (out, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // Zoom 9 is 262,144 tiles: some alike in runs, some alike far apart, the rest each its own.
+    let content = |x: u32, y: u32| match (x * 7 + y * 13) % 5 {
+        0 | 1 => "sea".to_string(),
+        2 => format!("wood {}", (x ^ y) % 97),
+        _ => format!("tile {x} {y}"),
+    };
+    let mut w = FaceWriters::new(out.path(), cache.path(), 9, 9, "").unwrap();
+    let mut different = std::collections::HashSet::new();
+    for (x, y) in (0..512).flat_map(|x| (0..512).map(move |y| (x, y))) {
+        let c = content(x, y);
+        w.add(0, 9, x, y, c.as_bytes()).unwrap();
+        different.insert(c);
+    }
+    let summary = w.finish().unwrap();
+    let path = out.path().join(&summary[0].file);
+    let header = std::fs::read(&path).unwrap();
+    let count = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    assert_eq!((count(72), count(88)), (1 << 18, different.len() as u64), "tiles, contents");
+    let archive = pmtiles::PmTilesReader::new_with_path(&path).unwrap();
+    // Every eleventh, for time.
+    for (x, y) in (0..512).flat_map(|x| (0..512).map(move |y| (x, y))).step_by(11) {
+        let got = archive.get_tile(pmtiles::TileCoord::new(9, x, y).unwrap()).unwrap().unwrap();
+        assert_eq!(&got[..], content(x, y).as_bytes(), "{x}, {y}");
+    }
+}

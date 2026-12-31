@@ -647,10 +647,19 @@ impl FaceWriters {
                 s.chunks.par_iter_mut().for_each(|c| c.sort_unstable_by_key(|e| e.id));
                 let apart = uniform_last_zoom(&s.chunks, &map)?;
                 let mut w = self.create(face, zooms_held(&s.chunks)?.unwrap_or((self.spec.min_order, self.spec.max_order)))?;
+                let mut keys = ContentKeys::new();
+                let mut batch: Vec<TileEntry> = Vec::with_capacity(KEYED_AT_ONCE);
+                let mut write = |batch: &mut Vec<TileEntry>| -> Result<()> {
+                    for (e, key) in batch.iter().zip(keys.of(batch, &map)) {
+                        let data = &map[e.off()..e.off() + e.len()];
+                        w.add_tile(TileCoord::from(TileId::new(e.id)?), data, (Some(e.id) != apart).then_some(key))?;
+                    }
+                    batch.clear();
+                    Ok(())
+                };
                 let mut add = |e: TileEntry| -> Result<()> {
-                    let data = &map[e.off()..e.off() + e.len()];
-                    let key = (Some(e.id) != apart).then(|| XxHash3_128::oneshot(data));
-                    Ok(w.add_tile(TileCoord::from(TileId::new(e.id)?), data, key)?)
+                    batch.push(e);
+                    if batch.len() == KEYED_AT_ONCE { write(&mut batch) } else { Ok(()) }
                 };
                 if s.chunks.len() == 1 {
                     for &e in &s.chunks[0] {
@@ -678,6 +687,7 @@ impl FaceWriters {
                         add(e)?;
                     }
                 }
+                write(&mut batch)?;
                 w.finalize()?;
                 drop(map);
                 std::fs::remove_file(&path)?;
@@ -689,6 +699,56 @@ impl FaceWriters {
             })
             .collect::<Result<_>>()?;
         Ok(out)
+    }
+}
+
+/// Tiles whose content is hashed at once, on all threads.
+const KEYED_AT_ONCE: usize = 1 << 16;
+
+/// The hashes of tiles' contents, by which the archive holds alike ones once. Most tiles share
+/// theirs with others (the sea, a wood) and with them the place in the scratch file: the hashes of
+/// the last places seen are kept, as many as there are slots.
+struct ContentKeys {
+    slots: Vec<(u64, u128)>,
+}
+
+impl ContentKeys {
+    const SLOTS: usize = 1 << 16;
+
+    fn new() -> Self {
+        Self { slots: vec![(u64::MAX, 0); Self::SLOTS] }
+    }
+
+    /// The hash of each tile's content.
+    fn of(&mut self, tiles: &[TileEntry], data: &[u8]) -> Vec<u128> {
+        let slot = |off: usize| (off as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as usize >> (usize::BITS - Self::SLOTS.ilog2());
+        // Those not kept, each place once as long as its slot is not taken by another.
+        let mut keys = vec![0; tiles.len()];
+        let mut from: Vec<u32> = vec![u32::MAX; tiles.len()];
+        let mut new: Vec<TileEntry> = vec![];
+        let mut asked: Vec<(u64, u32)> = vec![(u64::MAX, 0); Self::SLOTS];
+        for (i, e) in tiles.iter().enumerate() {
+            let (off, at) = (e.off() as u64, slot(e.off()));
+            if self.slots[at].0 == off {
+                keys[i] = self.slots[at].1;
+            } else {
+                if asked[at].0 != off {
+                    asked[at] = (off, new.len() as u32);
+                    new.push(*e);
+                }
+                from[i] = asked[at].1;
+            }
+        }
+        let hashed: Vec<u128> = new.par_iter().map(|e| XxHash3_128::oneshot(&data[e.off()..e.off() + e.len()])).collect();
+        for (e, key) in new.iter().zip(&hashed) {
+            self.slots[slot(e.off())] = (e.off() as u64, *key);
+        }
+        for (key, from) in keys.iter_mut().zip(from) {
+            if from != u32::MAX {
+                *key = hashed[from as usize];
+            }
+        }
+        keys
     }
 }
 
