@@ -199,7 +199,7 @@ impl Spill {
     pub fn add(&mut self, pieces: Vec<Piece>) -> Result<()> {
         let (first, step) = self.orders;
         for ((k, face, ix, iy), f) in pieces {
-            if step > 1 && k.wrapping_sub(first) % step != 0 {
+            if k < first || (step > 1 && !(k - first).is_multiple_of(step)) {
                 continue;
             }
             if let TileGeom::Full { nx, ny, m } = f.geom {
