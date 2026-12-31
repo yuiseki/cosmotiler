@@ -586,7 +586,12 @@ fn holes_beside_the_outline() {
             let mut h = h[1..].to_vec();
             h.rotate_left(from);
             assert_eq!(holes(close(h.clone())), kept, "{h:?}");
+            assert_eq!(holes(turned(&close(h.clone()))), kept, "{h:?}");
         }
+    }
+    // Past a corner of the outline, across the line one of its edges is on.
+    for h in [close(vec![[29.0, 10.0], [32.0, 10.0], [32.0, 7.0]]), close(vec![[10.0, 29.0], [10.0, 32.0], [7.0, 32.0]])] {
+        assert_eq!((holes(h.clone()), holes(turned(&h))), (0, 0), "{h:?}");
     }
 }
 
@@ -639,6 +644,13 @@ fn rings_that_share_points() {
             let crossing = from_there(&boxed(10.5, 21.0, x, 27.0));
             assert_eq!(geom::group_rings(vec![crossing, bay.clone()]).len(), polys, "{x}");
         }
+        // By slanted edges: a corner beyond one is out, though in the box around it, or in line with
+        // another; a corner on one is not.
+        let slanted = close(vec![[20.0, 0.0], [40.0, 20.0], [20.0, 40.0], [0.0, 20.0]]);
+        for (corner, polys) in [([31.0, 9.0], 2), ([30.0, 10.0], 1), ([29.0, 11.0], 1), ([22.0, -2.0], 2)] {
+            let ring = from_there(&close(vec![[20.0, 10.0], corner, [30.0, 25.0], [15.0, 25.0]]));
+            assert_eq!(geom::group_rings(vec![ring, slanted.clone()]).len(), polys, "{corner:?}");
+        }
         // One corner in common, from within and from without, at each corner.
         for (x, y) in [(10.0, 20.0), (18.0, 20.0), (18.0, 28.0), (10.0, 28.0)] {
             let (sx, sy) = (if x < 14.0 { 1.0 } else { -1.0 }, if y < 24.0 { 1.0 } else { -1.0 });
@@ -678,6 +690,9 @@ fn the_point_on_the_surface_by_hand() {
     let arms = |x: [f64; 4]| close(vec![[x[0], 50.0], [x[3], 50.0], [x[3], 70.0], [x[2], 70.0], [x[2], 52.0], [x[1], 52.0], [x[1], 70.0], [x[0], 70.0]]);
     assert_eq!(at(&[(arms([1.0, 6.0, 8.0, 9.0]), vec![])]), [3.5, 60.0]);
     assert_eq!(at(&[(arms([1.0, 2.0, 10.0, 15.0]), vec![])]), [12.5, 60.0]);
+    // The same far from the origin.
+    assert_eq!(at(&[(arms([100.0, 110.0, 112.0, 117.0]), vec![])]), [105.0, 60.0]);
+    assert_eq!(at(&[(arms([100.0, 105.0, 107.0, 117.0]), vec![])]), [112.0, 60.0]);
     // Slanted sides: at 65 from 2.5 to 17.5 of 0..20 below.
     assert_eq!(at(&[(close(vec![[0.0, 60.0], [20.0, 60.0], [16.0, 70.0], [5.0, 70.0]]), vec![])]), [(2.5 + 18.0) / 2.0, 65.0]);
     // Corners half way up: near there all the same, within.
