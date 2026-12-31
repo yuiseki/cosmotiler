@@ -682,7 +682,7 @@ fn the_point_on_the_surface_by_hand() {
     assert_eq!(at(&[(close(vec![[0.0, 60.0], [20.0, 60.0], [16.0, 70.0], [5.0, 70.0]]), vec![])]), [(2.5 + 18.0) / 2.0, 65.0]);
     // Corners half way up: near there all the same, within.
     let p = at(&[(close(vec![[1000.0, 1000.0], [1010.0, 1010.0], [1000.0, 1020.0], [990.0, 1010.0]]), vec![])]);
-    assert!((p[0] - 1000.0).abs() < 1e-6 && p[1] > 1010.0 && p[1] < 1010.000_001, "{p:?}");
+    assert!((p[0] - 1000.0).abs() < 1e-6 && p[1] > 1010.0 && p[1] < 1010.0 + 1e-6, "{p:?}");
     // Nothing to be within: the first point.
     let flat = close(vec![[3.0, 7.0], [9.0, 7.0], [6.0, 7.0]]);
     assert_eq!(at(&[(flat.clone(), vec![])]), [3.0, 7.0]);

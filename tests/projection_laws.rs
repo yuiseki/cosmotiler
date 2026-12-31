@@ -340,6 +340,16 @@ proptest! {
         let quick = WebMercator.project_polygon(&ring, &[], 0.0);
         let of_all = cosmotiler::project::polygon_from_lines(&ring, &[], |r| WebMercator.project_line(r, 0.0));
         prop_assert_eq!(quick, of_all);
+        // With a hole there is no quick way, and the hole stays.
+        let hole: Vec<Pt> = [[-0.5, 29.5], [-0.5, 30.5], [0.5, 30.5], [0.5, 29.5], [-0.5, 29.5]].map(|p| [p[0] + middle, p[1]]).to_vec();
+        let holes = [hole];
+        let of_all = cosmotiler::project::polygon_from_lines(&ring, &holes, |r| WebMercator.project_line(r, 0.0));
+        prop_assert_eq!(WebMercator.project_polygon(&ring, &holes, 0.0), of_all);
+        let around = vec![[middle - 5.0, 25.0], [middle + 5.0, 25.0], [middle + 5.0, 35.0], [middle - 5.0, 35.0], [middle - 5.0, 25.0]];
+        if middle.abs() < 170.0 {
+            let made = WebMercator.project_polygon(&around, &holes, 0.0);
+            prop_assert!(made.len() == 1 && made[0].1.len() == 1 && made[0].1[0].1.len() == 1, "{:?}", made);
+        }
     }
 
     /// A tile is within bounds when its column and row are, their own included.

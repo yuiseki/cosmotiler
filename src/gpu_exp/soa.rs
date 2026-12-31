@@ -61,10 +61,10 @@ impl SoaLines {
                     if let Ok(osmpbf::BlobDecode::OsmData(block)) = blobs[i].decode() {
                         for group in block.groups() {
                             for dn in group.dense_nodes() {
-                                nodes.push((dn.id(), (dn.decimicro_lon()), (dn.decimicro_lat()) as i32));
+                                nodes.push((dn.id(), dn.decimicro_lon(), dn.decimicro_lat()));
                             }
                             for n in group.nodes() {
-                                nodes.push((n.id(), n.decimicro_lon(), n.decimicro_lat() as i32));
+                                nodes.push((n.id(), n.decimicro_lon(), n.decimicro_lat()));
                             }
                             if group.ways().next().is_some() {
                                 has_ways = true;
