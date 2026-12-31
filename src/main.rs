@@ -433,18 +433,27 @@ fn run_vector(args: &[String]) -> Result<()> {
         // Within the extract's bounds, as Planetiler reads other sources.
         let within = osm::header_bounds(&input)?;
         // Natural Earth first: the schema joins some of it with OpenStreetMap.
-        let mut ne = read_natural_earth(schema, natural_earth.as_deref(), &cache, within)?;
-        match (schema.reads_landcover(), landcover.as_deref()) {
-            (false, _) | (true, Some("none")) => {}
-            (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, --landcover none to go without, or --download to fetch it", schema.name()),
-            (true, Some(path)) => {
-                let t_lc = Instant::now();
-                let (fs, records) = cosmotiler::natural_earth::read_landcover(schema, std::path::Path::new(path), within)?;
-                eprintln!("land cover: {records} records -> {} features in {:.2?}", fs.len(), t_lc.elapsed());
-                ne.extend(fs);
-            }
-        }
-        read_qrank(schema, qrank.as_deref())?;
+        // The ranks have nothing to do with it, and take their time as well.
+        let (ne, ranks) = std::thread::scope(|sc| {
+            let ranks = sc.spawn(|| read_qrank(schema, qrank.as_deref()));
+            let ne = (|| -> Result<_> {
+                let mut ne = read_natural_earth(schema, natural_earth.as_deref(), &cache, within)?;
+                match (schema.reads_landcover(), landcover.as_deref()) {
+                    (false, _) | (true, Some("none")) => {}
+                    (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, --landcover none to go without, or --download to fetch it", schema.name()),
+                    (true, Some(path)) => {
+                        let t_lc = Instant::now();
+                        let (fs, records) = cosmotiler::natural_earth::read_landcover(schema, std::path::Path::new(path), within)?;
+                        eprintln!("land cover: {records} records -> {} features in {:.2?}", fs.len(), t_lc.elapsed());
+                        ne.extend(fs);
+                    }
+                }
+                Ok(ne)
+            })();
+            (ne, ranks.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+        });
+        let ne = ne?;
+        ranks?;
         // Lake centerlines (Planetiler's lake_centerline.parquet), for the schemas that label
         // waters along them; without, each water has a point.
         match (schema.reads_lake_centerlines(), lake_centerlines.as_deref()) {
@@ -562,7 +571,7 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
             Ok((writers, tiles, features, d_add))
         });
-        // Process huge buckets one at a time on the outer loop with a 1-bucket read-ahead thread
+        // Process huge buckets two at a time on the outer loop with a 1-bucket read-ahead thread
         // so all Rayon workers collaborate on their inner `group_vec` + `tiles.into_par_iter()`
         // while keeping peak RSS bounded on large extracts (US/Planet). Scale the threshold with
         // thread count so concurrent smaller buckets stay within ~128 MB raw (~0.6-1 GB expanded).
@@ -746,11 +755,26 @@ fn run_vector(args: &[String]) -> Result<()> {
                             }
                         }
                     });
-                    for raw in brx {
-                        process_raw(&tx, raw?)?;
-                    }
+                    // Two at a time: the last tiles of one leave threads for the next. (The reader is
+                    // let go when both have stopped, at an error too.)
+                    let brx = std::sync::Arc::new(std::sync::Mutex::new(brx));
+                    let work = || {
+                        let (brx, tx, process_raw) = (brx.clone(), tx.clone(), &process_raw);
+                        move || -> Result<()> {
+                            loop {
+                                let next = brx.lock().unwrap().recv();
+                                let Ok(raw) = next else { return Ok(()) };
+                                process_raw(&tx, raw?)?;
+                            }
+                        }
+                    };
+                    let (one, two) = (work(), work());
+                    drop(brx);
+                    let two = bsc.spawn(two);
+                    let one = one();
+                    let two = two.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
                     let _ = reader.join();
-                    Ok(())
+                    one.and(two)
                 })?;
             }
             small.par_iter().with_max_len(1).try_for_each_with(tx, |tx, b| {
