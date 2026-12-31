@@ -326,15 +326,15 @@ impl Bucket {
 
     /// The pieces of the bucket, one for each tile.
     pub fn read(&self) -> Result<Vec<Piece>> {
-        Ok(self.records()?.into_iter().flat_map(unfold).collect())
+        Ok(self.records()?.0.into_iter().flat_map(unfold).collect())
     }
 
     /// The pieces of the tiles that `keep` picks. Of the tiles with nothing but whole squares, and
     /// the same ones, only the first has its pieces; the others are told in [`Folded::same`]. A
     /// bucket with more than `limit` pieces comes whole, as from [`Bucket::read`].
     pub fn read_folded(&self, keep: impl Fn(TileKey) -> bool, limit: usize) -> Result<Folded> {
-        let mut records = self.records()?;
-        if !records.iter().any(|(_, f)| matches!(f.geom, TileGeom::Full { .. })) {
+        let (mut records, has_full) = self.records()?;
+        if !has_full {
             records.retain(|(key, _)| keep(*key));
             return Ok(Folded { pieces: records, ..Default::default() });
         }
@@ -421,8 +421,9 @@ impl Bucket {
         Ok(Folded { pieces, same })
     }
 
-    /// The bucket's pieces as they were spilled, covered tiles in blocks.
-    fn records(&self) -> Result<Vec<Piece>> {
+    /// The bucket's pieces as they were spilled, covered tiles in blocks, and whether any record
+    /// is a [`TileGeom::Full`] block.
+    fn records(&self) -> Result<(Vec<Piece>, bool)> {
         let file = match &self.path {
             Some(p) => {
                 use std::io::Read;
@@ -435,9 +436,11 @@ impl Bucket {
             }
             None => vec![],
         };
-        let mut out = self.decode_all(&file)?;
-        out.extend(self.decode_all(&self.mem)?);
-        Ok(out)
+        let mut has_full = false;
+        let mut out = Vec::with_capacity((file.len() + self.mem.len()) / 32);
+        self.decode_into(&file, &mut out, &mut has_full)?;
+        self.decode_into(&self.mem, &mut out, &mut has_full)?;
+        Ok((out, has_full))
     }
 
     pub fn block_bits(&self) -> u8 {
@@ -452,15 +455,21 @@ impl Bucket {
         ((block >> bits) << shift, (block & ((1u32 << bits) - 1)) << shift)
     }
 
-    fn decode_all(&self, data: &[u8]) -> Result<Vec<Piece>> {
+    fn decode_into(&self, data: &[u8], out: &mut Vec<Piece>, has_full: &mut bool) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
         let (k, face, _) = self.key;
         let (bx, by) = self.origin();
-        let mut out = Vec::with_capacity(data.len() / 32);
         let mut pos = 0;
         while pos < data.len() {
-            out.push(decode(&data, &mut pos, k, face, bx, by)?);
+            let p = decode(data, &mut pos, k, face, bx, by)?;
+            if matches!(p.1.geom, TileGeom::Full { .. }) {
+                *has_full = true;
+            }
+            out.push(p);
         }
-        Ok(out)
+        Ok(())
     }
 }
 

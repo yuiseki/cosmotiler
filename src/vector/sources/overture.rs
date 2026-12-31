@@ -3,24 +3,21 @@
 //! its columns, nested ones too, and its geometry (WKB). One file of several types is read too,
 //! by its `type` column, as Protomaps' `download-overture.sh` makes one with DuckDB.
 
-use std::fs::File;
-use std::io::Read;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use bytes::Bytes;
 use parquet::column::reader::ColumnReader;
 use parquet::data_type::ByteArray;
-use parquet::errors::ParquetError;
 use parquet::file::metadata::RowGroupMetaData;
-use parquet::file::reader::{ChunkReader, FileReader, Length, RowGroupReader};
+use parquet::file::reader::{FileReader, RowGroupReader};
 use parquet::file::serialized_reader::SerializedFileReader;
 use parquet::file::statistics::Statistics;
 use parquet::record::Field;
 use parquet::schema::types::Type;
 use rayon::prelude::*;
+
+use super::geoparquet::PreadFile;
 
 use crate::schema::{Class, Draw, Props, PropsInterner, PropsTable, Schema};
 use crate::spill::Spill;
@@ -436,65 +433,8 @@ pub struct Stats {
     pub across_faces: u64,
 }
 
-/// Thread-safe Parquet [`ChunkReader`] backed by `pread` (`FileExt::read_at`), so multiple row
-/// groups of the same file can be read concurrently without racing on a shared seek offset.
-struct PreadFile {
-    file: Arc<File>,
-    len: u64,
-}
-
-struct PreadReader {
-    file: Arc<File>,
-    pos: u64,
-    len: u64,
-}
-
-impl Read for PreadReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.pos >= self.len {
-            return Ok(0);
-        }
-        let max = (self.len - self.pos).min(buf.len() as u64) as usize;
-        let n = self.file.read_at(&mut buf[..max], self.pos)?;
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
-impl Length for PreadFile {
-    fn len(&self) -> u64 {
-        self.len
-    }
-}
-
-impl ChunkReader for PreadFile {
-    type T = PreadReader;
-
-    fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
-        Ok(PreadReader { file: Arc::clone(&self.file), pos: start, len: self.len })
-    }
-
-    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
-        if start.saturating_add(length as u64) > self.len {
-            return Err(ParquetError::EOF(format!("expected {length} bytes at {start}, file len is {}", self.len)));
-        }
-        let mut buf = vec![0u8; length];
-        let mut filled = 0;
-        while filled < length {
-            let n = self.file.read_at(&mut buf[filled..], start + filled as u64)?;
-            if n == 0 {
-                return Err(ParquetError::EOF(format!("unexpected EOF at {}", start + filled as u64)));
-            }
-            filled += n;
-        }
-        Ok(Bytes::from(buf))
-    }
-}
-
 fn open(path: &Path) -> Result<SerializedFileReader<PreadFile>> {
-    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let len = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
-    SerializedFileReader::new(PreadFile { file: Arc::new(file), len }).with_context(|| format!("reading {} as Parquet", path.display()))
+    PreadFile::open_parquet(path)
 }
 
 /// Pre-encoded output of cutting a chunk of features: properties are already serialized and
