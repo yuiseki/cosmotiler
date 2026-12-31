@@ -323,6 +323,40 @@ fn web_mercator_at_its_ends() {
     assert_eq!(range(2, [170.0, 80.0, 500.0, 89.0]), (3, 3, 3, 3));
 }
 
+proptest! {
+    #![proptest_config(config(4_000))]
+
+    /// Most polygons lie within the square: their quick way gives what the way of all does, on
+    /// whichever turn of the world they are given, each point on its own turn too, and across the
+    /// antimeridian.
+    #[test]
+    fn the_quick_way_of_polygons_is_that_of_all(
+        middle in prop_oneof![-170.0..170.0f64, prop::sample::select(vec![-180.0, 180.0, 179.0, 0.0])],
+        around in prop::collection::vec((prop_oneof![4 => -9.0..9.0f64, 1 => Just(0.0), 1 => -100.0..100.0f64], -9.0..9.0f64), 2..9),
+        turns in prop::collection::vec(prop::sample::select(vec![0.0, 0.0, 0.0, 360.0, -360.0]), 9), turn in prop::sample::select(vec![0.0, 360.0, -720.0]),
+    ) {
+        let mut ring: Vec<Pt> = around.iter().zip(&turns).map(|((dx, dy), t)| [middle + dx + turn + t, 30.0 + dy]).collect();
+        ring.push(ring[0]);
+        let quick = WebMercator.project_polygon(&ring, &[], 0.0);
+        let of_all = cosmotiler::project::polygon_from_lines(&ring, &[], |r| WebMercator.project_line(r, 0.0));
+        prop_assert_eq!(quick, of_all);
+    }
+
+    /// A tile is within bounds when its column and row are, their own included.
+    #[test]
+    fn tiles_within_bounds(z in 0..6u8, x in 0..32u32, y in 0..32u32, a in (-190.0..190.0f64, -90.0..90.0f64), b in (-190.0..190.0f64, -90.0..90.0f64)) {
+        let last = (1u32 << z) - 1;
+        let (x, y) = (x.min(last), y.min(last));
+        let bounds = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+        let n = f64::from(1u32 << z);
+        let (low, high) = (WebMercator.to_lon_lat(0, f64::from(x) / n, f64::from(y) / n), WebMercator.to_lon_lat(0, f64::from(x + 1) / n, f64::from(y + 1) / n));
+        // Beyond the ends of the world its outermost tiles stand for what is there.
+        let far = |v: f64, at_end: bool, to: f64| if at_end { to } else { v };
+        let meets = bounds[0] < far(high.0, x == last, 1e9) && bounds[2] >= far(low.0, x == 0, -1e9) && bounds[1] < far(high.1, y == last, 1e9) && bounds[3] >= far(low.1, y == 0, -1e9);
+        prop_assert_eq!(WebMercator::tile_in_bounds((z, 0, x, y), bounds), meets, "{:?} {:?} {:?}", bounds, low, high);
+    }
+}
+
 /// Corners of faces are places, and further beyond an edge in a cap a point is held to it.
 #[test]
 fn corners_and_beyond() {
