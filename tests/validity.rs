@@ -122,3 +122,26 @@ fn whatever_the_ring_the_repaired_polygons_are_valid() {
     }
     assert!(plain > 200 && crossed > 1000, "{plain} {crossed}");
 }
+
+/// Every ring of four points of a small grid: the short way for four corners says what two sides
+/// that meet say.
+#[test]
+fn four_corners_are_plain_when_no_two_sides_meet() {
+    let at = |k: i32| [k % 4, k / 4];
+    let side = |a: [i32; 2], b: [i32; 2], p: [i32; 2]| ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])).signum();
+    let on = |a: [i32; 2], b: [i32; 2], p: [i32; 2]| side(a, b, p) == 0 && (0..2).all(|v| p[v] >= a[v].min(b[v]) && p[v] <= a[v].max(b[v]));
+    let meet = |a, b, c, d| (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) || on(a, b, c) || on(a, b, d) || on(c, d, a) || on(c, d, b);
+    let mut plain = 0;
+    for k in 0..16i32.pow(4) {
+        let p = [at(k % 16), at(k / 16 % 16), at(k / 256 % 16), at(k / 4096)];
+        if (0..4).any(|i| p[i] == p[(i + 1) % 4]) {
+            continue;
+        }
+        // Sides that follow each other may not turn back; the others may not meet.
+        let back = (0..4).any(|i| on(p[i], p[(i + 1) % 4], p[(i + 2) % 4]) || on(p[(i + 1) % 4], p[(i + 2) % 4], p[i]));
+        let want = !back && !meet(p[0], p[1], p[2], p[3]) && !meet(p[1], p[2], p[3], p[0]);
+        assert_eq!(is_plain(&[vec![p[0], p[1], p[2], p[3], p[0]]]), want, "{p:?}");
+        plain += want as u32;
+    }
+    assert!(plain > 10_000, "{plain}");
+}

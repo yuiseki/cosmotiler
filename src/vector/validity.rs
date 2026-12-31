@@ -54,6 +54,14 @@ pub fn is_plain(poly: &[Vec<Q>]) -> bool {
         && r.len() <= 17
     {
         let n = r.len() - 1;
+        // Four corners that all turn the same way make a ring that goes round once: most buildings.
+        // (With five they can make a star.)
+        if n == 4 {
+            let turns = [side(r[0], r[1], r[2]), side(r[1], r[2], r[3]), side(r[2], r[3], r[0]), side(r[3], r[0], r[1])];
+            if turns.iter().all(|t| *t > 0) || turns.iter().all(|t| *t < 0) {
+                return true;
+            }
+        }
         return (0..n).all(|i| (i + 1..n).all(|j| !ring_edges_clash(r, n, i, j)));
     }
     // The edges from left to right: each is compared with those that start before it ends.

@@ -3,35 +3,32 @@
 //! of one another are grouped; a group of several is grown by a buffer, unioned and shrunk back
 //! (mitred joins, as Planetiler's JTS buffer); then polygons and holes are kept by area.
 //!
-//! The union and the offsets are i_overlay's. Coordinates are a tile's 4096 grid; distances and
-//! areas are in pixels of a 256-pixel tile.
+//! The union and the offsets are [`crate::vector::offset`]'s, and i_overlay's where that cannot tell.
+//! Coordinates are a tile's 4096 grid; distances and areas are in pixels of a 256-pixel tile.
 
 use std::cell::RefCell;
 
 use i_overlay::core::fill_rule::FillRule;
-use i_overlay::core::overlay::{Overlay, ShapeType};
+use i_overlay::core::overlay::{ContourDirection, Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::simplify::Simplify;
 use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::i_float::int::point::IntPoint;
-use i_overlay::i_shape::flat::buffer::FlatContoursBuffer;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
-use i_overlay::mesh::int::outline::offset::IntOutlineOffset;
-use i_overlay::mesh::int::style::{IntLineJoin, IntOutlineStyle};
-use i_overlay::mesh::math::MathMode;
 use rayon::prelude::*;
+
+use crate::vector::offset::{Offset, Rings, Tracer, rings_are_apart, twice_area};
 
 /// A polygon: its outer ring, then its holes.
 pub type Poly = Vec<Vec<[i32; 2]>>;
 
 const PX: f64 = 16.0;
-/// Sub-grid integer scale for i_overlay's integer engine (1 tile grid unit = 64 int units;
-/// 1 pixel = 1024 int units, so 0.0625 px = 64 int units and 0.5 px = 512 int units).
-const INT_SCALE: i32 = 64;
-const INT_SCALE_SHIFT: u32 = 6;
+/// Sub-grid integer scale: 1 tile grid unit = 256 int units, 1 pixel = 4096 of them.
+const INT_SCALE: i32 = 256;
+const INT_SCALE_SHIFT: u32 = 8;
 /// Safe maximum absolute grid coordinate before scaling by `INT_SCALE` (with miter padding).
-const MAX_SAFE_GRID: i32 = 1_000_000;
+const MAX_SAFE_GRID: i32 = 250_000;
 
 type P = [f64; 2];
 
@@ -341,203 +338,20 @@ fn unscale_round(v: i32) -> i32 {
     v.saturating_add(INT_SCALE >> 1) >> INT_SCALE_SHIFT
 }
 
-/// JTS's default mitre limit is 5: `1 / cos(turn/2) <= 5` <=> `1 + cos(turn) >= 2/25 = 0.08`.
-const MIN_MITER_DENOM: f64 = 0.08;
-
-#[derive(Clone, Copy)]
-struct OffsetEdge {
-    b: IntPoint<i32>,
-    ux: f64,
-    uy: f64,
-    len: f64,
-    a_top: IntPoint<i32>,
-    b_top: IntPoint<i32>,
-}
-
-/// Returns `true` if a closed integer ring has positive area and no two non-adjacent edges
-/// intersect (strictly or touching), guaranteeing it is a simple CCW polygon that needs no
-/// self-intersection cleaning via `contour_overlay`.
-fn is_simple_ccw_ring(ring: &[IntPoint<i32>]) -> bool {
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let mut twice_area: i64 = 0;
-    let mut prev = ring[n - 1];
-    for &cur in ring {
-        twice_area += prev.x as i64 * cur.y as i64 - cur.x as i64 * prev.y as i64;
-        prev = cur;
-    }
-    if twice_area <= 0 {
-        return false;
-    }
-    let orient = |a: IntPoint<i32>, b: IntPoint<i32>, c: IntPoint<i32>| -> i64 {
-        (b.x as i64 - a.x as i64) * (c.y as i64 - a.y as i64) - (b.y as i64 - a.y as i64) * (c.x as i64 - a.x as i64)
-    };
-    let on_seg = |a: IntPoint<i32>, b: IntPoint<i32>, p: IntPoint<i32>| -> bool {
-        p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y)
-    };
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        let ax0 = a.x.min(b.x);
-        let ax1 = a.x.max(b.x);
-        let ay0 = a.y.min(b.y);
-        let ay1 = a.y.max(b.y);
-        let j_end = if i == 0 { n - 1 } else { n };
-        for j in (i + 2)..j_end {
-            let c = ring[j];
-            let d = ring[(j + 1) % n];
-            if c.x.max(d.x) < ax0 || c.x.min(d.x) > ax1 || c.y.max(d.y) < ay0 || c.y.min(d.y) > ay1 {
-                continue;
-            }
-            let d1 = orient(c, d, a);
-            let d2 = orient(c, d, b);
-            let d3 = orient(a, b, c);
-            let d4 = orient(a, b, d);
-            if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) {
-                return false;
-            }
-            if (d1 == 0 && on_seg(c, d, a))
-                || (d2 == 0 && on_seg(c, d, b))
-                || (d3 == 0 && on_seg(a, b, c))
-                || (d4 == 0 && on_seg(a, b, d))
-            {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Build an offset closed contour (suitable for `Overlay::add_contour(..., Subject)` with
-/// `FillRule::Positive`) for a CCW outer ring with signed `offset` (positive expands, negative
-/// shrinks). Returns `true` when the resulting ring is guaranteed simple and non-self-intersecting.
-fn build_offset_ring(ring: &[IntPoint<i32>], offset: i32, edges: &mut Vec<OffsetEdge>, out: &mut Vec<IntPoint<i32>>) -> bool {
-    edges.clear();
-    out.clear();
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let d = offset as f64;
-    let abs_d2 = d.abs() * 2.0;
-    let mut prev_pt = ring[n - 1];
-    for &cur_pt in ring {
-        let vx = (cur_pt.x - prev_pt.x) as f64;
-        let vy = (cur_pt.y - prev_pt.y) as f64;
-        let len2 = vx * vx + vy * vy;
-        if len2 > 0.0 {
-            let len = len2.sqrt();
-            let inv = len.recip();
-            let ux = vx * inv;
-            let uy = vy * inv;
-            let ox = (uy * d).round() as i32;
-            let oy = (-ux * d).round() as i32;
-            edges.push(OffsetEdge {
-                b: cur_pt,
-                ux,
-                uy,
-                len,
-                a_top: IntPoint::new(prev_pt.x.saturating_add(ox), prev_pt.y.saturating_add(oy)),
-                b_top: IntPoint::new(cur_pt.x.saturating_add(ox), cur_pt.y.saturating_add(oy)),
-            });
-            prev_pt = cur_pt;
-        }
-    }
-    let m = edges.len();
-    if m < 3 {
-        return false;
-    }
-    let mut all_outer = true;
-    let mut has_loop = false;
-    let mut push = |p: IntPoint<i32>| {
-        if out.last() != Some(&p) {
-            out.push(p);
-        }
-    };
-    for i in 0..m {
-        let prev = edges[i];
-        let next = edges[(i + 1) % m];
-        // cross = next x prev; for CCW left turn (convex corner), next x prev < 0.
-        let cross = next.ux * prev.uy - next.uy * prev.ux;
-        let dot = prev.ux * next.ux + prev.uy * next.uy;
-        let outer_corner = if cross.abs() > 1e-12 {
-            (cross > 0.0) == (offset < 0)
-        } else {
-            dot < 0.0
-        };
-        if outer_corner {
-            let denom = 1.0 + dot;
-            if denom >= MIN_MITER_DENOM {
-                let mx = prev.b.x.saturating_add(((prev.uy + next.uy) * (d / denom)).round() as i32);
-                let my = prev.b.y.saturating_add(((-prev.ux - next.ux) * (d / denom)).round() as i32);
-                push(IntPoint::new(mx, my));
-            } else {
-                push(prev.b_top);
-                push(next.a_top);
-            }
-        } else {
-            all_outer = false;
-            // For an inner corner between two sufficiently long edges meeting at a moderate angle
-            // (60°..120°, e.g. building corners when shrinking), the two offset lines intersect
-            // strictly within both segments. Emitting that single miter vertex avoids creating a
-            // 3-vertex self-intersecting loop for `Overlay` to resolve.
-            if prev.len > abs_d2 && next.len > abs_d2 && (-0.5..=0.5).contains(&dot) {
-                let denom = 1.0 + dot;
-                let mx = prev.b.x.saturating_add(((prev.uy + next.uy) * (d / denom)).round() as i32);
-                let my = prev.b.y.saturating_add(((-prev.ux - next.ux) * (d / denom)).round() as i32);
-                push(IntPoint::new(mx, my));
-            } else {
-                has_loop = true;
-                push(prev.b_top);
-                push(prev.b);
-                push(next.a_top);
-            }
-        }
-    }
-    if out.len() > 1 && out.first() == out.last() {
-        out.pop();
-    }
-    if out.len() < 3 {
-        return false;
-    }
-    all_outer || (!has_loop && out.len() <= 12 && is_simple_ccw_ring(out))
-}
-
-/// The most points of a ring whose raw offset is filled by its winding.
-const MAX_RAW_OFFSET: usize = 16;
-
-struct IntScratch {
-    union_overlay: Overlay<i32>,
-    contour_overlay: Overlay<i32>,
-    flat_buf: FlatContoursBuffer<i32>,
-    edges: Vec<OffsetEdge>,
-    in_ring: Vec<IntPoint<i32>>,
-    ring: Vec<IntPoint<i32>>,
-    contours: Vec<Vec<IntPoint<i32>>>,
+/// What merging uses again on a thread. No two of the functions that borrow it may be at work on a
+/// thread at once: nothing in them waits for other threads.
+#[derive(Default)]
+struct Scratch {
+    mover: Offset,
+    tracer: Tracer,
+    input: Vec<IntPoint<i32>>,
+    soup: Rings,
     clean_ring: Vec<IntPoint<i32>>,
     clean_left: Vec<IntPoint<i32>>,
 }
 
-impl IntScratch {
-    fn new() -> Self {
-        Self {
-            union_overlay: Overlay::new(64),
-            contour_overlay: Overlay::new(32),
-            flat_buf: FlatContoursBuffer::with_capacity(64),
-            edges: Vec::with_capacity(32),
-            in_ring: Vec::with_capacity(32),
-            ring: Vec::with_capacity(64),
-            contours: Vec::with_capacity(16),
-            clean_ring: Vec::with_capacity(64),
-            clean_left: Vec::with_capacity(16),
-        }
-    }
-}
-
 thread_local! {
-    static INT_SCRATCH: RefCell<IntScratch> = RefCell::new(IntScratch::new());
+    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
 }
 
 /// Spread lower 16 bits into even bit positions for 2D Morton (Z-order) coding.
@@ -558,105 +372,56 @@ fn morton_key(b: [i32; 4]) -> u32 {
     part1by1(cx) | (part1by1(cy) << 1)
 }
 
-type IntShapes = Vec<Vec<Vec<IntPoint<i32>>>>;
+type Ring = Vec<IntPoint<i32>>;
 
-/// Fast integer-only convexity check for a CCW ring (no `sqrt`/`div`, returns `false` on the
-/// first concave vertex). Used to skip `build_offset_ring` on large concave rings that would
-/// fall back to `i_overlay::outline` anyway.
-#[inline]
-fn is_convex_ccw_ring(ring: &[IntPoint<i32>]) -> bool {
-    let n = ring.len();
-    if n < 3 {
-        return false;
+/// What i_overlay makes of `rings` with a fill rule, for the few that [`Tracer`] cannot tell.
+fn filled(rings: &Rings, fill: FillRule) -> Rings {
+    let mut overlay = Overlay::<i32>::new(rings.iter().map(<[_]>::len).sum());
+    // As the rings themselves, outlines counter-clockwise, or holes clockwise.
+    if fill == FillRule::Negative {
+        overlay.options.output_direction = ContourDirection::Clockwise;
     }
-    let mut prev = ring[n - 2];
-    let mut cur = ring[n - 1];
-    for &next in ring {
-        let cross = (cur.x as i64 - prev.x as i64) * (next.y as i64 - cur.y as i64)
-            - (cur.y as i64 - prev.y as i64) * (next.x as i64 - cur.x as i64);
-        if cross < 0 {
-            return false;
-        }
-        prev = cur;
-        cur = next;
-    }
-    true
+    rings.iter().for_each(|r| overlay.add_contour(r, ShapeType::Subject));
+    let mut out = Rings::default();
+    overlay.overlay(OverlayRule::Subject, fill).iter().flatten().for_each(|r| out.push(r));
+    out
 }
 
-/// Offset and union a slice of polygons (each either single-ring or holed) into `IntShapes`.
-/// Returns `None` if any coordinate exceeds `MAX_SAFE_GRID` or `outline` fails (triggering float
-/// fallback). Must NOT be called while `INT_SCRATCH` is already borrowed on the current thread.
-fn offset_and_union_chunk(
-    polys: &[Poly],
-    indices: &[usize],
-    int_offset: i32,
-    join: IntLineJoin,
-) -> Option<IntShapes> {
-    let style_pos = IntOutlineStyle::new(int_offset).line_join(join).math(MathMode::Float);
-    INT_SCRATCH.with(|cell| {
-        let mut sc = cell.borrow_mut();
-        let IntScratch { union_overlay, contour_overlay, flat_buf, edges, in_ring, ring, contours, .. } = &mut *sc;
-        union_overlay.clear();
-        let mut added_any = false;
+/// Add to `out` what is left of a ring moved by `offset` to its right: an outline grown, or a hole
+/// made smaller (or, with a negative offset, the other way round).
+fn add_moved(ring: &[IntPoint<i32>], offset: i32, mover: &mut Offset, out: &mut Rings) {
+    if let Some(rings) = mover.ring(ring, offset) {
+        rings.iter().for_each(|r| out.push(r));
+        return;
+    }
+    let mut raw = Rings::default();
+    raw.push(mover.raw(ring, offset));
+    filled(&raw, if twice_area(ring) < 0 { FillRule::Negative } else { FillRule::Positive }).iter().for_each(|r| out.push(r));
+}
+
+/// The union of what `rings` go round to the left: outlines and holes.
+fn union(rings: &Rings, tracer: &mut Tracer) -> Rings {
+    let mut out = Rings::default();
+    if tracer.trace(rings, 0, &mut out) { out } else { filled(rings, FillRule::Positive) }
+}
+
+/// Polygons grown by `offset` and united: outlines and holes. None if any coordinate exceeds
+/// `MAX_SAFE_GRID` (the float fallback takes over then).
+fn grow_and_union_chunk(polys: &[Poly], indices: &[usize], offset: i32) -> Option<Rings> {
+    SCRATCH.with(|cell| {
+        let Scratch { mover, tracer, input, soup, .. } = &mut *cell.borrow_mut();
+        soup.clear();
         for &i in indices {
-            let poly = &polys[i];
-            if poly.is_empty() {
-                continue;
-            }
-            if poly.len() == 1 {
-                if !fill_int_ring(&poly[0], true, in_ring) {
+            for (k, r) in polys[i].iter().enumerate() {
+                if !fill_int_ring(r, k == 0, input) {
                     return None;
                 }
-                if in_ring.len() < 3 {
-                    continue;
-                }
-                added_any = true;
-                if (in_ring.len() <= MAX_RAW_OFFSET || is_convex_ccw_ring(in_ring))
-                    && build_offset_ring(in_ring, int_offset, edges, ring)
-                {
-                    union_overlay.add_contour(ring, ShapeType::Subject);
-                } else if in_ring.len() <= MAX_RAW_OFFSET && is_simple_ccw_ring(in_ring) {
-                    // A small simple ring, as most buildings are: the winding of its raw offset is
-                    // right (tests/polymerge_reference.rs finds it wrong from some 30 points on).
-                    contour_overlay.clear();
-                    contour_overlay.add_contour(ring, ShapeType::Subject);
-                    contour_overlay.overlay_into(OverlayRule::Subject, FillRule::Positive, flat_buf);
-                    for r in &flat_buf.ranges {
-                        union_overlay.add_contour(&flat_buf.points[r.clone()], ShapeType::Subject);
-                    }
-                } else {
-                    // A large ring, or one that touches or crosses itself: filling its raw offset
-                    // by the winding loses inlets that should close.
-                    if std::slice::from_ref(in_ring).outline_into(&style_pos, flat_buf).is_err() {
-                        return None;
-                    }
-                    for r in &flat_buf.ranges {
-                        union_overlay.add_contour(&flat_buf.points[r.clone()], ShapeType::Subject);
-                    }
-                }
-            } else {
-                contours.clear();
-                if !push_int_shape(poly, contours) {
-                    return None;
-                }
-                if contours.is_empty() {
-                    continue;
-                }
-                if contours.outline_into(&style_pos, flat_buf).is_err() {
-                    return None;
-                }
-                if !flat_buf.ranges.is_empty() {
-                    added_any = true;
-                    for r in &flat_buf.ranges {
-                        union_overlay.add_contour(&flat_buf.points[r.clone()], ShapeType::Subject);
-                    }
+                if input.len() >= 3 {
+                    add_moved(input, offset, mover, soup);
                 }
             }
         }
-        if !added_any {
-            return Some(Vec::new());
-        }
-        Some(union_overlay.overlay(OverlayRule::Subject, FillRule::Positive))
+        Some(union(soup, tracer))
     })
 }
 
@@ -701,151 +466,91 @@ fn inside_int(r: &[IntPoint<i32>], p: IntPoint<i32>) -> bool {
     c
 }
 
-/// Union a batch of already-valid `IntShapes` into one `IntShapes`, bypassing any shape or hole
-/// whose bounding box cannot intersect any other batch element (moving bypassed rings without
-/// cloning). Must NOT be called while `INT_SCRATCH` is already borrowed on the current thread.
-fn union_shapes_batch(batch: &mut [IntShapes]) -> IntShapes {
-    if batch.len() == 1 {
-        return std::mem::take(&mut batch[0]);
+/// The union of unions. A ring whose box meets the box of no other of them is in it as it is.
+fn union_batch(batch: &[Rings]) -> Rings {
+    if let [one] = batch {
+        return one.clone();
     }
-    let mut batch_bbs: [[i32; 4]; 8] = [[i32::MAX, i32::MAX, i32::MIN, i32::MIN]; 8];
-    let n = batch.len();
-    debug_assert!(n <= 8);
-    for (bi, shapes) in batch.iter().enumerate() {
-        let mut bb = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
-        for s in shapes {
-            if let Some(outer) = s.first() {
-                for p in outer {
-                    if p.x < bb[0] { bb[0] = p.x; }
-                    if p.y < bb[1] { bb[1] = p.y; }
-                    if p.x > bb[2] { bb[2] = p.x; }
-                    if p.y > bb[3] { bb[3] = p.y; }
-                }
+    let boxes: Vec<[i32; 4]> = batch.iter().map(|rings| rings.iter().map(bbox_int).fold([i32::MAX, i32::MAX, i32::MIN, i32::MIN], |b, r| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])])).collect();
+    SCRATCH.with(|cell| {
+        let Scratch { tracer, soup, .. } = &mut *cell.borrow_mut();
+        soup.clear();
+        let mut apart = Rings::default();
+        for (k, rings) in batch.iter().enumerate() {
+            for r in rings.iter() {
+                let b = bbox_int(r);
+                let meets = boxes.iter().enumerate().any(|(l, o)| l != k && boxes_overlap(b, *o));
+                if meets { soup.push(r) } else { apart.push(r) }
             }
         }
-        batch_bbs[bi] = bb;
-    }
-    let overlaps_other = |bi: usize, b: [i32; 4]| -> bool {
-        for bj in 0..n {
-            if bj != bi && batch_bbs[bj][0] <= batch_bbs[bj][2] && boxes_overlap(b, batch_bbs[bj]) {
-                return true;
-            }
+        if soup.is_empty() {
+            return apart;
         }
-        false
-    };
-
-    let mut bypassed_shapes: IntShapes = Vec::new();
-    let mut bypassed_holes: Vec<(Vec<IntPoint<i32>>, [i32; 4])> = Vec::new();
-    let mut merged = INT_SCRATCH.with(|cell| {
-        let mut sc = cell.borrow_mut();
-        sc.union_overlay.clear();
-        let mut added = false;
-        for (bi, shapes) in batch.iter_mut().enumerate() {
-            for s in shapes.drain(..) {
-                if s.is_empty() {
-                    continue;
-                }
-                let sb = bbox_int(&s[0]);
-                if !overlaps_other(bi, sb) {
-                    bypassed_shapes.push(s);
-                    continue;
-                }
-                added = true;
-                let mut rings = s.into_iter();
-                let outer = rings.next().unwrap();
-                sc.union_overlay.add_contour(&outer, ShapeType::Subject);
-                for h in rings {
-                    if h.is_empty() {
-                        continue;
-                    }
-                    let hb = bbox_int(&h);
-                    if !overlaps_other(bi, hb) {
-                        bypassed_holes.push((h, hb));
-                    } else {
-                        sc.union_overlay.add_contour(&h, ShapeType::Subject);
-                    }
-                }
-            }
-        }
-        if !added {
-            return Vec::new();
-        }
-        sc.union_overlay.overlay(OverlayRule::Subject, FillRule::Positive)
-    });
-
-    if !bypassed_holes.is_empty() {
-        if merged.len() == 1 {
-            merged[0].extend(bypassed_holes.into_iter().map(|(h, _)| h));
-        } else if !merged.is_empty() {
-            let outer_bbs: Vec<[i32; 4]> = merged.iter().map(|s| bbox_int(&s[0])).collect();
-            for (h, hb) in bypassed_holes {
-                let p = h[0];
-                for (si, &ob) in outer_bbs.iter().enumerate() {
-                    if boxes_overlap(hb, ob) && inside_int(&merged[si][0], p) {
-                        merged[si].push(h);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    if !bypassed_shapes.is_empty() {
-        merged.extend(bypassed_shapes);
-    }
-    merged
+        let mut out = union(soup, tracer);
+        apart.iter().for_each(|r| out.push(r));
+        out
+    })
 }
 
-/// Hierarchical spatial union of grown polygons for large groups: sorting by 2D Morton order and
-/// unioning local chunks bottom-up eliminates interior shared edges early, dramatically shrinking
-/// the sweepline size and enabling parallel reduction across cores for massive urban blocks.
-fn grow_and_union_hierarchical(
-    polys: &[Poly],
-    boxes_i: &[[i32; 4]],
-    group_indices: &[usize],
-    int_offset: i32,
-    join: IntLineJoin,
-) -> Option<IntShapes> {
-    const LEAF_CHUNK: usize = 16;
-    const MERGE_FANIN: usize = 6;
+/// Outlines and holes put together to polygons, a hole with the outline it is in (the smallest, if
+/// in several).
+fn polygons_of(rings: &Rings) -> Vec<Vec<Ring>> {
+    let (outlines, holes): (Vec<&[IntPoint<i32>]>, Vec<&[IntPoint<i32>]>) = rings.iter().partition(|r| twice_area(r) > 0);
+    let mut polygons: Vec<Vec<Ring>> = outlines.iter().map(|r| vec![r.to_vec()]).collect();
+    if holes.is_empty() {
+        return polygons;
+    }
+    if let [one] = &mut polygons[..] {
+        one.extend(holes.iter().map(|h| h.to_vec()));
+        return polygons;
+    }
+    let boxes: Vec<[i32; 4]> = outlines.iter().map(|r| bbox_int(r)).collect();
+    for h in holes {
+        let b = bbox_int(h);
+        let owner = (0..outlines.len())
+            .filter(|&k| {
+                let o = boxes[k];
+                o[0] <= b[0] && o[1] <= b[1] && o[2] >= b[2] && o[3] >= b[3] && inside_int(outlines[k], h[0])
+            })
+            .min_by_key(|&k| twice_area(outlines[k]));
+        if let Some(k) = owner {
+            polygons[k].push(h.to_vec());
+        }
+    }
+    polygons
+}
+
+/// The polygons of a group grown by `offset` and united, chunk by chunk of neighbours (in Morton
+/// order) and then unions of unions: the walls between them go early.
+fn grow_and_union(polys: &[Poly], boxes_i: &[[i32; 4]], group_indices: &[usize], offset: i32) -> Option<Rings> {
+    const LEAF_CHUNK: usize = 4;
+    const MERGE_FANIN: usize = 4;
     const PAR_LEAF_THRESHOLD: usize = 128;
     const PAR_MERGE_THRESHOLD: usize = 12;
 
     if group_indices.len() <= LEAF_CHUNK {
-        return offset_and_union_chunk(polys, group_indices, int_offset, join);
+        return grow_and_union_chunk(polys, group_indices, offset);
     }
 
     let mut ordered: Vec<(u32, usize)> = group_indices.iter().map(|&i| (morton_key(boxes_i[i]), i)).collect();
     ordered.sort_unstable_by_key(|&(k, _)| k);
     let sorted_idx: Vec<usize> = ordered.into_iter().map(|(_, i)| i).collect();
 
-    let mut level: Vec<IntShapes> = if sorted_idx.len() >= PAR_LEAF_THRESHOLD {
-        let res: Option<Vec<IntShapes>> = sorted_idx
-            .par_chunks(LEAF_CHUNK)
-            .map(|chunk| offset_and_union_chunk(polys, chunk, int_offset, join))
-            .collect();
-        res?
+    let mut level: Vec<Rings> = if sorted_idx.len() >= PAR_LEAF_THRESHOLD {
+        sorted_idx.par_chunks(LEAF_CHUNK).with_min_len(16).map(|chunk| grow_and_union_chunk(polys, chunk, offset)).collect::<Option<_>>()?
     } else {
-        let mut out = Vec::with_capacity(sorted_idx.len().div_ceil(LEAF_CHUNK));
-        for chunk in sorted_idx.chunks(LEAF_CHUNK) {
-            out.push(offset_and_union_chunk(polys, chunk, int_offset, join)?);
-        }
-        out
+        sorted_idx.chunks(LEAF_CHUNK).map(|chunk| grow_and_union_chunk(polys, chunk, offset)).collect::<Option<_>>()?
     };
-
     level.retain(|s| !s.is_empty());
     while level.len() > 1 {
-        level = if level.len() >= PAR_MERGE_THRESHOLD {
-            level.par_chunks_mut(MERGE_FANIN).map(union_shapes_batch).collect()
-        } else {
-            level.chunks_mut(MERGE_FANIN).map(union_shapes_batch).collect()
-        };
+        level = if level.len() >= PAR_MERGE_THRESHOLD { level.par_chunks(MERGE_FANIN).with_min_len(2).map(union_batch).collect() } else { level.chunks(MERGE_FANIN).map(union_batch).collect() };
         level.retain(|s| !s.is_empty());
     }
     Some(level.pop().unwrap_or_default())
 }
 
-/// Remove the points an overlay has split its straight edges at into `out` (reusing `left`
-/// scratch): those within two units (a five-hundredth of a pixel) of the line from the point kept
+/// Remove the points that uniting has left on straight edges into `out` (reusing `left`
+/// scratch): those within two units (a two-thousandth of a pixel) of the line from the point kept
 /// before to the one after. Rounded to the grid they would be corners.
 fn without_splits_into(r: &[IntPoint<i32>], out: &mut Vec<IntPoint<i32>>, left: &mut Vec<IntPoint<i32>>) {
     const TOLERANCE2: f64 = 4.0;
@@ -870,11 +575,33 @@ fn without_splits_into(r: &[IntPoint<i32>], out: &mut Vec<IntPoint<i32>>, left: 
             left.clear();
         }
     }
+    // The first point may be one of them too: a ring is traced from wherever two edges met.
+    if let [first, second, .., last] = out[..]
+        && on_the_way(last, first, second)
+        && left.iter().all(|&p| on_the_way(last, p, second))
+    {
+        out.remove(0);
+    }
 }
 
-/// Merge a multi-polygon group entirely in `i_overlay`'s integer engine, avoiding float adapter
-/// setup, float round-trips, redundant per-polygon overlays for convex polygons, and double
-/// overlays on single-contour unbuffering.
+/// A polygon shrunk back by `offset`.
+fn shrink(polygon: &[Ring], offset: i32) -> Vec<Vec<Ring>> {
+    SCRATCH.with(|cell| {
+        let Scratch { mover, tracer, soup, .. } = &mut *cell.borrow_mut();
+        soup.clear();
+        for r in polygon {
+            add_moved(r, -offset, mover, soup);
+        }
+        // Its outline and its holes have come nearer to each other, and may meet now.
+        if polygon.len() > 1 && !rings_are_apart(soup) {
+            return polygons_of(&union(soup, tracer));
+        }
+        polygons_of(soup)
+    })
+}
+
+/// Merge a group of several polygons in whole numbers, finer than the grid ([`INT_SCALE`]). `false`
+/// if a coordinate is too large for that.
 fn merge_group_int(
     polys: &[Poly],
     boxes_i: &[[i32; 4]],
@@ -888,59 +615,25 @@ fn merge_group_int(
     if buffer > 0.0 && int_offset == 0 {
         return false;
     }
-    let merged = if buffer <= 0.0 {
-        let Some(m) = INT_SCRATCH.with(|cell| {
-            let mut sc = cell.borrow_mut();
-            sc.contours.clear();
-            for &i in group_indices {
-                if !push_int_shape(&polys[i], &mut sc.contours) {
-                    return None;
-                }
-            }
-            if sc.contours.is_empty() {
-                return Some(Vec::new());
-            }
-            Some(sc.contours.simplify(FillRule::NonZero, Default::default()))
-        }) else {
+    // A gap of just twice the buffer closes, as in Planetiler: grown walls that would touch overlap
+    // by two units, which telling them apart ([`Tracer::trace`]) does not undo. What is grown more is
+    // shrunk more.
+    let int_offset = int_offset + 1;
+    let merged: Vec<Vec<Ring>> = if buffer <= 0.0 {
+        let mut contours = vec![];
+        if group_indices.iter().any(|&i| !push_int_shape(&polys[i], &mut contours)) {
             return false;
-        };
-        m
-    } else {
-        let join = IntLineJoin::from(&LineJoin::Miter(2.0 * (1.0f64 / 5.0).asin()));
-        let Some(grown) = grow_and_union_hierarchical(polys, boxes_i, group_indices, int_offset, join) else {
-            return false;
-        };
-        if grown.is_empty() {
-            return true;
         }
-        // A single contour whose offset is known to be simple needs no outline of its own.
-        let simple = (grown.len() == 1 && grown[0].len() == 1 && grown[0][0].len() <= 12)
-            .then(|| {
-                INT_SCRATCH.with(|cell| {
-                    let IntScratch { edges, ring, .. } = &mut *cell.borrow_mut();
-                    build_offset_ring(&grown[0][0], -int_offset, edges, ring).then(|| vec![vec![ring.clone()]])
-                })
-            })
-            .flatten();
-        if let Some(shape) = simple {
-            shape
+        contours.simplify(FillRule::NonZero, Default::default())
+    } else {
+        let Some(grown) = grow_and_union(polys, boxes_i, group_indices, int_offset) else {
+            return false;
+        };
+        let grown = polygons_of(&grown);
+        if grown.len() >= 4 {
+            grown.par_iter().flat_map_iter(|p| shrink(p, int_offset)).collect()
         } else {
-            let style_neg = IntOutlineStyle::new(-int_offset).line_join(join).math(MathMode::Float);
-            if grown.len() >= 4 {
-                let parts: Option<Vec<IntShapes>> = grown
-                    .par_iter()
-                    .map(|s| std::slice::from_ref(s).outline(&style_neg).ok())
-                    .collect();
-                let Some(parts) = parts else {
-                    return false;
-                };
-                parts.into_iter().flatten().collect()
-            } else {
-                let Ok(shrunk) = grown.outline(&style_neg) else {
-                    return false;
-                };
-                shrunk
-            }
+            grown.iter().flat_map(|p| shrink(p, int_offset)).collect()
         }
     };
     if merged.is_empty() {
@@ -966,8 +659,8 @@ fn merge_group_int(
     if total_box_px2 < min_area {
         return true;
     }
-    INT_SCRATCH.with(|cell| {
-        let IntScratch { clean_ring, clean_left, .. } = &mut *cell.borrow_mut();
+    SCRATCH.with(|cell| {
+        let Scratch { clean_ring, clean_left, .. } = &mut *cell.borrow_mut();
         for s in merged {
             let mut grid: Poly = Vec::with_capacity(s.len());
             for r in s {
@@ -1481,7 +1174,7 @@ mod tests {
     fn hierarchical_union_matches_small_and_handles_holes() {
         // Build a 10x10 grid of adjacent 4x4 px (64x64 grid) squares separated by 4 grid units
         // (0.25 px < min_dist 0.5 px), plus one holed square in the middle, so all 100 polygons
-        // merge into a single group (> LEAF_CHUNK = 64).
+        // merge into a single group (> LEAF_CHUNK).
         let mut polys: Vec<Poly> = Vec::with_capacity(100);
         for gy in 0..10 {
             for gx in 0..10 {

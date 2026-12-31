@@ -1,5 +1,6 @@
 pub mod geom;
 pub mod linemerge;
+pub mod offset;
 pub mod polymerge;
 pub mod project;
 pub mod props;

@@ -250,3 +250,21 @@ fn a_block_has_only_the_corners_it_has() {
     let outline = got[0][0].len() - 1;
     assert!(outline <= 4 * 6 * 2 && outline < corners / 2, "{outline} points of {corners}: {:?}", got[0][0]);
 }
+
+/// Walls a pixel apart touch once they are grown: such a gap closes, all of it, and one a little
+/// wider does not.
+#[test]
+fn a_gap_of_just_twice_the_buffer_closes() {
+    for step in [15, 16, 17] {
+        for (dx, dy) in [(0, 0), (3, 5), (1000, 7)] {
+            // Houses in a row, and a passage nearer than the distance, so that all are a group.
+            let n = 9;
+            let end = dx + n * (160 + step);
+            let mut polys: Vec<Poly> = (0..n).map(|k| k * (160 + step) + dx).map(|x| vec![vec![[x, dy], [x + 160, dy], [x + 160, 200 + dy], [x, 200 + dy], [x, dy]]]).collect();
+            polys.push(vec![vec![[dx, 204 + dy], [end, 204 + dy], [end, 260 + dy], [dx, 260 + dy], [dx, 204 + dy]]]);
+            let want: f64 = reference(&polys).0.iter().map(area).sum();
+            let got: f64 = merge_nearby(polys, 0.0, 0.0, DIST, BUFFER).iter().map(|p| area(&shape(p))).sum();
+            assert!((want - got).abs() < 0.1, "a gap of {step}/16 pixels, at {dx}, {dy}: {got:.2} square pixels, not {want:.2}");
+        }
+    }
+}
