@@ -471,18 +471,16 @@ impl Schema for Protomaps {
         if (mask & L_LANDCOVER) != 0 {
             fs = merge_polygons(fs, "landcover", 1.0, 1.0, 0.5, earth::BUFFER);
         }
-        if zoom < 15 {
-            if (mask & L_LANDUSE) != 0 {
-                let min = match zoom {
-                    ..=5 => 800.0,
-                    6 => 600.0,
-                    _ => 400.0,
-                } / 256.0;
-                fs = filter_boxes(fs, "landuse", min);
-                if zoom <= 6 {
-                    fs = bring_together(fs, "landuse");
-                    fs = merge_polygons(fs, "landuse", 3.125, 3.125, 0.5, 0.5);
-                }
+        if zoom < 15 && (mask & L_LANDUSE) != 0 {
+            let min = match zoom {
+                ..=5 => 800.0,
+                6 => 600.0,
+                _ => 400.0,
+            } / 256.0;
+            fs = filter_boxes(fs, "landuse", min);
+            if zoom <= 6 {
+                fs = bring_together(fs, "landuse");
+                fs = merge_polygons(fs, "landuse", 3.125, 3.125, 0.5, 0.5);
             }
         }
         if (mask & L_BOUNDARIES) != 0 {

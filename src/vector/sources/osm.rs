@@ -329,7 +329,7 @@ fn valid_blob_at(file: &mut File, pos: u64, file_len: u64) -> Result<Option<(boo
     let mut len_buf = [0u8; 4];
     file.read_exact(&mut len_buf)?;
     let hlen = u32::from_be_bytes(len_buf) as usize;
-    if hlen < 11 || hlen > 64 * 1024 || pos + 4 + hlen as u64 > file_len {
+    if !(11..=64 * 1024).contains(&hlen) || pos + 4 + hlen as u64 > file_len {
         return Ok(None);
     }
     let mut hbuf = vec![0u8; hlen];
@@ -387,10 +387,10 @@ fn find_first_relation_offset_linear(path: &Path) -> Result<Option<ByteOffset>> 
     let mut offsets: Vec<ByteOffset> = vec![];
     while let Some(res) = reader.next_header_skip_blob() {
         let (header, off) = res?;
-        if matches!(header.blob_type(), BlobType::OsmData) {
-            if let Some(off) = off {
-                offsets.push(off);
-            }
+        if matches!(header.blob_type(), BlobType::OsmData)
+            && let Some(off) = off
+        {
+            offsets.push(off);
         }
     }
     if offsets.is_empty() {
@@ -452,10 +452,10 @@ fn find_first_relation_offset_fast(path: &Path, min_file_size: u64) -> Result<Op
     reader.seek(ByteOffset(last_off))?;
     while let Some(res) = reader.next_header_skip_blob() {
         let (header, off) = res?;
-        if matches!(header.blob_type(), BlobType::OsmData) {
-            if let Some(off) = off {
-                last_off = off.0;
-            }
+        if matches!(header.blob_type(), BlobType::OsmData)
+            && let Some(off) = off
+        {
+            last_off = off.0;
         }
     }
     if !has_rels(&mut reader, last_off)? {

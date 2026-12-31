@@ -540,19 +540,19 @@ impl FaceWriters {
             self.open.insert(face, Scratch { out, len: 0, chunks: vec![], tile_count: 0, dedup: TileDedupMap::default(), ptr_dedup: PtrDedupMap::default(), dedup_hits: 0 });
         }
         let s = self.open.get_mut(&face).unwrap();
-        if let Some(pk) = ptr_key {
-            if let Some(&(off, len)) = s.ptr_dedup.get(&pk) {
-                s.push_tile(id, off, len)?;
-                s.dedup_hits += 1;
-                return Ok(());
-            }
+        if let Some(pk) = ptr_key
+            && let Some(&(off, len)) = s.ptr_dedup.get(&pk)
+        {
+            s.push_tile(id, off, len)?;
+            s.dedup_hits += 1;
+            return Ok(());
         }
         if data.len() <= SCRATCH_DEDUP_MAX_BYTES {
             if let Some(&(off, len)) = s.dedup.get(data) {
-                if let Some(pk) = ptr_key {
-                    if s.ptr_dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
-                        s.ptr_dedup.insert(pk, (off, len));
-                    }
+                if let Some(pk) = ptr_key
+                    && s.ptr_dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES
+                {
+                    s.ptr_dedup.insert(pk, (off, len));
                 }
                 s.push_tile(id, off, len)?;
                 s.dedup_hits += 1;
@@ -566,10 +566,10 @@ impl FaceWriters {
             if s.dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
                 s.dedup.insert(data.into(), (off, len));
             }
-            if let Some(pk) = ptr_key {
-                if s.ptr_dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES {
-                    s.ptr_dedup.insert(pk, (off, len));
-                }
+            if let Some(pk) = ptr_key
+                && s.ptr_dedup.len() < SCRATCH_DEDUP_MAX_ENTRIES
+            {
+                s.ptr_dedup.insert(pk, (off, len));
             }
             return Ok(());
         }

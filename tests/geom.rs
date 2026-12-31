@@ -77,7 +77,7 @@ fn point_on_surface_is_inside_a_c_shape_whose_centroid_is_not() {
 #[test]
 fn point_on_surface_avoids_a_hole_and_picks_the_largest_part() {
     let holed = (sq(0.0, 0.0, 4.0, 4.0), vec![sq(1.0, 1.0, 3.0, 3.0).into_iter().rev().collect::<Vec<_>>()]);
-    let p = point_on_surface(&[holed.clone()]);
+    let p = point_on_surface(std::slice::from_ref(&holed));
     assert!(contains(&holed.0, p) && !contains(&holed.1[0], p), "{p:?}");
     let p = point_on_surface(&[(sq(0.0, 0.0, 1.0, 1.0), vec![]), (sq(5.0, 5.0, 9.0, 9.0), vec![])]);
     assert!(p[0] > 5.0 && p[1] > 5.0, "{p:?}");

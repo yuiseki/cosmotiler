@@ -146,7 +146,7 @@ pub fn remove_latin(name: &str) -> Option<String> {
     }
     let junk = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r' | '.' | '/' | '-');
     let s = s.trim_matches(junk);
-    let s = s.split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let s = s.split([' ', '\t', '\n', '\x0B', '\x0C', '\r']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     let s = trim(&s);
     if s.chars().all(char::is_whitespace) { None } else { Some(s) }
 }

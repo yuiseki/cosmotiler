@@ -77,7 +77,7 @@ fn polygon_cut_across_many_tiles_preserves_total_area() {
         }
         // Also verify grouping and MLT encoding succeed.
         let tiled = tiler::tile(std::slice::from_ref(&ff), &props, k, k);
-        for (_, fs) in &tiled.tiles {
+        for fs in tiled.tiles.values() {
             let bytes = tiler::encode(fs, &tiled.props).unwrap();
             assert!(!bytes.is_empty());
         }

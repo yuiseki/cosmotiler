@@ -8,7 +8,7 @@ fn builtin_bodies_have_expected_radii_and_lookup() {
     assert_eq!(body::by_name("mars").unwrap().name(), "mars");
     assert!(body::by_name("pluto").is_none());
 
-    assert!((Wgs84.mean_radius() - 6_371_008.7714).abs() < 1e-3);
+    assert!((Wgs84.mean_radius() - 6_371_008.771_4).abs() < 1e-3);
     assert_eq!(Moon.flattening(), 0.0);
     assert!(Mars.flattening() > 0.005 && Mars.flattening() < 0.007);
 }

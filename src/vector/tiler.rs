@@ -395,10 +395,7 @@ pub fn pieces_of_buffered_by<'a>(
         let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
         // Lines by their length, and only when the class gives a size (Planetiler's
         // setMinPixelSize on a line).
-        let min_length = match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
-            Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
-            None => None,
-        };
+        let min_length = min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)).map(|(_, px)| if k < max_order { px * EXTENT / 256.0 } else { 0.0 });
         cut_buffered(f, k, min_area, min_length, buffer).into_iter().map(move |(key, geom)| (key, TileFeature { layer: f.layer, props: f.props, geom }))
     })
 }
@@ -447,10 +444,8 @@ pub fn pieces_of_buffered_into(
             let mut levels = None;
             for k in lo..=hi {
                 let m = buffer_px(k) * EXTENT / 256.0;
-                let min_length = match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
-                    Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
-                    None => None,
-                };
+                let min_length =
+                    min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)).map(|(_, px)| if k < max_order { px * EXTENT / 256.0 } else { 0.0 });
                 let s = (1u64 << k) as f64 * EXTENT;
                 if min_length.is_none() && fb_span * s < 1.0 {
                     continue;
@@ -636,10 +631,8 @@ pub fn pieces_of_buffered_into(
             for k in lo..=hi {
                 let buffer = buffer_px(k) * EXTENT / 256.0;
                 let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
-                let min_length = match min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)) {
-                    Some((_, px)) => Some(if k < max_order { px * EXTENT / 256.0 } else { 0.0 }),
-                    None => None,
-                };
+                let min_length =
+                    min_px.and_then(|t| t.iter().filter(|(z, _)| *z >= k).min_by_key(|(z, _)| *z)).map(|(_, px)| if k < max_order { px * EXTENT / 256.0 } else { 0.0 });
                 let (s, tolerance) = ((1u64 << k) as f64 * EXTENT, tolerance_px(k) * EXTENT / 256.0);
                 let simplify = |i: usize, pts: &[Pt]| {
                     if levels.len() <= i {
@@ -940,17 +933,17 @@ pub fn thin_point_labels<P: PropsRef + ?Sized>(fs: Vec<TileFeature>, props: &P, 
     let mut cells: BTreeMap<(i32, i32), Vec<(i64, [i32; 2], TileFeature)>> = BTreeMap::new();
     let mut out = Vec::with_capacity(fs.len());
     for f in fs {
-        if f.layer == layer_id {
-            if let TileGeom::Point(pt) = f.geom {
-                let pop = match props.props_ref(f.props).get("population") {
-                    Some(Val::Int(n)) => *n,
-                    _ => 0,
-                };
-                let cx = pt[0].div_euclid(cell);
-                let cy = pt[1].div_euclid(cell);
-                cells.entry((cx, cy)).or_default().push((pop, pt, f));
-                continue;
-            }
+        if f.layer == layer_id
+            && let TileGeom::Point(pt) = f.geom
+        {
+            let pop = match props.props_ref(f.props).get("population") {
+                Some(Val::Int(n)) => *n,
+                _ => 0,
+            };
+            let cx = pt[0].div_euclid(cell);
+            let cy = pt[1].div_euclid(cell);
+            cells.entry((cx, cy)).or_default().push((pop, pt, f));
+            continue;
         }
         out.push(f);
     }

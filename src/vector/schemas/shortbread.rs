@@ -334,11 +334,11 @@ pub fn parse_long(s: &str) -> i64 {
     }
     let mut digits = String::new();
     let mut chars = s.chars().peekable();
-    if let Some(&c) = chars.peek() {
-        if c == '-' || c == '+' {
-            digits.push(c);
-            chars.next();
-        }
+    if let Some(&c) = chars.peek()
+        && (c == '-' || c == '+')
+    {
+        digits.push(c);
+        chars.next();
     }
     for c in chars {
         match c {
@@ -429,32 +429,34 @@ fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
     let km2 = shape.area_m2 / 1e6;
 
     // Water
-    if shape.polygon && (mask & (K_NATURAL | K_WATERWAY | K_LANDUSE)) != 0 {
-        if let Some(kind) = first(t, WATER) {
-            let min = if is(t, "waterway", &["dock", "canal"]).is_some() { 10 } else { 4 };
-            push("water_polygons", Draw::Polygon, min, Props::new().with("kind", kind).with("way_area", shape.area_m2));
-            if v(t, "name").is_some() {
-                let min = if is(t, "waterway", &["dock", "canal"]).is_some() { 10 } else { 14 };
-                let mut p = Props::new().with("kind", kind);
-                names(&mut p, t);
-                p.set("way_area", shape.area_m2, 0);
-                push("water_polygons_labels", Draw::Centroid, min, p);
-            }
+    if shape.polygon
+        && (mask & (K_NATURAL | K_WATERWAY | K_LANDUSE)) != 0
+        && let Some(kind) = first(t, WATER)
+    {
+        let min = if is(t, "waterway", &["dock", "canal"]).is_some() { 10 } else { 4 };
+        push("water_polygons", Draw::Polygon, min, Props::new().with("kind", kind).with("way_area", shape.area_m2));
+        if v(t, "name").is_some() {
+            let min = if is(t, "waterway", &["dock", "canal"]).is_some() { 10 } else { 14 };
+            let mut p = Props::new().with("kind", kind);
+            names(&mut p, t);
+            p.set("way_area", shape.area_m2, 0);
+            push("water_polygons_labels", Draw::Centroid, min, p);
         }
     }
-    if shape.line && (mask & K_WATERWAY) != 0 {
-        if let Some(kind) = is(t, "waterway", WATERWAYS) {
-            let min = if matches!(kind, "stream" | "ditch") { 14 } else { 9 };
-            let p = Props::new().with("kind", kind).with_from("tunnel", tunnel(t), 11).with_from("bridge", bridge(t), 11);
-            push("water_lines", Draw::Line, min, p);
-            if v(t, "name").is_some() {
-                let min = if matches!(kind, "stream" | "ditch") { 14 } else { 12 };
-                let mut p = Props::new().with("kind", kind);
-                names(&mut p, t);
-                p.set("tunnel", tunnel(t), 11);
-                p.set("bridge", bridge(t), 11);
-                push("water_lines_labels", Draw::Line, min, p);
-            }
+    if shape.line
+        && (mask & K_WATERWAY) != 0
+        && let Some(kind) = is(t, "waterway", WATERWAYS)
+    {
+        let min = if matches!(kind, "stream" | "ditch") { 14 } else { 9 };
+        let p = Props::new().with("kind", kind).with_from("tunnel", tunnel(t), 11).with_from("bridge", bridge(t), 11);
+        push("water_lines", Draw::Line, min, p);
+        if v(t, "name").is_some() {
+            let min = if matches!(kind, "stream" | "ditch") { 14 } else { 12 };
+            let mut p = Props::new().with("kind", kind);
+            names(&mut p, t);
+            p.set("tunnel", tunnel(t), 11);
+            p.set("bridge", bridge(t), 11);
+            push("water_lines_labels", Draw::Line, min, p);
         }
     }
     if (mask & K_WATERWAY) != 0 && is(t, "waterway", &["dam"]).is_some() {
@@ -465,14 +467,14 @@ fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
             push("dam_polygons", Draw::Polygon, 12, Props::new().with("kind", "dam"));
         }
     }
-    if (mask & K_MAN_MADE) != 0 {
-        if let Some(kind) = is(t, "man_made", PIERS) {
-            if shape.line {
-                push("pier_lines", Draw::Line, 12, Props::new().with("kind", kind));
-            }
-            if shape.polygon {
-                push("pier_polygons", Draw::Polygon, 12, Props::new().with("kind", kind));
-            }
+    if (mask & K_MAN_MADE) != 0
+        && let Some(kind) = is(t, "man_made", PIERS)
+    {
+        if shape.line {
+            push("pier_lines", Draw::Line, 12, Props::new().with("kind", kind));
+        }
+        if shape.polygon {
+            push("pier_polygons", Draw::Polygon, 12, Props::new().with("kind", kind));
         }
     }
 
@@ -508,71 +510,69 @@ fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
             push("boundary_labels", Draw::PointOnSurface, min, p);
         }
     }
-    if shape.point && (mask & K_PLACE) != 0 && v(t, "name").is_some() {
-        if let Some(place) = is(t, "place", PLACES) {
-            let settlement = matches!(place, "city" | "town" | "village" | "hamlet");
-            let capital = is(t, "capital", &["yes", "4"]);
-            let min = if settlement && capital.is_some() {
-                4
-            } else if place == "city" {
-                6
-            } else if place == "town" {
-                7
-            } else {
-                10
-            };
-            let kind = match (settlement, capital) {
-                (true, Some("yes")) => "capital",
-                (true, Some("4")) => "state_capital",
-                _ => place,
-            };
-            let mut p = Props::new().with("kind", kind);
-            names(&mut p, t);
-            let population = match v(t, "population") {
-                Some(x) => parse_long(x),
-                None => match place {
-                    "city" => 100000,
-                    "town" => 5000,
-                    "suburb" => 1000,
-                    "quarter" => 500,
-                    "village" | "neighborhood" => 100,
-                    "hamlet" => 50,
-                    "isolated_dwelling" | "farm" => 5,
-                    _ => 0,
-                },
-            };
-            p.set("population", population, 0);
-            push("place_labels", Draw::Point, min, p);
-        }
+    if shape.point
+        && (mask & K_PLACE) != 0
+        && v(t, "name").is_some()
+        && let Some(place) = is(t, "place", PLACES)
+    {
+        let settlement = matches!(place, "city" | "town" | "village" | "hamlet");
+        let capital = is(t, "capital", &["yes", "4"]);
+        let min = if settlement && capital.is_some() {
+            4
+        } else if place == "city" {
+            6
+        } else if place == "town" {
+            7
+        } else {
+            10
+        };
+        let kind = match (settlement, capital) {
+            (true, Some("yes")) => "capital",
+            (true, Some("4")) => "state_capital",
+            _ => place,
+        };
+        let mut p = Props::new().with("kind", kind);
+        names(&mut p, t);
+        let population = match v(t, "population") {
+            Some(x) => parse_long(x),
+            None => match place {
+                "city" => 100000,
+                "town" => 5000,
+                "suburb" => 1000,
+                "quarter" => 500,
+                "village" | "neighborhood" => 100,
+                "hamlet" => 50,
+                "isolated_dwelling" | "farm" => 5,
+                _ => 0,
+            },
+        };
+        p.set("population", population, 0);
+        push("place_labels", Draw::Point, min, p);
     }
 
     // Land use, land cover, buildings
     if shape.polygon {
-        if (mask & (K_AMENITY | K_LANDUSE | K_LEISURE | K_NATURAL | K_WETLAND)) != 0 {
-            if let Some(kind) = first(t, LAND) {
-                let min = if is(t, "natural", &["wood"]).is_some() || is(t, "landuse", &["forest"]).is_some() {
-                    7
-                } else if is(
-                    t,
-                    "landuse",
-                    &["brownfield", "commercial", "farmland", "farmyard", "garages", "greenfield", "industrial", "landfill", "railway", "residential", "retail"],
-                )
+        if (mask & (K_AMENITY | K_LANDUSE | K_LEISURE | K_NATURAL | K_WETLAND)) != 0
+            && let Some(kind) = first(t, LAND)
+        {
+            let min = if is(t, "natural", &["wood"]).is_some() || is(t, "landuse", &["forest"]).is_some() {
+                7
+            } else if is(t, "landuse", &["brownfield", "commercial", "farmland", "farmyard", "garages", "greenfield", "industrial", "landfill", "railway", "residential", "retail"])
                 .is_some()
-                    || is(t, "natural", &["beach", "sand"]).is_some()
-                {
-                    10
-                } else if is(t, "amenity", &["grave_yard"]).is_some() || is(t, "landuse", &["cemetery"]).is_some() {
-                    13
-                } else {
-                    11
-                };
-                push("land", Draw::Polygon, min, Props::new().with("kind", if kind == "wood" { "forest" } else { kind }));
-            }
+                || is(t, "natural", &["beach", "sand"]).is_some()
+            {
+                10
+            } else if is(t, "amenity", &["grave_yard"]).is_some() || is(t, "landuse", &["cemetery"]).is_some() {
+                13
+            } else {
+                11
+            };
+            push("land", Draw::Polygon, min, Props::new().with("kind", if kind == "wood" { "forest" } else { kind }));
         }
-        if (mask & (K_MILITARY | K_LEISURE | K_LANDUSE | K_AMENITY)) != 0 {
-            if let Some(kind) = first(t, SITES) {
-                push("sites", Draw::Polygon, 14, Props::new().with("kind", kind));
-            }
+        if (mask & (K_MILITARY | K_LEISURE | K_LANDUSE | K_AMENITY)) != 0
+            && let Some(kind) = first(t, SITES)
+        {
+            push("sites", Draw::Polygon, 14, Props::new().with("kind", kind));
         }
         if (mask & K_BUILDING) != 0 && v(t, "building").is_some_and(|b| b != "no") {
             push("buildings", Draw::Polygon, 14, Props::new());
@@ -592,70 +592,71 @@ fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
     }
 
     // Streets and transport
-    if shape.line && (mask & (K_HIGHWAY | K_AEROWAY | K_RAILWAY)) != 0 {
-        if let Some(m) = first(t, STREETS) {
-            let rail_service = is(t, "railway", &["rail", "narrow_gauge"]).is_some();
-            let min = if starts(t, "highway", "motorway") {
-                5
-            } else if starts(t, "highway", "trunk") {
-                6
-            } else if starts(t, "highway", "primary") || (rail_service && v(t, "service").is_some()) {
-                8
-            } else if starts(t, "highway", "secondary") {
-                9
-            } else if (rail_service && v(t, "service").is_none())
-                || is(t, "railway", &["funicular", "light_rail", "monorail", "subway", "tram"]).is_some()
-                || is(t, "highway", &["tertiary"]).is_some()
-            {
+    if shape.line
+        && (mask & (K_HIGHWAY | K_AEROWAY | K_RAILWAY)) != 0
+        && let Some(m) = first(t, STREETS)
+    {
+        let rail_service = is(t, "railway", &["rail", "narrow_gauge"]).is_some();
+        let min = if starts(t, "highway", "motorway") {
+            5
+        } else if starts(t, "highway", "trunk") {
+            6
+        } else if starts(t, "highway", "primary") || (rail_service && v(t, "service").is_some()) {
+            8
+        } else if starts(t, "highway", "secondary") {
+            9
+        } else if (rail_service && v(t, "service").is_none())
+            || is(t, "railway", &["funicular", "light_rail", "monorail", "subway", "tram"]).is_some()
+            || is(t, "highway", &["tertiary"]).is_some()
+        {
+            10
+        } else if is(t, "aeroway", &["runway"]).is_some() {
+            11
+        } else if is(t, "highway", &["bus_guideway", "busway", "residential", "unclassified"]).is_some() {
+            12
+        } else {
+            13
+        };
+        let no_rail = v(t, "railway").is_none();
+        let mut p = Props::new()
+            .with("kind", m.replace("_link", ""))
+            .with_from("link", is(t, "highway", &["motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"]).is_some(), 11)
+            .with_from("rail", v(t, "railway").is_some(), 5)
+            .with_from("tunnel", tunnel(t), 11)
+            .with_from("bridge", bridge(t), 11)
+            .with_from("oneway", no_rail && is(t, "oneway", &["yes", "1", "true", "-1"]).is_some(), 14)
+            .with_from("oneway_reverse", no_rail && is(t, "oneway", &["-1"]).is_some(), 14);
+        tag_attr(&mut p, t, "tracktype", "tracktype", 11);
+        tag_attr(&mut p, t, "surface", "surface", 11);
+        tag_attr(&mut p, t, "service", "service", 11);
+        tag_attr(&mut p, t, "bicycle", "bicycle", 14);
+        tag_attr(&mut p, t, "horse", "horse", 14);
+        push("streets", Draw::Line, min, p);
+
+        if v(t, "name").is_some() || v(t, "ref").is_some() {
+            let min = if is(t, "highway", &["motorway"]).is_some() || is(t, "railway", RAILWAYS).is_some() {
                 10
             } else if is(t, "aeroway", &["runway"]).is_some() {
                 11
-            } else if is(t, "highway", &["bus_guideway", "busway", "residential", "unclassified"]).is_some() {
+            } else if is(t, "highway", &["trunk", "primary"]).is_some() {
                 12
-            } else {
+            } else if is(t, "highway", &["motorway_link", "trunk_link", "primary_link", "secondary", "secondary_link", "tertiary"]).is_some()
+                || is(t, "aeroway", &["taxiway"]).is_some()
+            {
                 13
+            } else {
+                14
             };
-            let no_rail = v(t, "railway").is_none();
-            let mut p = Props::new()
-                .with("kind", m.replace("_link", ""))
-                .with_from("link", is(t, "highway", &["motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"]).is_some(), 11)
-                .with_from("rail", v(t, "railway").is_some(), 5)
-                .with_from("tunnel", tunnel(t), 11)
-                .with_from("bridge", bridge(t), 11)
-                .with_from("oneway", no_rail && is(t, "oneway", &["yes", "1", "true", "-1"]).is_some(), 14)
-                .with_from("oneway_reverse", no_rail && is(t, "oneway", &["-1"]).is_some(), 14);
-            tag_attr(&mut p, t, "tracktype", "tracktype", 11);
-            tag_attr(&mut p, t, "surface", "surface", 11);
-            tag_attr(&mut p, t, "service", "service", 11);
-            tag_attr(&mut p, t, "bicycle", "bicycle", 14);
-            tag_attr(&mut p, t, "horse", "horse", 14);
-            push("streets", Draw::Line, min, p);
-
-            if v(t, "name").is_some() || v(t, "ref").is_some() {
-                let min = if is(t, "highway", &["motorway"]).is_some() || is(t, "railway", RAILWAYS).is_some() {
-                    10
-                } else if is(t, "aeroway", &["runway"]).is_some() {
-                    11
-                } else if is(t, "highway", &["trunk", "primary"]).is_some() {
-                    12
-                } else if is(t, "highway", &["motorway_link", "trunk_link", "primary_link", "secondary", "secondary_link", "tertiary"]).is_some()
-                    || is(t, "aeroway", &["taxiway"]).is_some()
-                {
-                    13
-                } else {
-                    14
-                };
-                let mut p = Props::new().with("kind", m);
-                names(&mut p, t);
-                if let Some(r) = v(t, "ref") {
-                    let parts: Vec<&str> = r.split(';').collect();
-                    p.set("ref", r.replace(';', "\n"), 0);
-                    p.set("ref_cols", parts.iter().map(|x| x.chars().count() as i64).max().unwrap_or(0), 0);
-                    p.set("ref_rows", parts.len() as i64, 0);
-                }
-                p.set("tunnel", tunnel(t), 0);
-                push("street_labels", Draw::Line, min, p);
+            let mut p = Props::new().with("kind", m);
+            names(&mut p, t);
+            if let Some(r) = v(t, "ref") {
+                let parts: Vec<&str> = r.split(';').collect();
+                p.set("ref", r.replace(';', "\n"), 0);
+                p.set("ref_cols", parts.iter().map(|x| x.chars().count() as i64).max().unwrap_or(0), 0);
+                p.set("ref_rows", parts.len() as i64, 0);
             }
+            p.set("tunnel", tunnel(t), 0);
+            push("street_labels", Draw::Line, min, p);
         }
     }
     if shape.polygon && (mask & (K_AREA_AEROWAY | K_AEROWAY | K_HIGHWAY | K_MAN_MADE)) != 0 {
@@ -682,27 +683,28 @@ fn classify_masked(t: &(impl Tags + ?Sized), shape: Shape, mask: u32) -> Made {
             push("bridges", Draw::Polygon, 12, Props::new().with("kind", "bridge"));
         }
     }
-    if shape.point && (mask & K_HIGHWAY) != 0 {
-        if let Some(kind) = is(t, "highway", &["motorway_junction"]) {
-            let mut p = Props::new().with("kind", kind);
-            tag_attr(&mut p, t, "ref", "ref", 0);
-            names(&mut p, t);
-            push("street_labels_points", Draw::Point, 12, p);
-        }
+    if shape.point
+        && (mask & K_HIGHWAY) != 0
+        && let Some(kind) = is(t, "highway", &["motorway_junction"])
+    {
+        let mut p = Props::new().with("kind", kind);
+        tag_attr(&mut p, t, "ref", "ref", 0);
+        names(&mut p, t);
+        push("street_labels_points", Draw::Point, 12, p);
     }
     if shape.line && (mask & (K_AERIALWAY | K_ROUTE)) != 0 {
-        if (mask & K_AERIALWAY) != 0 {
-            if let Some(kind) = is(t, "aerialway", AERIALWAYS) {
-                push("aerialways", Draw::Line, 12, Props::new().with("kind", kind));
-            }
+        if (mask & K_AERIALWAY) != 0
+            && let Some(kind) = is(t, "aerialway", AERIALWAYS)
+        {
+            push("aerialways", Draw::Line, 12, Props::new().with("kind", kind));
         }
-        if (mask & K_ROUTE) != 0 {
-            if let Some(kind) = is(t, "route", &["ferry"]) {
-                let min = if is(t, "motor_vehicle", &["no"]).is_some() { 12 } else { 10 };
-                let mut p = Props::new().with("kind", kind);
-                names(&mut p, t);
-                push("ferries", Draw::Line, min, p);
-            }
+        if (mask & K_ROUTE) != 0
+            && let Some(kind) = is(t, "route", &["ferry"])
+        {
+            let min = if is(t, "motor_vehicle", &["no"]).is_some() { 12 } else { 10 };
+            let mut p = Props::new().with("kind", kind);
+            names(&mut p, t);
+            push("ferries", Draw::Line, min, p);
         }
     }
 

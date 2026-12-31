@@ -107,10 +107,10 @@ fn write_adaptive(bw: &mut BitWriter<'_>, z: u32, k: u32) {
         if k > 0 {
             bw.write(z, k);
         }
-    } else if z <= (1u32 << (k + 4)) - 1 {
+    } else if z < (1u32 << (k + 4)) {
         bw.write(1, 2);
         bw.write(z, k + 4);
-    } else if z <= (1u32 << (k + 8)) - 1 {
+    } else if z < (1u32 << (k + 8)) {
         bw.write(2, 2);
         bw.write(z, k + 8);
     } else {

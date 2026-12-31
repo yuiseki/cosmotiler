@@ -67,10 +67,8 @@ fn subclass<'a>(t: &[(&'a str, &'a str)]) -> Option<&'a str> {
                     lei = Some(val);
                 }
             }
-            "wetland" => {
-                if wet.is_none() && matches!(val, "bog" | "swamp" | "wet_meadow" | "marsh" | "reedbed" | "saltern" | "tidalflat" | "saltmarsh" | "mangrove") {
-                    wet = Some(val);
-                }
+            "wetland" if wet.is_none() && matches!(val, "bog" | "swamp" | "wet_meadow" | "marsh" | "reedbed" | "saltern" | "tidalflat" | "saltmarsh" | "mangrove") => {
+                wet = Some(val);
             }
             _ => {}
         }

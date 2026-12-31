@@ -372,10 +372,10 @@ fn write_java_double(v: f64, out: &mut String) {
     }
     let start = out.len();
     _ = write!(out, "{v:E}");
-    if let Some(rel) = out[start..].find('E') {
-        if !out[start..start + rel].contains('.') {
-            out.insert_str(start + rel, ".0");
-        }
+    if let Some(rel) = out[start..].find('E')
+        && !out[start..start + rel].contains('.')
+    {
+        out.insert_str(start + rel, ".0");
     }
 }
 

@@ -145,7 +145,7 @@ fn comb() -> impl Strategy<Value = Vec<Pt>> {
         |(xs, deep, bar, turned, up)| {
             let xs: Vec<f64> = xs.into_iter().map(f64::from).collect();
             let mut r = vec![];
-            for (t, d) in xs.chunks_exact(2).zip(&deep) {
+            for (t, d) in xs.as_chunks::<2>().0.iter().zip(&deep) {
                 r.extend([[t[0], f64::from(bar)], [t[0], f64::from(*d)], [t[1], f64::from(*d)], [t[1], f64::from(bar)]]);
             }
             let beyond = f64::from(bar) + if up { 3000.0 } else { -3000.0 };

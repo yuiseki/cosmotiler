@@ -633,12 +633,11 @@ impl ImagerySource for ImageryMosaic {
 
     fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]> {
         for (b, g) in &self.grids {
-            if b.contains(lon, lat) {
-                if let Some(p) = g.sample(lon, lat, mode) {
-                    if p[3] > 0 {
-                        return Some(p);
-                    }
-                }
+            if b.contains(lon, lat)
+                && let Some(p) = g.sample(lon, lat, mode)
+                && p[3] > 0
+            {
+                return Some(p);
             }
         }
         None
@@ -647,12 +646,11 @@ impl ImagerySource for ImageryMosaic {
     fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
         let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
         for (b, g) in &self.grids {
-            if b.contains(lon, lat) {
-                if let Some(p) = g.sample_mercator(fx, fy, mode) {
-                    if p[3] > 0 {
-                        return Some(p);
-                    }
-                }
+            if b.contains(lon, lat)
+                && let Some(p) = g.sample_mercator(fx, fy, mode)
+                && p[3] > 0
+            {
+                return Some(p);
             }
         }
         None
@@ -695,13 +693,13 @@ impl ImagerySource for ImageryMosaic {
                                     GridCrs::Geographic | GridCrs::Projected(_) => g.sample(lon, lat, mode),
                                     GridCrs::WebMercator3857 => g.sample_mercator(fx, fy, mode),
                                 };
-                                if let Some(p) = p {
-                                    if p[3] > 0 {
-                                        any = true;
-                                        let off = row_off + c * 4;
-                                        rgba[off..off + 4].copy_from_slice(&p);
-                                        break;
-                                    }
+                                if let Some(p) = p
+                                    && p[3] > 0
+                                {
+                                    any = true;
+                                    let off = row_off + c * 4;
+                                    rgba[off..off + 4].copy_from_slice(&p);
+                                    break;
                                 }
                             }
                         }
@@ -728,15 +726,14 @@ impl ImagerySource for ImageryMosaic {
                 for (i, &(lon, lat)) in lon_lats.iter().enumerate() {
                     for &ci in many {
                         let (b, g) = &self.grids[ci];
-                        if b.contains(lon, lat) {
-                            if let Some(p) = g.sample(lon, lat, mode) {
-                                if p[3] > 0 {
-                                    any = true;
-                                    let off = i * 4;
-                                    rgba[off..off + 4].copy_from_slice(&p);
-                                    break;
-                                }
-                            }
+                        if b.contains(lon, lat)
+                            && let Some(p) = g.sample(lon, lat, mode)
+                            && p[3] > 0
+                        {
+                            any = true;
+                            let off = i * 4;
+                            rgba[off..off + 4].copy_from_slice(&p);
+                            break;
                         }
                     }
                 }
@@ -767,12 +764,11 @@ impl ImagerySource for BoxedImageryMosaic {
 
     fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<[u8; 4]> {
         for (b, s) in &self.sources {
-            if b.contains(lon, lat) {
-                if let Some(p) = s.sample(lon, lat, mode) {
-                    if p[3] > 0 {
-                        return Some(p);
-                    }
-                }
+            if b.contains(lon, lat)
+                && let Some(p) = s.sample(lon, lat, mode)
+                && p[3] > 0
+            {
+                return Some(p);
             }
         }
         None
@@ -781,12 +777,11 @@ impl ImagerySource for BoxedImageryMosaic {
     fn sample_mercator(&self, fx: f64, fy: f64, mode: Resampling) -> Option<[u8; 4]> {
         let (lon, lat) = WebMercator.to_lon_lat(0, fx, fy);
         for (b, s) in &self.sources {
-            if b.contains(lon, lat) {
-                if let Some(p) = s.sample_mercator(fx, fy, mode) {
-                    if p[3] > 0 {
-                        return Some(p);
-                    }
-                }
+            if b.contains(lon, lat)
+                && let Some(p) = s.sample_mercator(fx, fy, mode)
+                && p[3] > 0
+            {
+                return Some(p);
             }
         }
         None
@@ -904,10 +899,10 @@ impl DemSource for DemMosaic {
 
     fn sample(&self, lon: f64, lat: f64, mode: Resampling) -> Option<f32> {
         for (b, g) in &self.grids {
-            if b.contains(lon, lat) {
-                if let Some(v) = g.sample(lon, lat, mode) {
-                    return Some(v);
-                }
+            if b.contains(lon, lat)
+                && let Some(v) = g.sample(lon, lat, mode)
+            {
+                return Some(v);
             }
         }
         None

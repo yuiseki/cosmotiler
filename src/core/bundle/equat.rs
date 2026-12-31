@@ -85,11 +85,14 @@ impl FaceWriters {
                         content_count += 1;
                     }
 
-                    if let Some(last) = pending.as_mut() {
-                        if last.id + u64::from(last.run) == entry.id && last.offset == entry.offset && last.len == entry.len && last.run < u32::MAX {
-                            last.run += 1;
-                            continue;
-                        }
+                    if let Some(last) = pending.as_mut()
+                        && last.id + u64::from(last.run) == entry.id
+                        && last.offset == entry.offset
+                        && last.len == entry.len
+                        && last.run < u32::MAX
+                    {
+                        last.run += 1;
+                        continue;
                     }
                     if let Some(last) = pending.replace(entry) {
                         dirs.push(last)?;

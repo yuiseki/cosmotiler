@@ -16,25 +16,25 @@ fn decode(bytes: &[u8]) -> FeatureCollection {
 
 fn props(i: usize) -> Props {
     let mut p = Props::new().with("kind", ["primary", "residential", "water", "forest"][i % 4]);
-    if i % 3 == 0 {
+    if i.is_multiple_of(3) {
         p.set("kind_detail", format!("detail{}", i % 5), 0);
     }
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         p.set("name", format!("通り {i}"), 0);
     }
-    if i % 7 == 0 {
+    if i.is_multiple_of(7) {
         p.set("ref", format!("R{i}"), 0);
     }
-    if i % 5 == 0 {
+    if i.is_multiple_of(5) {
         p.set("layer", i as i64 % 3 - 1, 0);
     }
-    if i % 11 == 0 {
+    if i.is_multiple_of(11) {
         p.set("is_bridge", true, 0);
     }
-    if i % 13 == 0 {
+    if i.is_multiple_of(13) {
         p.set("is_tunnel", true, 0);
     }
-    if i % 17 == 0 {
+    if i.is_multiple_of(17) {
         p.set("way_area", i as f64 * 1.5, 0);
     }
     p

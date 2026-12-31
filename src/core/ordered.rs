@@ -56,7 +56,7 @@ mod tests {
 
     /// The first of every ten takes long; each uses Rayon itself.
     fn square(i: usize) -> usize {
-        if i % 10 == 0 {
+        if i.is_multiple_of(10) {
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
         rayon::join(|| i, || i).0 * i
@@ -84,7 +84,7 @@ mod tests {
     fn no_more_than_so_many_are_ahead() {
         let (begun, taken) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let work = |i| {
-            assert!(begun.fetch_add(1, SeqCst) + 1 <= taken.load(SeqCst) + 6);
+            assert!(begun.fetch_add(1, SeqCst) < taken.load(SeqCst) + 6);
             square(i)
         };
         ordered(200, 5, work, |_| {

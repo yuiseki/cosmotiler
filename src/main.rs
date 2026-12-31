@@ -65,15 +65,16 @@ const FULL_SQUARE_XYZ_CW: [[i32; 2]; 5] = [[0, 4096], [0, 0], [4096, 0], [4096, 
 
 #[inline]
 fn is_full_square(g: &TileGeom) -> Option<u8> {
-    if let TileGeom::Polygons(ps) = g {
-        if ps.len() == 1 && ps[0].len() == 1 {
-            let r = ps[0][0].as_slice();
-            if r == FULL_SQUARE_XYZ_CW {
-                return Some(1);
-            }
-            if r == FULL_SQUARE_CCW {
-                return Some(2);
-            }
+    if let TileGeom::Polygons(ps) = g
+        && ps.len() == 1
+        && ps[0].len() == 1
+    {
+        let r = ps[0][0].as_slice();
+        if r == FULL_SQUARE_XYZ_CW {
+            return Some(1);
+        }
+        if r == FULL_SQUARE_CCW {
+            return Some(2);
         }
     }
     None
@@ -696,48 +697,50 @@ fn run_vector(args: &[String]) -> Result<()> {
                     let tid = bundle::FaceWriters::tile_id(key.0, key.2, key.3)?;
                     ns_tile_post.fetch_add(tp0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     // Ultra-fast path for single full-tile squares (ocean, land, forest, water).
-                    if fs.len() == 1 {
-                        if let Some(wk) = is_full_square(&fs[0].geom) {
-                            let layer = fs[0].layer;
-                            let p = tile_props.get(fs[0].props);
-                            if let Some(hit) = TLS_FULL_SQUARES.with(|c| {
-                                let mut state = c.borrow_mut();
-                                if let Some((ml, mw, ref mp, ref marc)) = state.0 {
-                                    if ml == layer && mw == wk && mp == p {
-                                        return Some(Arc::clone(marc));
-                                    }
-                                }
-                                let found = state.1.get(&(layer, wk, p.clone())).cloned();
-                                if let Some(ref arc) = found {
-                                    state.0 = Some((layer, wk, p.clone(), Arc::clone(arc)));
-                                }
-                                found
-                            }) {
-                                tile_cache_hits.fetch_add(1, Ordering::Relaxed);
-                                return Ok(((tid, key, TileBytes::Shared(hit)), count));
+                    if fs.len() == 1
+                        && let Some(wk) = is_full_square(&fs[0].geom)
+                    {
+                        let layer = fs[0].layer;
+                        let p = tile_props.get(fs[0].props);
+                        if let Some(hit) = TLS_FULL_SQUARES.with(|c| {
+                            let mut state = c.borrow_mut();
+                            if let Some((ml, mw, ref mp, ref marc)) = state.0
+                                && ml == layer
+                                && mw == wk
+                                && mp == p
+                            {
+                                return Some(Arc::clone(marc));
                             }
-                            let t2 = Instant::now();
-                            let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
-                            ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                            let t3 = Instant::now();
-                            let gz = bundle::gzip(&mlt)?;
-                            ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                            let cached = TLS_FULL_SQUARES.with(|c| {
-                                let mut state = c.borrow_mut();
-                                if state.1.len() < SIMPLE_TILE_CACHE_MAX {
-                                    let arc: Arc<[u8]> = Arc::from(gz.as_slice());
-                                    state.0 = Some((layer, wk, p.clone(), Arc::clone(&arc)));
-                                    state.1.insert((layer, wk, p.clone()), Arc::clone(&arc));
-                                    Some(arc)
-                                } else {
-                                    None
-                                }
-                            });
-                            return match cached {
-                                Some(arc) => Ok(((tid, key, TileBytes::Shared(arc)), count)),
-                                None => Ok(((tid, key, TileBytes::Owned(gz)), count)),
-                            };
+                            let found = state.1.get(&(layer, wk, p.clone())).cloned();
+                            if let Some(ref arc) = found {
+                                state.0 = Some((layer, wk, p.clone(), Arc::clone(arc)));
+                            }
+                            found
+                        }) {
+                            tile_cache_hits.fetch_add(1, Ordering::Relaxed);
+                            return Ok(((tid, key, TileBytes::Shared(hit)), count));
                         }
+                        let t2 = Instant::now();
+                        let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
+                        ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        let t3 = Instant::now();
+                        let gz = bundle::gzip(&mlt)?;
+                        ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        let cached = TLS_FULL_SQUARES.with(|c| {
+                            let mut state = c.borrow_mut();
+                            if state.1.len() < SIMPLE_TILE_CACHE_MAX {
+                                let arc: Arc<[u8]> = Arc::from(gz.as_slice());
+                                state.0 = Some((layer, wk, p.clone(), Arc::clone(&arc)));
+                                state.1.insert((layer, wk, p.clone()), Arc::clone(&arc));
+                                Some(arc)
+                            } else {
+                                None
+                            }
+                        });
+                        return match cached {
+                            Some(arc) => Ok(((tid, key, TileBytes::Shared(arc)), count)),
+                            None => Ok(((tid, key, TileBytes::Owned(gz)), count)),
+                        };
                     }
                     if let Some(skey) = simple_tile_key(&fs, &tile_props) {
                         if let Some(hit) = TLS_SIMPLE_TILES.with(|c| c.borrow().get(&skey).cloned()) {
@@ -1168,7 +1171,7 @@ fn check_tiling(opts: &RasterOptions) -> Result<()> {
     if !ZOOMS.contains(&opts.min_order) || !ZOOMS.contains(&opts.max_order) {
         bail!("--min-zoom and --max-zoom go from {} to {}", ZOOMS.start(), ZOOMS.end());
     }
-    if !TILE_SIZES.contains(&opts.tile_size) || opts.tile_size % 2 != 0 {
+    if !TILE_SIZES.contains(&opts.tile_size) || !opts.tile_size.is_multiple_of(2) {
         bail!("--tile-size {} must be an even number from {} to {}", opts.tile_size, TILE_SIZES.start(), TILE_SIZES.end());
     }
     Ok(())
@@ -1502,7 +1505,7 @@ fn run_dem(args: &[String]) -> Result<()> {
             bail!("--format hpxd is for EqualTiles (--projection healpix), not Web Mercator");
         }
         hpxd.check(opts.tile_size)?;
-        if (opts.max_order - opts.min_order) % hpxd.gap != 0 {
+        if !(opts.max_order - opts.min_order).is_multiple_of(hpxd.gap) {
             bail!("--order-step {} does not lead from order {} to order {}", hpxd.gap, opts.min_order, opts.max_order);
         }
     } else if let Some(option) = hpxd_only {

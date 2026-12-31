@@ -35,6 +35,15 @@ bytemuck = { version = "1.25", features = ["derive"], optional = true }
 default = []
 gpu-exp = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
+[lints.clippy]
+# Rings of rings of points, and the state of a tile's build, are plainer written out.
+type_complexity = "allow"
+too_many_arguments = "allow"
+# Grids are walked by row and column.
+needless_range_loop = "allow"
+# Bytes and pixels are taken in steps, as slices.
+chunks_exact_to_as_chunks = "allow"
+
 [[example]]
 name = "gpu_poc"
 required-features = ["gpu-exp"]

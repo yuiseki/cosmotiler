@@ -119,10 +119,10 @@ fn check(example: &Value) -> Vec<String> {
         if geometry.is_some_and(|g| g != o.1.output()) {
             issues.push(format!("{p}.geometry: expected {geometry:?} actual {}", o.1.output()));
         }
-        if let Some(m) = e["min_zoom"].as_u64() {
-            if m != o.0.min as u64 {
-                issues.push(format!("{p}.min_zoom: expected {m} actual {}", o.0.min));
-            }
+        if let Some(m) = e["min_zoom"].as_u64()
+            && m != o.0.min as u64
+        {
+            issues.push(format!("{p}.min_zoom: expected {m} actual {}", o.0.min));
         }
         let t = tags_at(&o, z);
         for (k, v) in &etags {

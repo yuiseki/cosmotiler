@@ -428,10 +428,9 @@ fn downsample_imagery_quad(quads: [Option<&[u8]>; 4], size: u32) -> Vec<u8> {
                         }
                     }
                     let dst = (((oy + r) * size + (ox + c)) * 4) as usize;
-                    if w_rgb > 0 {
-                        out[dst] = ((ra + w_rgb / 2) / w_rgb) as u8;
-                        out[dst + 1] = ((ga + w_rgb / 2) / w_rgb) as u8;
-                        out[dst + 2] = ((ba + w_rgb / 2) / w_rgb) as u8;
+                    let mean = |sum: u32| (sum + w_rgb / 2).checked_div(w_rgb).map(|v| v as u8);
+                    if let (Some(red), Some(green), Some(blue)) = (mean(ra), mean(ga), mean(ba)) {
+                        out[dst..dst + 3].copy_from_slice(&[red, green, blue]);
                         out[dst + 3] = ((aa + 2) / 4) as u8;
                     }
                 }

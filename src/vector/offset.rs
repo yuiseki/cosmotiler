@@ -604,7 +604,7 @@ mod tests {
                     let out: Vec<Vec<Q>> = rings.iter().map(<[Q]>::to_vec).collect();
                     done[kind] += 1;
                     let want = outline(&r, d);
-                    let off = differ(&[out.clone()], &want);
+                    let off = differ(std::slice::from_ref(&out), &want);
                     assert!(
                         off == 0.0,
                         "case {case}, by {d}: {off} differ\n{:?}\n{:?}\n{want:?}",

@@ -12,7 +12,7 @@ fn no_coastline_is_all_land() {
 
 #[test]
 fn island_drawn_counter_clockwise_is_land() {
-    let island = vec![[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0], [2.0, 2.0]];
+    let island = [[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0], [2.0, 2.0]];
     let l = land(vec![island[..3].to_vec(), island[2..].to_vec()], &B);
     assert_eq!(l.len(), 1);
     assert!((signed_area(&l[0].0) - 4.0).abs() < 1e-9);

@@ -21,7 +21,7 @@ fn geotiff(path: &Path, dem: bool) {
         let mut img = enc.new_image::<RGB8>(8, 8).unwrap();
         img.encoder().write_tag(Tag::ModelPixelScaleTag, &scale[..]).unwrap();
         img.encoder().write_tag(Tag::ModelTiepointTag, &tie[..]).unwrap();
-        img.write_data(&vec![120u8; 8 * 8 * 3]).unwrap();
+        img.write_data(&[120u8; 8 * 8 * 3]).unwrap();
     }
 }
 

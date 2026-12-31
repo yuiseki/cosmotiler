@@ -758,15 +758,18 @@ fn within_small_i32(ra: &[[i32; 2]], ba: [i32; 4], rb: &[[i32; 2]], bb: [i32; 4]
         if pa != qa && pa[0].min(qa[0]) <= x1 && pa[0].max(qa[0]) >= x0 && pa[1].min(qa[1]) <= y1 && pa[1].max(qa[1]) >= y0 {
             let mut pb = rb[nb - 1];
             for &qb in rb {
-                if pb != qb && pb[0].min(qb[0]) <= x1 && pb[0].max(qb[0]) >= x0 && pb[1].min(qb[1]) <= y1 && pb[1].max(qb[1]) >= y0 {
-                    if segs_cross_i64(pa, qa, pb, qb)
+                if pb != qb
+                    && pb[0].min(qb[0]) <= x1
+                    && pb[0].max(qb[0]) >= x0
+                    && pb[1].min(qb[1]) <= y1
+                    && pb[1].max(qb[1]) >= y0
+                    && (segs_cross_i64(pa, qa, pb, qb)
                         || seg_dist2_i32(pa, pb, qb) <= d2
                         || seg_dist2_i32(qa, pb, qb) <= d2
                         || seg_dist2_i32(pb, pa, qa) <= d2
-                        || seg_dist2_i32(qb, pa, qa) <= d2
-                    {
-                        return true;
-                    }
+                        || seg_dist2_i32(qb, pa, qa) <= d2)
+                {
+                    return true;
                 }
                 pb = qb;
             }
@@ -1205,7 +1208,7 @@ mod tests {
         assert_eq!(merged.len(), 1, "all 100 adjacent squares should merge into one polygon");
         // Outer bounding box should match [0..676, 0..676] within 1 grid unit.
         let b = bbox_i32(&merged[0][0]);
-        assert!((b[0] - 0).abs() <= 1 && (b[1] - 0).abs() <= 1);
+        assert!(b[0].abs() <= 1 && b[1].abs() <= 1);
         assert!((b[2] - 676).abs() <= 1 && (b[3] - 676).abs() <= 1);
         // The 32x32 grid (2x2 px = 4 px^2) hole should either be preserved or filtered by min_hole_area=4.0.
         assert!(merged[0].len() <= 2);

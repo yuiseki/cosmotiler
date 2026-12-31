@@ -223,7 +223,7 @@ fn scan(f: &mut (impl Read + Seek)) -> Result<(Vec<Ifd>, Vec<Patch>)> {
 /// The colours of a ColorMap: all the reds, then the greens, then the blues, of 16 bits.
 fn palette(map: &[u16]) -> Result<Vec<[u8; 3]>> {
     let n = map.len() / 3;
-    ensure!(n > 0 && map.len() % 3 == 0, "a palette of {} values", map.len());
+    ensure!(n > 0 && map.len().is_multiple_of(3), "a palette of {} values", map.len());
     // Some writers put 8 bits there.
     let shift = if map.iter().all(|&v| v < 256) { 0 } else { 8 };
     let c = |i: usize| (map[i] >> shift) as u8;

@@ -158,12 +158,11 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
         if !trimmed.is_empty() {
             if first_line.starts_with('\u{1e}') {
                 is_seq = true;
-            } else if !is_seq {
-                if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                    if v.get("type").and_then(Value::as_str) == Some("Feature") {
-                        is_seq = true;
-                    }
-                }
+            } else if !is_seq
+                && let Ok(v) = serde_json::from_str::<Value>(trimmed)
+                && v.get("type").and_then(Value::as_str) == Some("Feature")
+            {
+                is_seq = true;
             }
             break;
         }

@@ -1129,10 +1129,11 @@ pub fn point_on_surface(polys: &[Polygon]) -> Pt {
 
 /// The centroid of a single convex polygon without holes, else [`point_on_surface`].
 pub fn centroid_if_convex(polys: &[Polygon]) -> Pt {
-    if let [(o, hs)] = polys {
-        if hs.is_empty() && convex(o) {
-            return centroid(polys);
-        }
+    if let [(o, hs)] = polys
+        && hs.is_empty()
+        && convex(o)
+    {
+        return centroid(polys);
     }
     point_on_surface(polys)
 }

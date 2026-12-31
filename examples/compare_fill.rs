@@ -135,7 +135,7 @@ fn cover(grid: &mut Grid, polygon: &Polygon<i32>, extent: f64) {
             }
         }
         xs.sort_by(f64::total_cmp);
-        for x in xs.chunks_exact(2) {
+        for x in xs.as_chunks::<2>().0 {
             for i in x[0].ceil().max(0.0) as usize..(x[1].ceil().max(0.0) as usize).min(N) {
                 *bits |= 1 << i;
             }

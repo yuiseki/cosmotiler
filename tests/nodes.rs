@@ -170,7 +170,7 @@ fn cursor_matches_single_lookups_across_pages_descending_closed_rings_and_thread
         let mut c = s.cursor();
         let mut buf = Vec::new();
         for step in 0..200usize {
-            let base = ((worker * 131 + step * 73) % (all_nodes.len() - 10)) as usize;
+            let base = (worker * 131 + step * 73) % (all_nodes.len() - 10);
             let mut ids: Vec<i64> = all_nodes[base..base + 8].iter().map(|&(id, _, _)| id).collect();
             if step % 3 == 0 {
                 ids.reverse();

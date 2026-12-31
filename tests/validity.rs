@@ -36,7 +36,7 @@ fn valid(poly: &[Vec<Q>]) -> bool {
 #[test]
 fn a_ring_that_does_not_meet_itself_is_plain() {
     let square = ring(&[[0, 0], [10, 0], [10, 10], [0, 10]]);
-    assert!(is_plain(&[square.clone()]));
+    assert!(is_plain(std::slice::from_ref(&square)));
     assert!(is_plain(&[square.clone(), ring(&[[2, 2], [2, 4], [4, 4], [4, 2]])]));
     // A point in the middle of a side.
     assert!(is_plain(&[ring(&[[0, 0], [5, 0], [10, 0], [10, 10], [0, 10]])]));

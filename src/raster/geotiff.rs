@@ -24,17 +24,19 @@ use crate::raster::grid::{
 
 /// Read raw affine transform in the file's native CRS units (degrees or metres).
 fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Result<GeoTransform> {
-    if let Ok(scale) = dec.get_tag_f64_vec(Tag::ModelPixelScaleTag) {
-        if let Ok(tie) = dec.get_tag_f64_vec(Tag::ModelTiepointTag) {
-            if scale.len() >= 2 && tie.len() >= 6 && scale[0] != 0.0 && scale[1] != 0.0 {
-                let (i, j, x, y) = (tie[0], tie[1], tie[3], tie[4]);
-                let pixel_lon = scale[0];
-                let pixel_lat = -scale[1];
-                let origin_lon = x - i * pixel_lon;
-                let origin_lat = y - j * pixel_lat;
-                return Ok(GeoTransform { origin_lon, origin_lat, pixel_lon, pixel_lat });
-            }
-        }
+    if let Ok(scale) = dec.get_tag_f64_vec(Tag::ModelPixelScaleTag)
+        && let Ok(tie) = dec.get_tag_f64_vec(Tag::ModelTiepointTag)
+        && scale.len() >= 2
+        && tie.len() >= 6
+        && scale[0] != 0.0
+        && scale[1] != 0.0
+    {
+        let (i, j, x, y) = (tie[0], tie[1], tie[3], tie[4]);
+        let pixel_lon = scale[0];
+        let pixel_lat = -scale[1];
+        let origin_lon = x - i * pixel_lon;
+        let origin_lat = y - j * pixel_lat;
+        return Ok(GeoTransform { origin_lon, origin_lat, pixel_lon, pixel_lat });
     }
     if let Ok(m) = dec.get_tag_f64_vec(Tag::ModelTransformationTag) {
         if m.len() >= 16 && (m[1] != 0.0 || m[4] != 0.0) {
@@ -54,6 +56,7 @@ fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>)
 ///   building a [`CustomBody`] from embedded GeoKeys (`GeogSemiMajorAxisGeoKey = 2057`,
 ///   `GeogSemiMinorAxisGeoKey = 2058`, `GeogInvFlatteningGeoKey = 2059`) or falling back to
 ///   `fallback_body`.
+///
 /// Also normalizes `[180..360]` eastern-hemisphere tiles (common in PDS planetary mosaics) into
 /// `[-180..0]`.
 fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>, width: usize, height: usize, fallback_body: &dyn ReferenceBody) -> Result<(GeoTransform, GridCrs)> {
@@ -363,10 +366,10 @@ fn select_overview_ifd<R: std::io::Read + std::io::Seek>(
         }
         idx += 1;
         // Skip transparency mask IFDs (NewSubfileType bit 2 = 4).
-        if let Ok(subfile) = dec.get_tag_u32(Tag::NewSubfileType) {
-            if (subfile & 4) != 0 {
-                continue;
-            }
+        if let Ok(subfile) = dec.get_tag_u32(Tag::NewSubfileType)
+            && (subfile & 4) != 0
+        {
+            continue;
         }
         let Ok((ow, oh)) = dec.dimensions() else { continue };
         let (ow, oh) = (ow as usize, oh as usize);

@@ -48,7 +48,7 @@ fn dem_grid_bilinear_ignores_nodata() {
     let grid = DemGrid::new(2, 2, tf, vec![100.0, -9999.0, 200.0, 300.0], Some(-9999.0));
     // Sample near top-right (nodata) and top-left (100): must ignore -9999.
     let v = grid.sample(1.2, 1.5, Resampling::Bilinear).unwrap();
-    assert!(v >= 100.0 && v <= 300.0, "nodata leaked into bilinear interpolation: {v}");
+    assert!((100.0..=300.0).contains(&v), "nodata leaked into bilinear interpolation: {v}");
     // Pure nodata pixel with nearest returns None.
     assert_eq!(grid.sample(1.5, 1.5, Resampling::Nearest), None);
     // Out of bounds returns None.
@@ -185,9 +185,9 @@ fn imagery_mosaic_samples_across_multiple_grids() {
     use cosmotiler::raster::grid::{ImageryMosaic, ImagerySource};
 
     let tf_west = GeoTransform { origin_lon: -180.0, origin_lat: 90.0, pixel_lon: 18.0, pixel_lat: -18.0 };
-    let g_west = RgbaGrid::new(10, 10, tf_west, vec![10, 20, 30, 255].repeat(100));
+    let g_west = RgbaGrid::new(10, 10, tf_west, [10, 20, 30, 255].repeat(100));
     let tf_east = GeoTransform { origin_lon: 0.0, origin_lat: 90.0, pixel_lon: 18.0, pixel_lat: -18.0 };
-    let g_east = RgbaGrid::new(10, 10, tf_east, vec![200, 150, 100, 255].repeat(100));
+    let g_east = RgbaGrid::new(10, 10, tf_east, [200, 150, 100, 255].repeat(100));
 
     let mosaic = ImageryMosaic::new(vec![g_west, g_east]).unwrap();
     let b = mosaic.bounds();
@@ -220,7 +220,7 @@ fn build_imagery_with_web_mercator_writes_single_xyz_pmtiles() {
     use cosmotiler::raster::tiler::build_imagery_with;
 
     let tf = GeoTransform { origin_lon: -180.0, origin_lat: 90.0, pixel_lon: 10.0, pixel_lat: -10.0 };
-    let grid = RgbaGrid::new(36, 18, tf, vec![120, 130, 140, 255].repeat(36 * 18));
+    let grid = RgbaGrid::new(36, 18, tf, [120, 130, 140, 255].repeat(36 * 18));
     let out = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let archive_path = out.path().join("moon.pmtiles");
@@ -325,7 +325,7 @@ fn imagery_pmtiles_header_center_default_and_explicit_override() {
 
     // Tokyo + Ogasawara-like bounds whose midpoint lies in open ocean (~146.45E, 28N).
     let tf = GeoTransform { origin_lon: 138.9, origin_lat: 35.9, pixel_lon: 1.51, pixel_lat: -1.58 };
-    let grid = RgbaGrid::new(10, 10, tf, vec![50, 100, 150, 255].repeat(100));
+    let grid = RgbaGrid::new(10, 10, tf, [50, 100, 150, 255].repeat(100));
     let out = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
 
