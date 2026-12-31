@@ -76,3 +76,21 @@ fn small_loops_keep_only_their_shortest_side() {
     let out = merge(vec![line(&[0., 10., 10., 10.]), line(&[10., 10., 20., 10.]), line(&[10., 10., 15., 15., 20., 10.]), line(&[20., 10., 30., 10.])], &opts);
     assert_eq!(out, [line(&[0., 10., 10., 10., 20., 10., 30., 10.])]);
 }
+
+proptest::proptest! {
+    /// Joining alone, straight through junctions or not, neither loses a stretch nor makes one up,
+    /// however lines cross, repeat and close.
+    #[test]
+    fn joining_keeps_every_stretch(
+        lines in proptest::collection::vec(proptest::collection::vec((0i32..5, 0i32..5), 1..9), 1..12),
+        merge_strokes in proptest::bool::ANY,
+    ) {
+        let lines: Vec<Vec<[i32; 2]>> = lines.into_iter().map(|l| l.into_iter().map(|(x, y)| [x * 16, y * 16]).collect()).collect();
+        let stretches = |ls: &[Vec<[i32; 2]>]| -> std::collections::BTreeSet<[[i32; 2]; 2]> {
+            ls.iter().flat_map(|l| l.windows(2)).filter(|w| w[0] != w[1]).map(|w| [w[0].min(w[1]), w[0].max(w[1])]).collect()
+        };
+        let out = merge(lines.clone(), &LineMerge { merge_strokes, ..OFF });
+        proptest::prop_assert_eq!(stretches(&out), stretches(&lines));
+        proptest::prop_assert!(out.iter().all(|l| l.len() >= 2));
+    }
+}

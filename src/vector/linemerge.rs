@@ -69,20 +69,30 @@ struct Node {
     edges: Vec<usize>,
 }
 
+/// One way along a line. The two ways of a line are next to each other, first the way it was given
+/// (the main one), and share its points ([`Merger::lines`]).
 struct Edge {
     from: usize,
     to: usize,
     length: f64,
-    main: bool,
     removed: bool,
-    rev: usize,
-    coords: Vec<C>,
+}
+
+fn is_main(e: usize) -> bool {
+    e.is_multiple_of(2)
+}
+
+/// The same line the other way.
+fn reverse(e: usize) -> usize {
+    e ^ 1
 }
 
 struct Merger {
     opts: LineMerge,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
+    /// The points of edges `2 * i` and, backwards, `2 * i + 1`.
+    lines: Vec<Vec<C>>,
     output: Vec<usize>,
 }
 
@@ -138,9 +148,9 @@ pub fn merge(lines: Vec<Vec<C>>, opts: &LineMerge) -> Vec<Vec<C>> {
             return vec![cs];
         }
     }
-    let mut m = Merger { opts: *opts, nodes: vec![], edges: vec![], output: vec![] };
-    let edges = node_lines(lines);
-    m.build_nodes(edges);
+    let mut m = Merger { opts: *opts, nodes: vec![], edges: vec![], lines: vec![], output: vec![] };
+    m.build_nodes(&lines);
+    drop(lines);
     m.degree_two_merge();
     if opts.loop_min_length > 0.0 {
         m.break_loops();
@@ -164,47 +174,45 @@ pub fn merge(lines: Vec<Vec<C>>, opts: &LineMerge) -> Vec<Vec<C>> {
     let mut out = vec![];
     for &n in &m.output {
         for &e in &m.nodes[n].edges {
-            if m.edges[e].main {
-                out.push(m.edges[e].coords.clone());
+            if is_main(e) {
+                out.push(std::mem::take(&mut m.lines[e / 2]));
             }
         }
     }
     out
 }
 
-/// Lines without repeated points, split at every inner point another line (or itself) passes.
-fn node_lines(lines: Vec<Vec<C>>) -> Vec<Vec<C>> {
-    let total_pts: usize = lines.iter().map(Vec::len).sum();
-    let mut counts: FastMap<C, u32> = FastMap::with_capacity_and_hasher(total_pts, Default::default());
-    let mut coords = Vec::with_capacity(lines.len());
-    for l in lines {
-        let mut snapped: Vec<C> = Vec::with_capacity(l.len());
-        for c in l {
-            if snapped.last() != Some(&c) {
-                snapped.push(c);
-                *counts.entry(c).or_default() += 1;
+/// The points of lines numbered in the order they are first met.
+struct Numbers {
+    /// Open addressing: the number of the point at each place, `u32::MAX` where there is none.
+    table: Vec<u32>,
+    shift: u32,
+    points: Vec<C>,
+}
+
+impl Numbers {
+    /// Room for `n` points.
+    fn new(n: usize) -> Numbers {
+        let size = (n * 2).next_power_of_two().max(2);
+        Numbers { table: vec![u32::MAX; size], shift: u64::BITS - size.ilog2(), points: Vec::with_capacity(n) }
+    }
+
+    fn of(&mut self, c: C) -> u32 {
+        let key = u64::from(c[0] as u32) << 32 | u64::from(c[1] as u32);
+        let mut at = ((key ^ key >> 29).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize;
+        loop {
+            match self.table[at] {
+                u32::MAX => {
+                    let n = self.points.len() as u32;
+                    self.table[at] = n;
+                    self.points.push(c);
+                    return n;
+                }
+                n if self.points[n as usize] == c => return n,
+                _ => at = (at + 1) & (self.table.len() - 1),
             }
         }
-        if snapped.len() >= 2 {
-            coords.push(snapped);
-        }
     }
-    let mut out = Vec::with_capacity(coords.len());
-    for cs in coords {
-        let mut start = 0;
-        for i in 1..cs.len().saturating_sub(1) {
-            if counts[&cs[i]] > 1 {
-                out.push(cs[start..=i].to_vec());
-                start = i;
-            }
-        }
-        if start == 0 {
-            out.push(cs);
-        } else {
-            out.push(cs[start..].to_vec());
-        }
-    }
-    out
 }
 
 /// Douglas-Peucker as Planetiler's (`DouglasPeuckerSimplifier`, lines): the ends always kept.
@@ -292,15 +300,20 @@ impl Merger {
     /// A main edge and its reverse; the main edge's index.
     fn new_edge(&mut self, from: usize, to: usize, coords: Vec<C>, length: f64) -> usize {
         let e = self.edges.len();
-        let mut back = coords.clone();
-        back.reverse();
-        self.edges.push(Edge { from, to, length, main: true, removed: false, rev: e + 1, coords });
-        self.edges.push(Edge { from: to, to: from, length, main: false, removed: false, rev: e, coords: back });
+        self.edges.push(Edge { from, to, length, removed: false });
+        self.edges.push(Edge { from: to, to: from, length, removed: false });
+        self.lines.push(coords);
         e
     }
 
+    /// Whether two edges run through the same points in the same order.
+    fn same_points(&self, a: usize, b: usize) -> bool {
+        let (p, q) = (&self.lines[a / 2], &self.lines[b / 2]);
+        if is_main(a) == is_main(b) { p == q } else { p.len() == q.len() && p.iter().eq(q.iter().rev()) }
+    }
+
     fn add_edge(&mut self, n: usize, e: usize) {
-        if self.nodes[n].edges.iter().any(|&o| self.edges[o].coords == self.edges[e].coords) {
+        if self.nodes[n].edges.iter().any(|&o| self.same_points(o, e)) {
             return;
         }
         self.nodes[n].edges.push(e);
@@ -314,9 +327,9 @@ impl Merger {
 
     fn remove_edge(&mut self, e: usize) {
         if !self.edges[e].removed {
-            let (from, to, rev) = (self.edges[e].from, self.edges[e].to, self.edges[e].rev);
+            let (from, to) = (self.edges[e].from, self.edges[e].to);
             self.remove_from(from, e);
-            self.remove_from(to, rev);
+            self.remove_from(to, reverse(e));
             self.edges[e].removed = true;
         }
     }
@@ -325,35 +338,61 @@ impl Merger {
         self.edges[e].from == self.edges[e].to
     }
 
-    fn build_nodes(&mut self, lines: Vec<Vec<C>>) {
-        let mut at: FastMap<C, usize> = FastMap::with_capacity_and_hasher(lines.len() * 2, Default::default());
-        for cs in lines {
-            let (first, last) = (cs[0], cs[cs.len() - 1]);
-            let a = match at.get(&first) {
-                Some(&n) => n,
-                None => {
-                    let n = self.new_node(first);
-                    at.insert(first, n);
-                    self.output.push(n);
-                    n
+    /// The graph of the lines without repeated points, split at every inner point another line (or
+    /// itself) passes.
+    fn build_nodes(&mut self, lines: &[Vec<C>]) {
+        let total = lines.iter().map(Vec::len).sum();
+        let mut numbers = Numbers::new(total);
+        let mut path: Vec<u32> = Vec::with_capacity(total);
+        let mut passed: Vec<u32> = Vec::with_capacity(total);
+        let mut ends = Vec::with_capacity(lines.len());
+        for l in lines {
+            let mut last = None;
+            for &c in l {
+                if last != Some(c) {
+                    let n = numbers.of(c);
+                    if n as usize == passed.len() {
+                        passed.push(0);
+                    }
+                    passed[n as usize] += 1;
+                    path.push(n);
+                    last = Some(c);
                 }
-            };
-            let b = match at.get(&last) {
-                Some(&n) => n,
-                None => {
-                    let n = self.new_node(last);
-                    at.insert(last, n);
-                    self.output.push(n);
-                    n
-                }
-            };
-            let len = length(&cs);
-            let e = self.new_edge(a, b, cs, len);
-            self.add_edge(a, e);
-            if a != b {
-                let r = self.edges[e].rev;
-                self.add_edge(b, r);
             }
+            ends.push(path.len());
+        }
+        let mut node_of = vec![usize::MAX; numbers.points.len()];
+        let mut start = 0;
+        for end in ends {
+            let line = &path[start..end];
+            start = end;
+            let mut from = 0;
+            for i in 1..line.len() {
+                if i + 1 == line.len() || passed[line[i] as usize] > 1 {
+                    let part = &line[from..=i];
+                    self.add_line(part.iter().map(|&n| numbers.points[n as usize]).collect(), [part[0], line[i]], &mut node_of);
+                    from = i;
+                }
+            }
+        }
+    }
+
+    /// A line between the points numbered `ends`.
+    fn add_line(&mut self, coords: Vec<C>, ends: [u32; 2], node_of: &mut [usize]) {
+        let cs = [coords[0], coords[coords.len() - 1]];
+        let [a, b] = [0, 1].map(|i| {
+            let n = &mut node_of[ends[i] as usize];
+            if *n == usize::MAX {
+                *n = self.new_node(cs[i]);
+                self.output.push(*n);
+            }
+            *n
+        });
+        let len = length(&coords);
+        let e = self.new_edge(a, b, coords, len);
+        self.add_edge(a, e);
+        if a != b {
+            self.add_edge(b, reverse(e));
         }
     }
 
@@ -377,16 +416,29 @@ impl Merger {
 
     fn merge_two(&mut self, n: usize, e1: usize, e2: usize) -> usize {
         // Keep the direction of the original lines where it can.
-        let (a, b) = if self.edges[e1].main { (e2, e1) } else { (e1, e2) };
+        let (a, b) = if is_main(e1) { (e2, e1) } else { (e1, e2) };
         self.remove_from(n, a);
         self.remove_from(n, b);
-        let mut coords: Vec<C> = self.edges[a].coords.iter().rev().copied().collect();
-        coords.extend_from_slice(&self.edges[b].coords[1..]);
+        // Neither way of these lines is at a node after this, but for a loop's: `stroke_merge` may
+        // still come to its other way.
+        let gone = !self.is_loop(a) && !self.is_loop(b);
+        let mut coords = if gone { std::mem::take(&mut self.lines[a / 2]) } else { self.lines[a / 2].clone() };
+        if is_main(a) {
+            coords.reverse();
+        }
+        let more = &self.lines[b / 2];
+        if is_main(b) {
+            coords.extend_from_slice(&more[1..]);
+        } else {
+            coords.extend(more.iter().rev().skip(1));
+        }
+        if gone {
+            self.lines[b / 2] = vec![];
+        }
         let (a_to, b_to) = (self.edges[a].to, self.edges[b].to);
         let c = self.new_edge(a_to, b_to, coords, self.edges[a].length + self.edges[b].length);
-        let (ar, br) = (self.edges[a].rev, self.edges[b].rev);
-        self.remove_from(a_to, ar);
-        self.remove_from(b_to, br);
+        self.remove_from(a_to, reverse(a));
+        self.remove_from(b_to, reverse(b));
         self.add_edge(a_to, c);
         if a_to != b_to {
             self.add_edge(b_to, c + 1);
@@ -394,30 +446,33 @@ impl Merger {
         c
     }
 
-    fn angle_to(&self, a: usize, b: usize) -> f64 {
-        let ang = |e: usize| {
-            let cs = &self.edges[e].coords;
-            ((cs[1][1] - cs[0][1]) as f64).atan2((cs[1][0] - cs[0][0]) as f64)
-        };
-        normalize(ang(a) - ang(b)).abs()
+    /// The direction an edge starts in.
+    fn angle(&self, e: usize) -> f64 {
+        let cs = &self.lines[e / 2];
+        let (a, b) = if is_main(e) { (cs[0], cs[1]) } else { (cs[cs.len() - 1], cs[cs.len() - 2]) };
+        ((b[1] - a[1]) as f64).atan2((b[0] - a[0]) as f64)
     }
 
     fn stroke_merge(&mut self) {
+        let mut edges: Vec<(usize, f64)> = vec![];
+        let (mut pairs, mut merged) = (vec![], vec![]);
         for k in 0..self.output.len() {
-            let edges = self.nodes[self.output[k]].edges.clone();
-            if edges.len() < 2 {
+            let n = self.output[k];
+            if self.nodes[n].edges.len() < 2 {
                 continue;
             }
-            let mut pairs = vec![];
-            for i in 0..edges.len() {
-                for j in i + 1..edges.len() {
-                    if edges[i] != self.edges[edges[j]].rev {
-                        pairs.push((edges[i], edges[j], self.angle_to(edges[i], edges[j])));
+            edges.clear();
+            edges.extend(self.nodes[n].edges.iter().map(|&e| (e, self.angle(e))));
+            pairs.clear();
+            for (i, &(a, at)) in edges.iter().enumerate() {
+                for &(b, bt) in &edges[i + 1..] {
+                    if a != reverse(b) {
+                        pairs.push((a, b, normalize(at - bt).abs()));
                     }
                 }
             }
             pairs.sort_by(|x, y| x.2.total_cmp(&y.2));
-            let mut merged = vec![];
+            merged.clear();
             for &(a, b, _) in pairs.iter().rev() {
                 if merged.contains(&a) || merged.contains(&b) {
                     continue;
@@ -573,17 +628,14 @@ impl Merger {
             buf.clear();
             buf.extend_from_slice(&self.nodes[self.output[k]].edges);
             for &e in &buf {
-                if !self.edges[e].main {
+                if !is_main(e) {
                     continue;
                 }
-                let cs = simplify(&self.edges[e].coords, self.opts.tolerance);
-                let mut back = cs.clone();
-                back.reverse();
-                let r = self.edges[e].rev;
-                self.edges[r].coords = back;
-                let collapsed = cs.len() < 2 || (cs.len() == 2 && cs[0] == cs[1]);
-                self.edges[e].coords = cs;
-                if collapsed {
+                let cs = &mut self.lines[e / 2];
+                if cs.len() > 2 {
+                    *cs = simplify(cs, self.opts.tolerance);
+                }
+                if cs.len() < 2 || (cs.len() == 2 && cs[0] == cs[1]) {
                     gone.push(e);
                 }
             }
@@ -594,18 +646,17 @@ impl Merger {
     }
 
     fn remove_duplicated_edges(&mut self) {
+        let mut gone = vec![];
         for k in 0..self.output.len() {
-            let edges = self.nodes[self.output[k]].edges.clone();
-            let mut gone = vec![];
-            for i in 0..edges.len() {
-                for j in i + 1..edges.len() {
-                    let (a, b) = (&self.edges[edges[i]], &self.edges[edges[j]]);
-                    if b.to == a.to && a.coords == b.coords {
-                        gone.push(edges[j]);
+            let edges = &self.nodes[self.output[k]].edges;
+            for (i, &a) in edges.iter().enumerate() {
+                for &b in &edges[i + 1..] {
+                    if self.edges[b].to == self.edges[a].to && self.same_points(a, b) {
+                        gone.push(b);
                     }
                 }
             }
-            for e in gone {
+            for e in gone.drain(..) {
                 self.remove_edge(e);
             }
         }
