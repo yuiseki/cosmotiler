@@ -121,9 +121,13 @@ pub fn project_one_with(proj: &dyn TileProjection, f: &Feature, id: u32) -> (Vec
     (out, across)
 }
 
-/// Same as [`project_one_with`], reusing `out` to avoid per-feature `Vec` allocations.
+/// Same as [`project_one_with`], reusing `out` to avoid per-feature `Vec` allocations. Nothing
+/// comes of a feature whose numbers cannot be degrees, as files from anywhere may have them.
 pub fn project_one_into(proj: &dyn TileProjection, f: &Feature, id: u32, out: &mut Vec<FaceFeature>) -> u64 {
     out.clear();
+    if !f.geom.is_placed() {
+        return 0;
+    }
     let mut across = 0;
     let (layer, min, max) = (f.class.layer, f.class.min, f.class.max);
     let mut push = |face: u8, geom: FaceGeom| out.push(FaceFeature { face, layer, props: id, min, max, geom });

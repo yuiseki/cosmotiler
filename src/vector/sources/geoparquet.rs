@@ -32,11 +32,20 @@ pub(super) struct PreadFile {
     len: u64,
 }
 
+/// What `read` makes of a part of a file, or an error where the `parquet` crate panics: it does on
+/// some pages that are not sound (a dictionary that is missing, for one).
+pub(super) fn unbroken<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|panic| {
+        let why = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+        bail!("the file is broken: {}", why.unwrap_or("it cannot be read"))
+    })
+}
+
 impl PreadFile {
     pub(super) fn open_parquet(path: &Path) -> Result<SerializedFileReader<Self>> {
         let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let len = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
-        SerializedFileReader::new(Self { file: Arc::new(file), len }).with_context(|| format!("reading {} as Parquet", path.display()))
+        unbroken(|| Ok(SerializedFileReader::new(Self { file: Arc::new(file), len })?)).with_context(|| format!("reading {} as Parquet", path.display()))
     }
 
     #[inline]
@@ -159,21 +168,28 @@ pub fn read_groups<T: Send>(path: &Path, columns: &[&str], within: Option<Rect>,
     let groups: Vec<(T, usize)> = wanted
         .par_iter()
         .map(|&g| -> Result<(T, usize)> {
-            let rg = reader.get_row_group(g)?;
-            let rows = rg.metadata().num_rows() as usize;
-            let mut read = Vec::with_capacity(cols.len());
-            for &(c, max_def, max_rep) in &cols {
-                let mut r = get_typed_column_reader::<DoubleType>(rg.get_column_reader(c)?);
-                let mut out = Column { max_def, max_rep, ..Default::default() };
-                loop {
-                    let (def, rep) = (if max_def > 0 { Some(&mut out.def) } else { None }, if max_rep > 0 { Some(&mut out.rep) } else { None });
-                    let (records, _, _) = r.read_records(rows.max(1), def, rep, &mut out.values)?;
-                    if records == 0 {
-                        break;
+            let rows = usize::try_from(reader.metadata().row_group(g).num_rows())?;
+            let columns = || {
+                let rg = reader.get_row_group(g)?;
+                let mut read = Vec::with_capacity(cols.len());
+                for &(c, max_def, max_rep) in &cols {
+                    let mut r = get_typed_column_reader::<DoubleType>(rg.get_column_reader(c)?);
+                    let mut out = Column { max_def, max_rep, ..Default::default() };
+                    loop {
+                        let (def, rep) = (if max_def > 0 { Some(&mut out.def) } else { None }, if max_rep > 0 { Some(&mut out.rep) } else { None });
+                        let (records, _, _) = r.read_records(rows.max(1), def, rep, &mut out.values)?;
+                        if records == 0 {
+                            break;
+                        }
                     }
+                    if out.rep.first().is_some_and(|&r| r != 0) {
+                        bail!("a row group starts within a row");
+                    }
+                    read.push(out);
                 }
-                read.push(out);
-            }
+                Ok(read)
+            };
+            let read = unbroken(columns).with_context(|| format!("in {}, row group {g}", path.display()))?;
             Ok((each(&read)?, rows))
         })
         .collect::<Result<_>>()?;

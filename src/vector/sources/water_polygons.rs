@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 pub use super::geoparquet::ReadStats;
 use super::geoparquet::read_groups;
@@ -41,14 +41,14 @@ pub fn read(path: &Path, within: Option<Rect>) -> Result<(Vec<Polygon>, ReadStat
         if x.values.len() != y.values.len() {
             bail!("{}: {} x and {} y", path.display(), x.values.len(), y.values.len());
         }
-        Ok(polygons(&x.values, &y.values, &x.def, &x.rep, x.max_def, within))
+        polygons(&x.values, &y.values, &x.def, &x.rep, x.max_def, within).with_context(|| format!("in {}", path.display()))
     })?;
     Ok((groups.into_iter().flatten().collect(), st))
 }
 
 /// The polygons of one column chunk's levels: a repetition level of 0 starts a polygon, 1 a ring,
 /// and a point is there when the definition level is the column's highest.
-fn polygons(xs: &[f64], ys: &[f64], def: &[i16], rep: &[i16], max_def: i16, within: Option<Rect>) -> Vec<Polygon> {
+fn polygons(xs: &[f64], ys: &[f64], def: &[i16], rep: &[i16], max_def: i16, within: Option<Rect>) -> Result<Vec<Polygon>> {
     let mut out = vec![];
     let mut rings: Vec<Vec<Pt>> = vec![];
     let mut v = 0;
@@ -90,7 +90,7 @@ fn polygons(xs: &[f64], ys: &[f64], def: &[i16], rep: &[i16], max_def: i16, with
             rings.push(vec![]);
         }
         if def[i] == max_def {
-            rings.last_mut().expect("a point starts its ring").push([xs[v], ys[v]]);
+            rings.last_mut().context("a point without a ring")?.push([xs[v], ys[v]]);
             v += 1;
         }
     }
@@ -102,5 +102,5 @@ fn polygons(xs: &[f64], ys: &[f64], def: &[i16], rep: &[i16], max_def: i16, with
             }
         }
     }
-    out
+    Ok(out)
 }

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use parquet::column::reader::ColumnReader;
 use parquet::data_type::ByteArray;
 use parquet::file::metadata::RowGroupMetaData;
@@ -17,7 +17,7 @@ use parquet::record::Field;
 use parquet::schema::types::Type;
 use rayon::prelude::*;
 
-use super::geoparquet::PreadFile;
+use super::geoparquet::{PreadFile, unbroken};
 
 use crate::schema::{Class, Draw, Props, PropsInterner, PropsTable, Schema};
 use crate::spill::Spill;
@@ -97,11 +97,13 @@ fn read_flat_col(group: &dyn RowGroupReader, col_idx: usize, num_rows: usize) ->
     }
     let max_def = col_descr.max_def_level();
     let reader = group.get_column_reader(col_idx)?;
+    // The number of rows is what the file says: room for more is made as they come.
+    let room = num_rows.min(1 << 20);
     macro_rules! read_num {
         ($r:expr, $ty:ty, $conv:expr) => {{
             let mut r = $r;
-            let mut raw: Vec<$ty> = Vec::with_capacity(num_rows);
-            let mut def: Vec<i16> = if max_def > 0 { Vec::with_capacity(num_rows) } else { Vec::new() };
+            let mut raw: Vec<$ty> = Vec::with_capacity(room);
+            let mut def: Vec<i16> = if max_def > 0 { Vec::with_capacity(room) } else { Vec::new() };
             let mut read = 0usize;
             while read < num_rows {
                 let (recs, _, _) = r.read_records(num_rows - read, if max_def > 0 { Some(&mut def) } else { None }, None, &mut raw)?;
@@ -110,6 +112,7 @@ fn read_flat_col(group: &dyn RowGroupReader, col_idx: usize, num_rows: usize) ->
                 }
                 read += recs;
             }
+            ensure!(read == num_rows, "{read} rows in a column of {num_rows}");
             if max_def == 0 {
                 let vals = raw.into_iter().map($conv).collect();
                 Ok(Some(FlatCol::Num { vals, valid: Vec::new() }))
@@ -134,8 +137,8 @@ fn read_flat_col(group: &dyn RowGroupReader, col_idx: usize, num_rows: usize) ->
         ColumnReader::FloatColumnReader(r) => read_num!(r, f32, |v: f32| f64::from(v)),
         ColumnReader::DoubleColumnReader(r) => read_num!(r, f64, |v: f64| v),
         ColumnReader::BoolColumnReader(mut r) => {
-            let mut raw: Vec<bool> = Vec::with_capacity(num_rows);
-            let mut def: Vec<i16> = if max_def > 0 { Vec::with_capacity(num_rows) } else { Vec::new() };
+            let mut raw: Vec<bool> = Vec::with_capacity(room);
+            let mut def: Vec<i16> = if max_def > 0 { Vec::with_capacity(room) } else { Vec::new() };
             let mut read = 0usize;
             while read < num_rows {
                 let (recs, _, _) = r.read_records(num_rows - read, if max_def > 0 { Some(&mut def) } else { None }, None, &mut raw)?;
@@ -144,6 +147,7 @@ fn read_flat_col(group: &dyn RowGroupReader, col_idx: usize, num_rows: usize) ->
                 }
                 read += recs;
             }
+            ensure!(read == num_rows, "{read} rows in a column of {num_rows}");
             if max_def == 0 {
                 Ok(Some(FlatCol::Bool(raw.into_iter().map(u8::from).collect())))
             } else {
@@ -159,8 +163,8 @@ fn read_flat_col(group: &dyn RowGroupReader, col_idx: usize, num_rows: usize) ->
             }
         }
         ColumnReader::ByteArrayColumnReader(mut r) => {
-            let mut vals: Vec<ByteArray> = Vec::with_capacity(num_rows);
-            let mut def: Vec<i16> = if max_def > 0 { Vec::with_capacity(num_rows) } else { Vec::new() };
+            let mut vals: Vec<ByteArray> = Vec::with_capacity(room);
+            let mut def: Vec<i16> = if max_def > 0 { Vec::with_capacity(room) } else { Vec::new() };
             let mut read = 0usize;
             while read < num_rows {
                 let (recs, _, _) = r.read_records(num_rows - read, if max_def > 0 { Some(&mut def) } else { None }, None, &mut vals)?;
@@ -169,6 +173,7 @@ fn read_flat_col(group: &dyn RowGroupReader, col_idx: usize, num_rows: usize) ->
                 }
                 read += recs;
             }
+            ensure!(read == num_rows, "{read} rows in a column of {num_rows}");
             if max_def == 0 {
                 Ok(Some(FlatCol::Bytes { vals, idx: Vec::new() }))
             } else {
@@ -599,24 +604,27 @@ pub fn read(
                         }
                         let (si, g) = groups_ref[idx];
                         let s = &sources_ref[si];
-                        let res = read_group(schema, &readers_ref[si], s, g, within).with_context(|| format!("in {}, row group {g}", s.path.display())).map(|(features, rows)| {
-                            // Already running `n_workers` threads across row groups; cut on
-                            // this thread in 512-feature blocks to avoid oversubscribing
-                            // Rayon's thread pool (only fan out when few groups remain).
-                            let blocks = if n_groups < threads && features.len() > 2048 {
-                                cut_encode(&features)
-                            } else {
-                                features
-                                    .chunks(512)
-                                    .map(|fs| {
-                                        let mut o = BlockOut::default();
-                                        cut_features_within(schema, proj, fs, min, max, tiles, &mut o);
-                                        encode_block(o)
-                                    })
-                                    .collect()
-                            };
-                            (blocks, rows)
-                        });
+                        // A worker that panicked would leave the others waiting for its group.
+                        let res = unbroken(|| read_group(schema, &readers_ref[si], s, g, within)).with_context(|| format!("in {}, row group {g}", s.path.display())).map(
+                            |(features, rows)| {
+                                // Already running `n_workers` threads across row groups; cut on
+                                // this thread in 512-feature blocks to avoid oversubscribing
+                                // Rayon's thread pool (only fan out when few groups remain).
+                                let blocks = if n_groups < threads && features.len() > 2048 {
+                                    cut_encode(&features)
+                                } else {
+                                    features
+                                        .chunks(512)
+                                        .map(|fs| {
+                                            let mut o = BlockOut::default();
+                                            cut_features_within(schema, proj, fs, min, max, tiles, &mut o);
+                                            encode_block(o)
+                                        })
+                                        .collect()
+                                };
+                                (blocks, rows)
+                            },
+                        );
                         if tx.send((idx, res)).is_err() {
                             break;
                         }
@@ -660,6 +668,8 @@ pub fn read(
                     Err(e) => {
                         err = Some(e);
                         aborted_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                        // Held, so that no worker is between looking and waiting, and misses it.
+                        let _held = gate_ref.0.lock().unwrap();
                         gate_ref.1.notify_all();
                     }
                 }

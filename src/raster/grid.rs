@@ -83,15 +83,22 @@ impl LonLatBounds {
         l >= self.west && l <= self.east
     }
 
-    fn normalize_lon(&self, mut lon: f64) -> f64 {
-        while lon < self.west - 180.0 {
-            lon += 360.0;
-        }
-        while lon > self.east + 180.0 {
-            lon -= 360.0;
-        }
-        lon
+    fn normalize_lon(&self, lon: f64) -> f64 {
+        let lon = lon + turns(self.west - 180.0 - lon) * 360.0;
+        lon - turns(lon - self.east - 180.0) * 360.0
     }
+
+    /// A longitude as whole turns bring it from `west` up to, not including, `east`, for bounds that
+    /// go round the world.
+    pub(crate) fn wrap_lon(&self, lon: f64) -> f64 {
+        let lon = lon + turns(self.west - lon) * 360.0;
+        if lon >= self.east { lon - ((lon - self.east) / 360.0).floor().max(0.0) * 360.0 - 360.0 } else { lon }
+    }
+}
+
+/// The fewest whole turns that make up `degrees`, none for what is not above 0.
+fn turns(degrees: f64) -> f64 {
+    if degrees > 0.0 { (degrees / 360.0).ceil() } else { 0.0 }
 }
 
 /// Resampling kernel for inverse-projection raster warping.
@@ -233,12 +240,7 @@ pub fn precompute_mercator_col_row(z: u8, ix: u32, iy: u32, size: u32, tf: &GeoT
                 let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
                 let mut lon = fx * 360.0 - 180.0;
                 if wrap_x {
-                    while lon < raw.west {
-                        lon += 360.0;
-                    }
-                    while lon >= raw.east {
-                        lon -= 360.0;
-                    }
+                    lon = raw.wrap_lon(lon);
                 }
                 cols.push((lon - tf.origin_lon) / tf.pixel_lon - 0.5);
             }
@@ -376,18 +378,7 @@ impl ImagerySource for RgbaGrid {
             GridCrs::Geographic => {
                 let b = self.transform.bounds(self.width, self.height);
                 let wrap_x = b.is_global_lon();
-                let lon = if wrap_x {
-                    let mut l = lon;
-                    while l < b.west {
-                        l += 360.0;
-                    }
-                    while l >= b.east {
-                        l -= 360.0;
-                    }
-                    l
-                } else {
-                    lon
-                };
+                let lon = if wrap_x { b.wrap_lon(lon) } else { lon };
                 let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
@@ -553,18 +544,7 @@ impl DemSource for DemGrid {
             GridCrs::Geographic => {
                 let b = self.transform.bounds(self.width, self.height);
                 let wrap_x = b.is_global_lon();
-                let lon = if wrap_x {
-                    let mut l = lon;
-                    while l < b.west {
-                        l += 360.0;
-                    }
-                    while l >= b.east {
-                        l -= 360.0;
-                    }
-                    l
-                } else {
-                    lon
-                };
+                let lon = if wrap_x { b.wrap_lon(lon) } else { lon };
                 let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
                 self.sample_value(col, row, wrap_x, mode)
             }

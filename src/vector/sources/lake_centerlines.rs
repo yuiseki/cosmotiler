@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 pub use super::geoparquet::ReadStats;
 use super::geoparquet::read_groups;
@@ -49,7 +49,7 @@ pub fn read(path: &Path, within: Option<Rect>) -> Result<(Centerlines, ReadStats
                 lines.push(vec![]);
             }
             if x.def[i] == x.max_def {
-                lines.last_mut().expect("a point starts its line").push([x.values[v], y.values[v]]);
+                lines.last_mut().context("a point without a line")?.push([x.values[v], y.values[v]]);
                 v += 1;
             }
         }

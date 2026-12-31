@@ -126,6 +126,10 @@ impl QRank {
             bail!("{} is not gzip", path.display());
         }
         let size = u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as usize;
+        // Deflate makes at most 1032 bytes of one.
+        if size > gz.len() * 1032 {
+            bail!("{}: {size} bytes of {}", path.display(), gz.len());
+        }
         let mut out = vec![0u8; size];
         let n = libdeflater::Decompressor::new().gzip_decompress(&gz, &mut out).map_err(|e| anyhow::anyhow!("{}: {e:?}", path.display()))?;
         out.truncate(n);

@@ -90,7 +90,7 @@ fn record(p: &[u8]) -> Result<Vec<Value>> {
             10 | 11 => bail!("reserved serial type {t}"),
             _ => (t as usize - 12) / 2,
         };
-        let v = p.get(at..at + len).context("record value out of its payload")?;
+        let v = p.get(at..at.saturating_add(len)).context("record value out of its payload")?;
         at += len;
         out.push(match t {
             0 => Value::Null,
@@ -110,7 +110,7 @@ fn record(p: &[u8]) -> Result<Vec<Value>> {
 fn columns(sql: &str) -> Result<(Vec<String>, Option<usize>)> {
     let open = sql.find('(').context("no column list")?;
     let close = sql.rfind(')').context("no column list")?;
-    let body = &sql[open + 1..close];
+    let body = sql.get(open + 1..close).context("no column list")?;
     let mut parts = vec![];
     let (mut depth, mut start, mut quote) = (0, 0, None::<char>);
     for (i, c) in body.char_indices() {
@@ -166,21 +166,28 @@ impl<'a> Db<'a> {
             1 => 65536,
             n => n as usize,
         };
+        let usable = page_size.saturating_sub(b[20] as usize);
+        if !page_size.is_power_of_two() || page_size < 512 || usable < 480 {
+            bail!("not an SQLite database: pages of {page_size} bytes, of which {usable} are used");
+        }
         if be(&b[56..60]) > 1 {
             bail!("only UTF-8 databases are read");
         }
-        Ok(Db { b, page_size, usable: page_size - b[20] as usize })
+        Ok(Db { b, page_size, usable })
     }
 
     fn page(&self, n: u64) -> Result<&'a [u8]> {
-        let at = (n as usize).checked_sub(1).context("page 0")? * self.page_size;
-        self.b.get(at..at + self.page_size).with_context(|| format!("page {n} out of the file"))
+        let at = (n as usize).checked_sub(1).context("page 0")?.saturating_mul(self.page_size);
+        self.b.get(at..at.saturating_add(self.page_size)).with_context(|| format!("page {n} out of the file"))
     }
 
     /// A cell's payload of `len` bytes starting at `at` in `page`, with what overflows.
     fn payload(&self, page: &'a [u8], at: usize, len: usize) -> Result<std::borrow::Cow<'a, [u8]>> {
         let u = self.usable;
         let x = u - 35;
+        if len > self.b.len() {
+            bail!("a cell of {len} bytes in a file of {}", self.b.len());
+        }
         if len <= x {
             return Ok(std::borrow::Cow::Borrowed(page.get(at..at + len).context("cell out of its page")?));
         }
@@ -203,13 +210,17 @@ impl<'a> Db<'a> {
     fn scan(&self, root: u64, f: &mut dyn FnMut(i64, Vec<Value>) -> Result<()>) -> Result<()> {
         let mut stack = vec![root];
         // Children are pushed right to left, so that pages are left in rowid order.
+        // A page is in a tree once: more steps than there are pages go round in circles.
+        let mut left = self.b.len() / self.page_size;
         while let Some(n) = stack.pop() {
+            left = left.checked_sub(1).context("the pages of a table go round in circles")?;
             let page = self.page(n)?;
             let h = if n == 1 { 100 } else { 0 };
             let kind = page[h];
             let cells = be(&page[h + 3..h + 5]) as usize;
             let head = if kind == 0x05 { 12 } else { 8 };
-            let ptr = |i: usize| be(&page[h + head + 2 * i..h + head + 2 * i + 2]) as usize;
+            let ends = page.get(h + head..h + head + 2 * cells).context("cells out of their page")?;
+            let ptr = |i: usize| be(&ends[2 * i..2 * i + 2]) as usize;
             match kind {
                 0x0d => {
                     for i in 0..cells {
@@ -224,7 +235,7 @@ impl<'a> Db<'a> {
                     stack.push(be(&page[h + 8..h + 12]));
                     for i in (0..cells).rev() {
                         let at = ptr(i);
-                        stack.push(be(&page[at..at + 4]));
+                        stack.push(be(page.get(at..at + 4).context("cell out of its page")?));
                     }
                 }
                 k => bail!("page {n} is not of a table b-tree (type {k:#x})"),
@@ -279,6 +290,9 @@ impl<'a> Db<'a> {
     }
 }
 
+/// How deep collections may lie in one another.
+const DEEPEST: usize = 32;
+
 /// A WKB reader.
 struct Wkb<'a> {
     b: &'a [u8],
@@ -323,7 +337,10 @@ impl Wkb<'_> {
         Ok(out)
     }
     /// One geometry, into `out` (as [`Record`] has them: parts of lines, points, polygons).
-    fn geometry(&mut self, lines: &mut Vec<Vec<Pt>>, points: &mut Vec<Pt>, polygons: &mut Vec<Polygon>) -> Result<()> {
+    fn geometry(&mut self, depth: usize, lines: &mut Vec<Vec<Pt>>, points: &mut Vec<Pt>, polygons: &mut Vec<Polygon>) -> Result<()> {
+        if depth > DEEPEST {
+            bail!("WKB collections more than {DEEPEST} deep");
+        }
         let little = *self.b.get(self.at).context("WKB too short")? == 1;
         self.at += 1;
         let raw = self.u32(little)?;
@@ -378,7 +395,7 @@ impl Wkb<'_> {
             4..=7 => {
                 let n = self.u32(little)?;
                 for _ in 0..n {
-                    self.geometry(lines, points, polygons)?;
+                    self.geometry(depth + 1, lines, points, polygons)?;
                 }
             }
             t => bail!("WKB geometry type {t} is not read"),
@@ -404,7 +421,7 @@ pub fn geometry(blob: &[u8]) -> Result<Vec<Geom>> {
         4 => 64,
         e => bail!("envelope indicator {e}"),
     };
-    wkb(&blob[8 + envelope..])
+    wkb(blob.get(8 + envelope..).context("GeoPackage geometry shorter than its envelope")?)
 }
 
 /// The geometry in plain WKB, as [`geometry`] gives it.
@@ -442,7 +459,7 @@ pub fn wkb(b: &[u8]) -> Result<Vec<Geom>> {
     }
     let mut w = Wkb { b, at: 0 };
     let (mut lines, mut points, mut polygons) = (vec![], vec![], vec![]);
-    w.geometry(&mut lines, &mut points, &mut polygons)?;
+    w.geometry(0, &mut lines, &mut points, &mut polygons)?;
     let mut out: Vec<Geom> = points.into_iter().map(Geom::Point).collect();
     out.extend(lines.into_iter().filter(|l| l.len() >= 2).map(Geom::Line));
     if !polygons.is_empty() {

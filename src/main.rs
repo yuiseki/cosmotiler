@@ -29,7 +29,6 @@ use cosmotiler::vector::spill::Spill;
 use cosmotiler::vector::tiler::{self, TileFeature, TileGeom};
 use rayon::prelude::*;
 
-mod geojson_passthrough;
 mod imagery_options;
 
 // glibc's malloc kept gigabytes of freed memory in its per-thread arenas after the read.
@@ -451,13 +450,13 @@ fn run_vector(args: &[String]) -> Result<()> {
     let t = Instant::now();
     let mut spill = if spill_memory > 0 { Spill::in_memory(&cache, spill_memory)? } else { Spill::create(&cache)? }.with_order_step(min, order_step);
     if geojson_passthrough {
-        return geojson_passthrough::run(
+        return cosmotiler::geojson_passthrough::run(
             &input,
             &out,
             &cache,
             proj,
             spill,
-            geojson_passthrough::Options {
+            cosmotiler::geojson_passthrough::Options {
                 orders: min..=max,
                 order_step,
                 default_layer: layer_opt.as_deref().unwrap_or("features"),

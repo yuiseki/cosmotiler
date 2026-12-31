@@ -81,6 +81,17 @@ impl Seek for TiffFile {
     }
 }
 
+/// What reading a file of `len` bytes may take: a header may claim any size at all. No compression
+/// of tiles or strips that is in use makes 65,536 bytes of one over a whole file.
+pub fn limits(len: u64) -> Limits {
+    let mut most = Limits::default();
+    let len = usize::try_from(len).unwrap_or(usize::MAX);
+    most.decoding_buffer_size = most.decoding_buffer_size.max(len.saturating_mul(1 << 16)).min(isize::MAX as usize);
+    most.intermediate_buffer_size = most.intermediate_buffer_size.max(len);
+    most.ifd_value_size = most.ifd_value_size.max(len.saturating_mul(8));
+    most
+}
+
 /// A TIFF whose directories have been read, from which decoders are made.
 pub struct Tiff {
     path: PathBuf,
@@ -102,8 +113,10 @@ impl Tiff {
 
     /// A decoder at the image `ifd`.
     pub fn decoder(&self, ifd: usize) -> Result<Decoder<TiffFile>> {
-        let file = BufReader::new(File::open(&self.path).with_context(|| format!("opening {}", self.path.display()))?);
-        let mut dec = Decoder::new(TiffFile { file, at: 0, patches: Arc::clone(&self.patches) })?.with_limits(Limits::unlimited());
+        let file = File::open(&self.path).with_context(|| format!("opening {}", self.path.display()))?;
+        let limits = limits(file.metadata()?.len());
+        let file = BufReader::new(file);
+        let mut dec = Decoder::new(TiffFile { file, at: 0, patches: Arc::clone(&self.patches) })?.with_limits(limits);
         if ifd > 0 {
             dec.seek_to_image(ifd)?;
         }

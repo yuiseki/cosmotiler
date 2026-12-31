@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::vector::geom::{Feature, Geom, Polygon, Pt, Rect, signed_area};
 use crate::vector::schema::{Draw, Schema};
@@ -20,17 +20,21 @@ pub struct Record {
     pub geom: Vec<Geom>,
 }
 
-fn u16le(b: &[u8], i: usize) -> usize {
-    u16::from_le_bytes([b[i], b[i + 1]]) as usize
+/// `N` bytes at `at`, an error beyond the end.
+fn bytes<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N]> {
+    b.get(at..).and_then(|b| b.first_chunk()).copied().with_context(|| format!("{N} bytes at {at} are beyond the end of {}", b.len()))
 }
-fn u32le(b: &[u8], i: usize) -> usize {
-    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize
+fn u16le(b: &[u8], i: usize) -> Result<usize> {
+    Ok(u16::from_le_bytes(bytes(b, i)?) as usize)
 }
-fn i32le(b: &[u8], i: usize) -> i32 {
-    i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+fn u32le(b: &[u8], i: usize) -> Result<usize> {
+    Ok(u32::from_le_bytes(bytes(b, i)?) as usize)
 }
-fn f64le(b: &[u8], i: usize) -> f64 {
-    f64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+fn i32le(b: &[u8], i: usize) -> Result<i32> {
+    Ok(i32::from_le_bytes(bytes(b, i)?))
+}
+fn f64le(b: &[u8], i: usize) -> Result<f64> {
+    Ok(f64::from_le_bytes(bytes(b, i)?))
 }
 
 /// The files of a zip archive, by name, uncompressed (stored or deflated entries).
@@ -38,25 +42,27 @@ pub fn unzip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     // The end of central directory record is in the last 64 KiB + 22 bytes.
     let from = zip.len().saturating_sub(65_557);
     let eocd = (from..zip.len().saturating_sub(21)).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).context("not a zip file")?;
-    let entries = u16le(zip, eocd + 10);
-    let mut at = u32le(zip, eocd + 16);
+    let entries = u16le(zip, eocd + 10)?;
+    let mut at = u32le(zip, eocd + 16)?;
     let mut out = Vec::with_capacity(entries);
     for _ in 0..entries {
         if zip.get(at..at + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
             bail!("bad zip central directory");
         }
-        let method = u16le(zip, at + 10);
-        let csize = u32le(zip, at + 20);
-        let usize_ = u32le(zip, at + 24);
-        let (n, e, c) = (u16le(zip, at + 28), u16le(zip, at + 30), u16le(zip, at + 32));
-        let local = u32le(zip, at + 42);
-        let name = String::from_utf8_lossy(&zip[at + 46..at + 46 + n]).into_owned();
+        let method = u16le(zip, at + 10)?;
+        let csize = u32le(zip, at + 20)?;
+        let usize_ = u32le(zip, at + 24)?;
+        let (n, e, c) = (u16le(zip, at + 28)?, u16le(zip, at + 30)?, u16le(zip, at + 32)?);
+        let local = u32le(zip, at + 42)?;
+        let name = String::from_utf8_lossy(zip.get(at + 46..at + 46 + n).context("bad zip central directory")?).into_owned();
         at += 46 + n + e + c;
-        let data_at = local + 30 + u16le(zip, local + 26) + u16le(zip, local + 28);
+        let data_at = local + 30 + u16le(zip, local + 26)? + u16le(zip, local + 28)?;
         let data = zip.get(data_at..data_at + csize).context("zip entry out of the file")?;
         let bytes = match method {
             0 => data.to_vec(),
             8 => {
+                // Deflate makes at most 1032 bytes of one.
+                ensure!(usize_ <= (data.len() + 1) * 1032, "zip entry {name}: {usize_} bytes of {}", data.len());
                 let mut buf = vec![0u8; usize_];
                 let got = libdeflater::Decompressor::new().deflate_decompress(data, &mut buf).map_err(|e| anyhow::anyhow!("inflating {name}: {e:?}"))?;
                 buf.truncate(got);
@@ -84,21 +90,25 @@ pub fn read_dbf(b: &[u8]) -> Result<Vec<Vec<(String, String)>>> {
     if b.len() < 32 {
         bail!("dbf too short");
     }
-    let n = u32le(b, 4);
-    let header = u16le(b, 8);
-    let len = u16le(b, 10);
+    let n = u32le(b, 4)?;
+    let header = u16le(b, 8)?;
+    let len = u16le(b, 10)?;
     let mut fields = vec![];
     let mut at = 32;
     let mut offset = 1; // the deletion flag
-    while at + 32 <= header && b[at] != 0x0d {
+    while at + 32 <= header && b.get(at).is_some_and(|&c| c != 0x0d) {
+        let field = bytes::<32>(b, at)?;
         // Natural Earth writes some names in capitals (FEATURECLA): all are read in lower case.
-        let name = text(b[at..at + 11].split(|&c| c == 0).next().unwrap()).to_ascii_lowercase();
-        let width = b[at + 16] as usize;
+        let name = text(field[..11].split(|&c| c == 0).next().unwrap_or_default()).to_ascii_lowercase();
+        let width = field[16] as usize;
         fields.push((name, offset, width));
         offset += width;
         at += 32;
     }
-    let mut out = Vec::with_capacity(n);
+    ensure!(offset <= len.max(1), "dbf fields of {offset} bytes in records of {len}");
+    // Records of no bytes would be as many as the header likes to say.
+    ensure!(len > 0 || n == 0, "dbf records of no bytes");
+    let mut out = Vec::with_capacity(n.min(b.len() / len.max(1)));
     for r in 0..n {
         let rec = b.get(header + r * len..header + (r + 1) * len).context("dbf record out of the file")?;
         out.push(fields.iter().map(|(k, o, w)| (k.clone(), text(&rec[*o..*o + *w]))).filter(|(_, v)| !v.is_empty()).collect());
@@ -153,20 +163,24 @@ pub fn read_shp(b: &[u8]) -> Result<Vec<Vec<Geom>>> {
     let mut out = vec![];
     let mut at = 100;
     while at + 8 <= b.len() {
-        let len = u32::from_be_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize * 2;
+        let len = u32::from_be_bytes(bytes(b, at + 4)?) as usize * 2;
         let c = b.get(at + 8..at + 8 + len).context("shp record out of the file")?;
         at += 8 + len;
-        let ty = i32le(c, 0);
+        let ty = i32le(c, 0)?;
         let g = match ty {
             0 => vec![],
-            1 | 11 | 21 => vec![Geom::Point([f64le(c, 4), f64le(c, 12)])],
+            1 | 11 | 21 => vec![Geom::Point([f64le(c, 4)?, f64le(c, 12)?])],
             3 | 13 | 23 | 5 | 15 | 25 => {
-                let parts = i32le(c, 36) as usize;
-                let points = i32le(c, 40) as usize;
-                let start = |i: usize| if i < parts { i32le(c, 44 + 4 * i) as usize } else { points };
+                let parts = u32le(c, 36)?;
+                let points = u32le(c, 40)?;
                 let pts_at = 44 + 4 * parts;
-                let pt = |i: usize| [f64le(c, pts_at + 16 * i), f64le(c, pts_at + 16 * i + 8)];
-                let rings: Vec<Vec<Pt>> = (0..parts).map(|p| (start(p)..start(p + 1)).map(pt).collect()).collect();
+                ensure!(pts_at + 16 * points <= c.len(), "shp record of {parts} parts and {points} points in {} bytes", c.len());
+                let start = |i: usize| if i < parts { u32le(c, 44 + 4 * i) } else { Ok(points) };
+                let pt = |i: usize| -> Result<Pt> { Ok([f64le(c, pts_at + 16 * i)?, f64le(c, pts_at + 16 * i + 8)?]) };
+                // Parts follow one another: they would else have more points than there are.
+                let starts = (0..=parts).map(start).collect::<Result<Vec<_>>>()?;
+                ensure!(starts.is_sorted(), "shp parts out of order");
+                let rings = starts.windows(2).map(|w| (w[0]..w[1]).map(pt).collect()).collect::<Result<Vec<Vec<Pt>>>>()?;
                 if matches!(ty, 3 | 13 | 23) {
                     rings.into_iter().filter(|l| l.len() >= 2).map(Geom::Line).collect()
                 } else {

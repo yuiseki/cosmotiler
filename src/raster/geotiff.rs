@@ -10,12 +10,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use tiff::ColorType;
-use tiff::decoder::{Decoder, DecodingResult, Limits};
+use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
 
 use crate::core::body::{self, CustomBody, ReferenceBody};
 use crate::core::projection::{MAX_LAT, TileProjection, WebMercator};
-use crate::raster::bands::{Bands, Tiff, TiffFile, read_mask};
+use crate::raster::bands::{Bands, Tiff, TiffFile, limits, read_mask};
 use crate::raster::crs::{Keys, Projection};
 use crate::raster::grid::{
     DemGrid, GeoTransform, GridCrs, ImagerySource, LonLatBounds, Resampling, RgbaGrid, WEB_MERCATOR_HALF_WORLD, lon_lat_to_mercator_m, mercator_lon_lats, mercator_m_to_lon_lat,
@@ -235,7 +235,25 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>, wid
         }
     }
 
+    check_place(&tf, crs, width, height)?;
     Ok((tf, crs))
+}
+
+/// That a raster has pixels, and lies where one can: the numbers of its pixels are then whole ones
+/// that a float holds, and none of what is worked out from them is beyond all bounds.
+fn check_place(tf: &GeoTransform, crs: GridCrs, width: usize, height: usize) -> Result<()> {
+    if width == 0 || height == 0 {
+        bail!("GeoTIFF of {width} x {height} pixels");
+    }
+    // Some turns of the world, in degrees or metres.
+    let most = if crs == GridCrs::Geographic { 3600.0 } else { 1e9 };
+    let b = tf.bounds(width, height);
+    let near = [b.west, b.south, b.east, b.north].iter().all(|v| v.abs() <= most);
+    let steps = [tf.pixel_lon, tf.pixel_lat].iter().all(|v| v.abs() >= most * 1e-15);
+    if !near || !steps {
+        bail!("GeoTIFF of {width} x {height} pixels in an impossible place: from {}, {} in steps of {}, {}", tf.origin_lon, tf.origin_lat, tf.pixel_lon, tf.pixel_lat);
+    }
+    Ok(())
 }
 
 fn read_nodata<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Option<f32> {
@@ -671,6 +689,9 @@ impl TiledGeoTiff {
         let chunk_h = (ch as usize).max(1);
         let chunks_x = w.div_ceil(chunk_w);
         let chunks_y = h.div_ceil(chunk_h);
+        if u32::try_from(chunks_x * chunks_y * bands.planes()).is_err() {
+            bail!("GeoTIFF of {chunks_x} x {chunks_y} tiles");
+        }
 
         // Determine a single consistent Float32 scale across the whole file so dark chunks of a
         // 0..255 Float32 image are never scaled differently from bright chunks.
@@ -855,7 +876,9 @@ impl TiledGeoTiff {
 
     /// The whole image as RGBA8, its chunks decoded in parallel and not kept.
     fn read_all(&self) -> Result<Vec<u8>> {
-        let mut out = vec![0u8; self.width * self.height * 4];
+        let most = limits(std::fs::metadata(self.tiff.path())?.len()).decoding_buffer_size;
+        let size = (self.width * self.height).checked_mul(4).filter(|&n| n <= most);
+        let mut out = vec![0u8; size.with_context(|| format!("an image of {} x {} pixels in a file too small for it", self.width, self.height))?];
         let row_bytes = self.width * 4;
         out.par_chunks_mut(row_bytes * self.chunk_h).enumerate().try_for_each(|(cy, rows)| {
             for cx in 0..self.chunks_x {
@@ -962,18 +985,7 @@ impl ImagerySource for TiledGeoTiff {
             GridCrs::Geographic => {
                 let b = self.transform.bounds(self.width, self.height);
                 let wrap_x = b.is_global_lon();
-                let lon = if wrap_x {
-                    let mut l = lon;
-                    while l < b.west {
-                        l += 360.0;
-                    }
-                    while l >= b.east {
-                        l -= 360.0;
-                    }
-                    l
-                } else {
-                    lon
-                };
+                let lon = if wrap_x { b.wrap_lon(lon) } else { lon };
                 let (col, row) = self.transform.lon_lat_to_pixel(lon, lat);
                 self.sample_pixel(col, row, wrap_x, mode)
             }
@@ -1353,18 +1365,7 @@ impl ImagerySource for TiledGeoTiff {
         for &(lon, lat) in lon_lats {
             let (col, row) = match self.crs {
                 GridCrs::Geographic => {
-                    let lon = if wrap_x {
-                        let mut l = lon;
-                        while l < raw.west {
-                            l += 360.0;
-                        }
-                        while l >= raw.east {
-                            l -= 360.0;
-                        }
-                        l
-                    } else {
-                        lon
-                    };
+                    let lon = if wrap_x { raw.wrap_lon(lon) } else { lon };
                     self.transform.lon_lat_to_pixel(lon, lat)
                 }
                 GridCrs::WebMercator3857 => {
@@ -1537,7 +1538,8 @@ pub fn read_dem_geotiff(path: &Path) -> Result<DemGrid> {
 /// (meters), using `fallback_body` if projected GeoKeys do not embed an ellipsoid.
 pub fn read_dem_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Result<DemGrid> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut dec = Decoder::new(BufReader::new(f))?.with_limits(Limits::unlimited());
+    let limits = limits(f.metadata()?.len());
+    let mut dec = Decoder::new(BufReader::new(f))?.with_limits(limits);
     let (w, h) = dec.dimensions()?;
     let (transform, crs) = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
     let nodata = read_nodata(&mut dec);

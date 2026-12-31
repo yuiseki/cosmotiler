@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::schema::{self, Class, Props, PropsInterner, PropsTable, Schema};
 use crate::spill::Spill;
 use crate::tiler::{self, Piece};
-use crate::vector::geom::{Feature, Geom, Polygon, Pt, signed_area};
+use crate::vector::geom::{Feature, Geom, Polygon, Pt, is_place, signed_area};
 
 const BATCH: usize = 4096;
 
@@ -308,10 +308,7 @@ fn parse_pt(v: &Value) -> Option<Pt> {
     }
     let lon = arr[0].as_f64()?;
     let lat = arr[1].as_f64()?;
-    if !lon.is_finite() || !lat.is_finite() {
-        return None;
-    }
-    Some([lon, lat])
+    Some([lon, lat]).filter(is_place)
 }
 
 fn parse_pts(v: &Value) -> Vec<Pt> {

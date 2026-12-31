@@ -36,6 +36,28 @@ pub fn one_of(geoms: Vec<Geom>) -> Vec<Geom> {
     out
 }
 
+/// How far from 0 a longitude or latitude may be, in degrees. Lines that go round the world may be
+/// given beyond 180; a number beyond this is none of degrees, and to bring it back turn by turn
+/// would take for ever.
+const FARTHEST: f64 = 3600.0;
+
+/// Whether a point can be a place in degrees (not NaN, either).
+pub fn is_place(p: &Pt) -> bool {
+    p[0].abs() <= FARTHEST && p[1].abs() <= FARTHEST
+}
+
+impl Geom {
+    /// Whether all of it can be in degrees.
+    pub fn is_placed(&self) -> bool {
+        match self {
+            Geom::Point(p) => is_place(p),
+            Geom::Line(l) => l.iter().all(is_place),
+            Geom::Lines(ls) => ls.iter().flatten().all(is_place),
+            Geom::Area(ps) => ps.iter().all(|(o, hs)| o.iter().chain(hs.iter().flatten()).all(is_place)),
+        }
+    }
+}
+
 /// A classified vector feature ready for projection and tiling.
 #[derive(Debug, Clone)]
 pub struct Feature {

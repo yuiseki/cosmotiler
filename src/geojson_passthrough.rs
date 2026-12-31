@@ -9,15 +9,15 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 
 mod attribute_spool;
+use crate::core::bundle::{self, BundleSpec, FaceWriters};
+use crate::core::projection::TileProjection;
+use crate::vector::geom::signed_area;
+use crate::vector::props::Props;
+use crate::vector::schema::Class;
+use crate::vector::sources::{geojson, osm::Feature};
+use crate::vector::spill::Spill;
+use crate::vector::tiler::{self, FaceFeature, FaceGeom, MltProfile, Piece, TileFeature, TileGeom};
 use attribute_spool::AttributeSpool;
-use cosmotiler::core::bundle::{self, BundleSpec, FaceWriters};
-use cosmotiler::core::projection::TileProjection;
-use cosmotiler::vector::geom::signed_area;
-use cosmotiler::vector::props::Props;
-use cosmotiler::vector::schema::Class;
-use cosmotiler::vector::sources::{geojson, osm::Feature};
-use cosmotiler::vector::spill::Spill;
-use cosmotiler::vector::tiler::{self, FaceFeature, FaceGeom, MltProfile, Piece, TileFeature, TileGeom};
 use mlt_core::{LayerWriter, PropKind};
 use rayon::prelude::*;
 use serde_json::Value;
@@ -71,7 +71,7 @@ pub struct Options<'a> {
     pub default_layer: &'a str,
     pub attribution: String,
     pub profile: MltProfile,
-    pub equaltiles: &'static cosmotiler::core::equaltiles::Spec,
+    pub equaltiles: &'static crate::core::equaltiles::Spec,
 }
 
 pub fn run(input: &Path, output: &Path, cache: &Path, projection: &dyn TileProjection, mut spill: Spill, options: Options<'_>) -> Result<()> {

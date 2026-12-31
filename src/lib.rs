@@ -3,6 +3,7 @@
 
 pub mod core;
 pub mod download;
+pub mod geojson_passthrough;
 #[cfg(feature = "gpu-exp")]
 pub mod gpu_exp;
 pub mod os;
