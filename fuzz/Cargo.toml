@@ -1,3 +1,12 @@
+# Readers of files from outside, given bytes that a fuzzer makes. From the root of the repository,
+# with cargo-fuzz and a nightly toolchain:
+#
+#   cargo +nightly run --manifest-path fuzz/Cargo.toml --example seeds
+#   cargo +nightly fuzz run --no-cfg-fuzzing geotiff -- -max_total_time=60 -rss_limit_mb=3000
+#
+# (`--no-cfg-fuzzing`: mlt-core 0.26 does not build with that cfg.) What it finds belongs, as small as
+# it goes, in tests/broken_inputs.rs.
+
 [package]
 name = "cosmotiler-fuzz"
 version = "0.0.0"
@@ -44,13 +53,6 @@ bench = false
 [[bin]]
 name = "tables"
 path = "fuzz_targets/tables.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "seeds"
-path = "seeds.rs"
 test = false
 doc = false
 bench = false

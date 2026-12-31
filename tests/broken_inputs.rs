@@ -280,3 +280,306 @@ mod found {
         assert!(matches!(gpkg::wkb(&some).unwrap()[..], [Geom::Point([0.0, 0.0])]));
     }
 }
+
+/// Files that are sound to look at and hold what cannot be used, each by name: an error says so, or
+/// what can be used is.
+mod strange {
+    use cosmotiler::core::projection::WebMercator;
+    use cosmotiler::raster::geotiff::{TiledGeoTiff, read_dem_geotiff, read_imagery_file};
+    use cosmotiler::raster::grid::{DemSource, ImagerySource, Resampling};
+    use cosmotiler::spill::Spill;
+    use cosmotiler::vector::sources::{geojson, lake_centerlines, osm, overture, water_polygons};
+    use cosmotiler::{core::body::default_body, geojson_passthrough, schema};
+
+    fn error<T>(r: anyhow::Result<T>) -> String {
+        format!("{:#}", r.err().expect("an error"))
+    }
+
+    /// A value of a tag: whole numbers of 16 or 32 bits, or doubles.
+    enum Tag<'a> {
+        Short(&'a [u16]),
+        Long(&'a [u32]),
+        Double(&'a [f64]),
+    }
+
+    /// A little-endian TIFF of one image, one strip and these tags beside those of its place.
+    fn tif(tags: &[(u16, Tag)], pixels: &[u8]) -> Vec<u8> {
+        let place = [(33550, Tag::Double(&[1.0, 1.0, 0.0])), (33922, Tag::Double(&[0.0, 0.0, 0.0, 10.0, 50.0, 0.0]))];
+        let strip = [(273, Tag::Long(&[8])), (279, Tag::Long(&[pixels.len() as u32]))];
+        let mut all: Vec<&(u16, Tag)> = tags.iter().chain(&strip).chain(place.iter().filter(|(t, _)| !tags.iter().any(|(u, _)| u == t))).collect();
+        all.sort_by_key(|(t, _)| *t);
+        let mut out = b"II*\0".to_vec();
+        out.extend((8 + pixels.len() as u32).to_le_bytes());
+        out.extend(pixels);
+        let mut beyond = out.len() + 2 + 12 * all.len() + 4;
+        let mut after = vec![];
+        out.extend((all.len() as u16).to_le_bytes());
+        for (tag, value) in all {
+            let (kind, n, bytes): (u16, usize, Vec<u8>) = match value {
+                Tag::Short(v) => (3, v.len(), v.iter().flat_map(|v| v.to_le_bytes()).collect()),
+                Tag::Long(v) => (4, v.len(), v.iter().flat_map(|v| v.to_le_bytes()).collect()),
+                Tag::Double(v) => (12, v.len(), v.iter().flat_map(|v| v.to_le_bytes()).collect()),
+            };
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend((n as u32).to_le_bytes());
+            if bytes.len() <= 4 {
+                let mut b = bytes;
+                b.resize(4, 0);
+                out.extend(b);
+            } else {
+                out.extend((beyond as u32).to_le_bytes());
+                beyond += bytes.len();
+                after.extend(bytes);
+            }
+        }
+        out.extend([0; 4]);
+        out.extend(after);
+        out
+    }
+
+    /// `samples` of `bits` a pixel, floats or whole numbers.
+    fn image<'a>(size: [&'a [u32]; 2], samples: &'a [u16], bits: &'a [u16], format: &'a [u16], compression: &'a [u16]) -> Vec<(u16, Tag<'a>)> {
+        let photometric: &[u16] = if samples[0] >= 3 { &[2] } else { &[1] };
+        vec![
+            (256, Tag::Long(size[0])),
+            (257, Tag::Long(size[1])),
+            (258, Tag::Short(bits)),
+            (259, Tag::Short(compression)),
+            (262, Tag::Short(photometric)),
+            (277, Tag::Short(samples)),
+            (278, Tag::Long(size[1])),
+            (339, Tag::Short(format)),
+        ]
+    }
+
+    fn written(bytes: &[u8]) -> tempfile::TempPath {
+        let path = tempfile::Builder::new().suffix(".tif").tempfile().unwrap().into_temp_path();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_geotiff_of_no_pixels() {
+        for size in [[&[0][..], &[2]], [&[2], &[0]], [&[0], &[0]]] {
+            let path = written(&tif(&image(size, &[1], &[8], &[1], &[1]), &[0; 4]));
+            assert!(read_imagery_file(&path).is_err() && read_dem_geotiff(&path).is_err());
+            assert!(TiledGeoTiff::open_on(&path, default_body(), 0).is_err());
+        }
+        // The largest there can be, in a file of a few hundred bytes.
+        let path = written(&tif(&image([&[u32::MAX], &[u32::MAX]], &[1], &[8], &[1], &[1]), &[0; 4]));
+        assert!(read_imagery_file(&path).is_err() && read_dem_geotiff(&path).is_err());
+        // And as large as may be, but the file says so in vain.
+        let path = written(&tif(&image([&[100_000], &[100_000]], &[1], &[8], &[1], &[1]), &[0; 4]));
+        assert!(read_imagery_file(&path).is_err() && read_dem_geotiff(&path).is_err());
+    }
+
+    #[test]
+    fn a_geotiff_of_strange_bands() {
+        assert!(read_imagery_file(&written(&tif(&image([&[2], &[2]], &[3], &[8, 8, 8], &[1, 1, 1], &[1]), &[9; 12]))).is_ok());
+        for samples in [0, 65_535] {
+            let path = written(&tif(&image([&[2], &[2]], &[samples], &[8], &[1], &[1]), &[9; 12]));
+            assert!(read_imagery_file(&path).is_err() && read_dem_geotiff(&path).is_err(), "{samples} bands");
+        }
+        for bits in [0, 7, 65_535] {
+            let path = written(&tif(&image([&[2], &[2]], &[1], &[bits], &[1], &[1]), &[9; 12]));
+            assert!(read_imagery_file(&path).is_err() && read_dem_geotiff(&path).is_err(), "{bits} bits");
+        }
+        // Elevation is one band.
+        assert!(error(read_dem_geotiff(&written(&tif(&image([&[2], &[2]], &[3], &[8, 8, 8], &[1, 1, 1], &[1]), &[9; 12])))).contains("single-band"));
+    }
+
+    /// Pixels that are no numbers are missing ones; those beside them are not lost with them.
+    #[test]
+    fn a_geotiff_of_no_numbers() {
+        let pixels: Vec<u8> = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 100.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let path = written(&tif(&image([&[2], &[2]], &[1], &[32], &[3], &[1]), &pixels));
+        // Pixels are a degree wide from 10 E, 50 N on.
+        let at = [(10.5, 49.5), (11.5, 49.5), (10.5, 48.5), (11.5, 48.5)];
+        let dem = read_dem_geotiff(&path).unwrap();
+        assert_eq!(at.map(|(lon, lat)| dem.sample(lon, lat, Resampling::Nearest)), [None, None, None, Some(100.0)]);
+        let whole = read_imagery_file(&path).unwrap();
+        let tiled = TiledGeoTiff::open_on(&path, default_body(), 0).unwrap();
+        for s in [&whole as &dyn ImagerySource, &tiled] {
+            let opacity = at.map(|(lon, lat)| s.sample(lon, lat, Resampling::Nearest).map_or(0, |p| p[3]));
+            assert_eq!(opacity, [0, 0, 0, 255]);
+            let between = s.sample(11.0, 49.0, Resampling::Bilinear).unwrap();
+            assert_eq!(between[..3], [100; 3], "{between:?}");
+        }
+        assert_eq!(dem.sample(11.2, 48.8, Resampling::Bilinear), Some(100.0));
+    }
+
+    #[test]
+    fn a_geotiff_of_unknown_codes() {
+        // Compressions that no one has (or that we do not read), and one that the pixels are not in.
+        for code in [2, 9, 12_345, 34_712, 5, 8] {
+            let path = written(&tif(&image([&[2], &[2]], &[1], &[8], &[1], &[code]), &[255; 4]));
+            assert!(read_imagery_file(&path).is_err() && read_dem_geotiff(&path).is_err(), "compression {code}");
+            // One that decodes as it goes says so when asked, and a build then fails.
+            if let Ok(s) = TiledGeoTiff::open_on(&path, default_body(), 0) {
+                assert_eq!(s.sample(10.5, 49.5, Resampling::Nearest), None);
+                assert!(s.check_error().is_err(), "compression {code}");
+            }
+        }
+        // Projections: a code of none, one not read, and a directory that says more than it holds.
+        let with = |keys: &[u16]| {
+            let mut tags = image([&[2], &[2]], &[1], &[8], &[1], &[1]);
+            tags.push((34735, Tag::Short(keys)));
+            read_imagery_file(&written(&tif(&tags, &[9; 4])))
+        };
+        assert!(with(&[1, 1, 0, 1, 1024, 0, 1, 2]).is_ok());
+        assert!(error(with(&[1, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, 27_700])).contains("EPSG:27700"));
+        assert!(error(with(&[1, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, 65_535])).contains("unsupported projected GeoTIFF"));
+        assert!(with(&[1, 1, 0, 65_535, 1024, 0, 1, 1, 3075]).is_err());
+        // One that has no place at all.
+        let mut tags = image([&[2], &[2]], &[1], &[8], &[1], &[1]);
+        tags.extend([(33550, Tag::Double(&[0.0, 0.0, 0.0])), (33922, Tag::Double(&[]))]);
+        assert!(error(read_imagery_file(&written(&tif(&tags, &[9; 4])))).contains("missing ModelPixelScale"));
+    }
+
+    /// What a line of GeoJSON becomes on its own: tiles, or an error.
+    fn pass_through(lines: &str) -> anyhow::Result<u64> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.geojsonl");
+        std::fs::write(&path, lines).unwrap();
+        let options = geojson_passthrough::Options {
+            orders: 0..=2,
+            order_step: 1,
+            default_layer: "features",
+            attribution: String::new(),
+            profile: Default::default(),
+            equaltiles: cosmotiler::core::equaltiles::latest(),
+        };
+        let (cache, out) = (dir.path().join("cache"), dir.path().join("out"));
+        geojson_passthrough::run(&path, &out, &cache, &WebMercator, Spill::create(&cache).unwrap(), options)?;
+        let index: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("index.json"))?)?;
+        Ok(index["tiles"].as_u64().unwrap())
+    }
+
+    fn feature(properties: &str, kind: &str, coordinates: &str) -> String {
+        format!(r#"{{"type":"Feature","properties":{properties},"geometry":{{"type":"{kind}","coordinates":{coordinates}}}}}"#)
+    }
+
+    #[test]
+    fn geojson_that_is_none() {
+        let deep = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+        for line in [
+            "{",
+            "nonsense",
+            "[]",
+            "1",
+            "{\"type\":\"Feature\"}",
+            r#"{"type":"Feature","geometry":null}"#,
+            r#"{"type":"FeatureCollection","features":[]}"#,
+            &feature("[]", "Point", "[1,2]"),
+            &feature("{}", "Point", "[]"),
+            &feature("{}", "Point", "[1]"),
+            &feature("{}", "Point", "[\"1\",\"2\"]"),
+            &feature("{}", "Point", "[1e999,0]"),
+            &feature("{}", "Point", "[1e300,0]"),
+            &feature("{}", "Circle", "[1,2]"),
+            &feature("{}", "Point", &deep(100_000)),
+            &feature(&format!("{{\"a\":{}}}", deep(100_000)), "Point", "[1,2]"),
+            // Nested values are not read, however shallow.
+            &feature(r#"{"a":{"b":1}}"#, "Point", "[1,2]"),
+            &feature(r#"{"layer":""}"#, "Point", "[1,2]"),
+            &feature(r#"{"min_order":3,"max_order":1}"#, "Point", "[1,2]"),
+            &feature(r#"{"min_order":-1}"#, "Point", "[1,2]"),
+            &feature(r#"{"a":18446744073709551615}"#, "Point", "[1,2]"),
+        ] {
+            let e = error(pass_through(line));
+            assert!(e.contains("a.geojsonl:1"), "{e}");
+        }
+        // The second line of two is the one that is named.
+        let e = error(pass_through(&format!("{}\n{{", feature("{}", "Point", "[1,2]"))));
+        assert!(e.contains("a.geojsonl:2"), "{e}");
+    }
+
+    #[test]
+    fn geojson_of_no_area_and_crossing_itself() {
+        // No area, or all of it twice: not a polygon.
+        for ring in ["[[[0,0],[1,1],[0,0]]]", "[[[0,0],[1,1],[2,2],[0,0]]]", "[[[5,5],[5,5],[5,5],[5,5]]]", "[[]]", "[]", "[[[0,0],[9,0],[0,0],[9,0],[0,0]]]"] {
+            assert!(pass_through(&feature("{}", "Polygon", ring)).is_err(), "{ring}");
+        }
+        // A bow tie with a larger half, a star of five corners, a hole beyond its outline, the world.
+        for ring in [
+            "[[[0,0],[40,40],[40,0],[0,20],[0,0]]]",
+            "[[[0,30],[20,-30],[-30,10],[30,10],[-20,-30],[0,30]]]",
+            "[[[0,0],[20,0],[20,20],[0,20],[0,0]],[[50,50],[50,60],[60,60],[50,50]]]",
+            "[[[-180,-90],[180,-90],[180,90],[-180,90],[-180,-90]]]",
+        ] {
+            assert!(pass_through(&feature("{}", "Polygon", ring)).unwrap() > 0, "{ring}");
+        }
+    }
+
+    #[test]
+    fn geojson_of_many_and_large_properties() {
+        let long = "長".repeat(1 << 20);
+        assert!(pass_through(&feature(&format!(r#"{{"a":"{long}","":"","b":""}}"#), "Point", "[1,2]")).unwrap() > 0);
+        let many: Vec<String> = (0..5_000).map(|i| format!(r#""k{i}":{i}"#)).collect();
+        assert!(pass_through(&feature(&format!("{{{}}}", many.join(",")), "Point", "[1,2]")).unwrap() > 0);
+        assert!(pass_through(&feature("{}", "Point", "[1,2]")).unwrap() > 0);
+        assert!(pass_through(&feature("null", "Point", "[1,2]")).unwrap() > 0);
+        // A column of words and of numbers is refused, one of whole numbers and fractions is not.
+        let two = |a: &str, b: &str| pass_through(&[a, b].map(|v| feature(&format!("{{\"a\":{v}}}"), "Point", "[1,2]")).join("\n"));
+        assert!(error(two("1", "\"x\"")).contains("mixed types"));
+        assert!(two("1", "1.5").unwrap() > 0);
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new("tests/fixtures").join(name)
+    }
+
+    /// Parquet that is sound but of something else, and files that are not Parquet.
+    #[test]
+    fn parquet_of_something_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let overture = |path: &std::path::Path| {
+            let mut spill = Spill::create(&dir.path().join("cache")).unwrap();
+            overture::read(schema::default_schema(), &WebMercator, path, 0, 2, vec![], None, &mut spill).map(|_| ())
+        };
+        let (water, lakes, town) = (fixture("water-polygons.parquet"), fixture("lake-centerlines.parquet"), fixture("overture-town.parquet"));
+        assert!(water_polygons::read(&water, None).is_ok() && lake_centerlines::read(&lakes, None).is_ok() && overture(&town).is_ok());
+        assert!(error(water_polygons::read(&town, None)).contains("no column"));
+        assert!(error(water_polygons::read(&lakes, None)).contains("no column"));
+        assert!(error(lake_centerlines::read(&water, None)).contains("no column"));
+        for other in [&water, &lakes] {
+            assert!(error(overture(other)).contains("not Overture Maps"));
+        }
+        for bytes in [&b""[..], b"PAR1", b"PAR1PAR1", &std::fs::read(&water).unwrap()[..3000], &std::fs::read(&town).unwrap()[5000..]] {
+            let path = dir.path().join("a.parquet");
+            std::fs::write(&path, bytes).unwrap();
+            assert!(water_polygons::read(&path, None).is_err() && lake_centerlines::read(&path, None).is_err() && overture(&path).is_err());
+        }
+    }
+
+    /// An extract cut short within a block is an error, not a smaller map; at the end of one there is
+    /// no telling.
+    #[test]
+    fn an_extract_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.osm.pbf");
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            let cache = dir.path().join("cache");
+            osm::read_with(&WebMercator, &path, &cache, 0, 2, &mut Spill::create(&cache).unwrap()).map(|_| ())
+        };
+        let whole = std::fs::read(fixture("shortbread-town.osm.pbf")).unwrap();
+        read(&whole).unwrap();
+        // Where the blocks end.
+        let mut ends = vec![0];
+        while ends[ends.len() - 1] < whole.len() {
+            let at = ends[ends.len() - 1];
+            let head = u32::from_be_bytes(whole[at..at + 4].try_into().unwrap()) as usize;
+            let end = (at + 4 + head + 1..=whole.len()).find(|&e| e == whole.len() || whole[e..].starts_with(&[0, 0, 0]) && whole[e + 4..].starts_with(b"\n\x07OSMData"));
+            ends.push(end.unwrap());
+        }
+        assert!(ends.len() > 2);
+        for at in (0..whole.len()).step_by(97).filter(|at| !ends.contains(at)) {
+            assert!(read(&whole[..at]).is_err(), "cut at {at} of {}", whole.len());
+        }
+        // As text it is GeoJSON to no one either.
+        let mut spill = Spill::create(&dir.path().join("cache")).unwrap();
+        assert!(geojson::read(&path, 0, 2, &geojson::Options::default(), &mut spill).is_err());
+    }
+}

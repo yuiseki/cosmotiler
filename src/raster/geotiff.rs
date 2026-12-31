@@ -1543,6 +1543,11 @@ pub fn read_dem_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -> Re
     let (w, h) = dec.dimensions()?;
     let (transform, crs) = read_geotransform(&mut dec, w as usize, h as usize, fallback_body)?;
     let nodata = read_nodata(&mut dec);
+    // Smaller samples come packed, several to a byte.
+    let bits = dec.colortype()?.bit_depth();
+    if bits < 8 {
+        bail!("unsupported DEM GeoTIFF sample format: {bits} bits");
+    }
     let img = dec.read_image()?;
     let n = (w as usize) * (h as usize);
     let data: Vec<f32> = match img {

@@ -1,6 +1,6 @@
 //! Writes the sound files that fuzzing starts from into `corpus/`.
 
-#[path = "../tests/feed/mod.rs"]
+#[path = "../../tests/feed/mod.rs"]
 mod feed;
 
 fn main() {
