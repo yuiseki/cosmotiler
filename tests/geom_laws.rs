@@ -651,6 +651,12 @@ fn rings_that_share_points() {
             let ring = from_there(&close(vec![[20.0, 10.0], corner, [30.0, 25.0], [15.0, 25.0]]));
             assert_eq!(geom::group_rings(vec![ring, slanted.clone()]).len(), polys, "{corner:?}");
         }
+        // In line with a slanted edge but past its end, out and yet in the box around the outline.
+        let hooked = close(vec![[0.0, 0.0], [40.0, 0.0], [40.0, 1.0], [19.0, 1.0], [20.0, 10.0], [10.0, 20.0], [0.0, 20.0]]);
+        for (corner, polys) in [([24.0, 6.0], 2), ([18.0, 12.0], 1)] {
+            let ring = from_there(&close(vec![[5.0, 5.0], corner, [5.0, 14.0], [4.0, 10.0]]));
+            assert_eq!(geom::group_rings(vec![ring, hooked.clone()]).len(), polys, "{corner:?}");
+        }
         // One corner in common, from within and from without, at each corner.
         for (x, y) in [(10.0, 20.0), (18.0, 20.0), (18.0, 28.0), (10.0, 28.0)] {
             let (sx, sy) = (if x < 14.0 { 1.0 } else { -1.0 }, if y < 24.0 { 1.0 } else { -1.0 });
