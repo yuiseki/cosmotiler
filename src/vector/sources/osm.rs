@@ -1065,6 +1065,7 @@ pub fn read_schema_with_ocean(
                     let mut fs = vec![];
                     let mut refs: Vec<i64> = Vec::new();
                     let mut raw: Vec<[i32; 2]> = Vec::new();
+                    let mut cursor = s.cursor();
                     let mut t: Vec<(&str, &str)> = Vec::new();
                     let mut pts: Vec<Pt> = Vec::new();
                     let (mut d_lookup, mut d_classify, mut d_cut) = (0u64, 0u64, 0u64);
@@ -1109,7 +1110,7 @@ pub fn read_schema_with_ocean(
                                 continue;
                             }
                             let t1 = Instant::now();
-                            let ok = s.get_raw_into(&refs, &mut raw);
+                            let ok = cursor.get_raw_into(&refs, &mut raw);
                             d_lookup += t1.elapsed().as_nanos() as u64;
                             if !ok {
                                 o.missing += 1;

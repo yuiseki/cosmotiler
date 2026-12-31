@@ -292,120 +292,31 @@ impl NodeStore {
         self.map.as_ref().map_or(0, |m| m.len())
     }
 
+    /// Create a reusable stack-local cursor (~640 B) that caches the last visited 4 KB page and
+    /// lazily decoded 64-ID chunk across consecutive way lookups.
+    pub fn cursor(&self) -> NodeCursor<'_> {
+        NodeCursor {
+            store: self,
+            page_base_chunk: 0,
+            page_next_chunk: 0,
+            page_off: 0,
+            page_count: 0,
+            cur_chunk: i64::MIN,
+            cur_mask: 0,
+            cur_k_lon: 0,
+            cur_k_lat: 0,
+            cur_bit_pos: 0,
+            decoded_len: 0,
+            coords: [[0; 2]; 64],
+        }
+    }
+
     /// Look up all node IDs in `refs`, writing `[lon, lat]` (1e-7 deg) into `out`.
     /// Reuses the decoded chunk state across consecutive IDs in the same 64-ID chunk (very common
     /// for building rings and roads), avoiding repeated index binary searches and re-decodes.
     /// Returns `false` if any node ID is missing.
     pub fn get_raw_into(&self, refs: &[i64], out: &mut Vec<[i32; 2]>) -> bool {
-        out.clear();
-        let Some(map) = self.map.as_ref() else {
-            return refs.is_empty();
-        };
-        out.reserve(refs.len());
-        // Cached state for the currently decoded 64-ID chunk.
-        let mut cur_chunk: i64 = i64::MIN;
-        let mut cur_mask: u64 = 0;
-        let mut cur_chunk_start: usize = 0;
-        let mut cur_k_lon: u32 = 0;
-        let mut cur_k_lat: u32 = 0;
-        let mut cur_bit: u32 = 64;
-        let mut cur_bit_pos: usize = 0;
-        let mut cur_lon: i32 = 0;
-        let mut cur_lat: i32 = 0;
-
-        for &id in refs {
-            let chunk = id.div_euclid(64);
-            let bit = id.rem_euclid(64) as u32;
-            if chunk != cur_chunk {
-                let Some(page) = self.index.partition_point(|&c| c <= chunk).checked_sub(1) else {
-                    return false;
-                };
-                let base_chunk = self.index[page];
-                let off = page << 12;
-                let Ok(delta) = chunk.checked_sub(base_chunk).ok_or(()).and_then(|d| u32::try_from(d).map_err(|_| ())) else {
-                    return false;
-                };
-                let p = &map[off..];
-                let count = u16::from_le_bytes([p[0], p[1]]) as usize;
-                let deltas_start = 2;
-                let masks_start = deltas_start + count * 4;
-                let offsets_start = masks_start + count * 8;
-                let coords_start = offsets_start + count * 2;
-                let deltas = &p[deltas_start..masks_start];
-                let (mut lo, mut hi) = (0usize, count);
-                let mut found = None;
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    let d = u32::from_le_bytes(deltas[mid * 4..mid * 4 + 4].try_into().unwrap());
-                    if d < delta {
-                        lo = mid + 1;
-                    } else if d > delta {
-                        hi = mid;
-                    } else {
-                        found = Some(mid);
-                        break;
-                    }
-                }
-                let Some(ci) = found else { return false };
-                let mask = u64::from_le_bytes(p[masks_start + ci * 8..masks_start + (ci + 1) * 8].try_into().unwrap());
-                if (mask >> bit) & 1 == 0 {
-                    return false;
-                }
-                let base_byte = u16::from_le_bytes([p[offsets_start + ci * 2], p[offsets_start + ci * 2 + 1]]) as usize;
-                cur_chunk = chunk;
-                cur_mask = mask;
-                cur_chunk_start = off + coords_start + base_byte;
-                let mut lon = i32::from_le_bytes(map[cur_chunk_start..cur_chunk_start + 4].try_into().unwrap());
-                let mut lat = i32::from_le_bytes(map[cur_chunk_start + 4..cur_chunk_start + 8].try_into().unwrap());
-                let kb = map[cur_chunk_start + 8];
-                cur_k_lon = (kb & 0x0f) as u32;
-                cur_k_lat = (kb >> 4) as u32;
-                let mut bit_pos = (cur_chunk_start + 9) * 8;
-                let rank = (mask & ((1u64 << bit) - 1)).count_ones();
-                for _ in 0..rank {
-                    lon = lon.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lon));
-                    lat = lat.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lat));
-                }
-                cur_bit = bit;
-                cur_bit_pos = bit_pos;
-                cur_lon = lon;
-                cur_lat = lat;
-                out.push([lon, lat]);
-            } else {
-                if (cur_mask >> bit) & 1 == 0 {
-                    return false;
-                }
-                if bit == cur_bit {
-                    out.push([cur_lon, cur_lat]);
-                } else if bit > cur_bit {
-                    // Advance incrementally from cur_bit to bit without restarting the chunk.
-                    let between_mask = ((1u64 << bit) - 1) & !((1u64 << cur_bit) | ((1u64 << cur_bit) - 1));
-                    let steps = (cur_mask & between_mask).count_ones() + 1;
-                    for _ in 0..steps {
-                        cur_lon = cur_lon.wrapping_add(read_adaptive(map, &mut cur_bit_pos, cur_k_lon));
-                        cur_lat = cur_lat.wrapping_add(read_adaptive(map, &mut cur_bit_pos, cur_k_lat));
-                    }
-                    cur_bit = bit;
-                    out.push([cur_lon, cur_lat]);
-                } else {
-                    // Earlier bit in the same chunk: restart from cur_chunk_start without index search.
-                    let mut lon = i32::from_le_bytes(map[cur_chunk_start..cur_chunk_start + 4].try_into().unwrap());
-                    let mut lat = i32::from_le_bytes(map[cur_chunk_start + 4..cur_chunk_start + 8].try_into().unwrap());
-                    let mut bit_pos = (cur_chunk_start + 9) * 8;
-                    let rank = (cur_mask & ((1u64 << bit) - 1)).count_ones();
-                    for _ in 0..rank {
-                        lon = lon.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lon));
-                        lat = lat.wrapping_add(read_adaptive(map, &mut bit_pos, cur_k_lat));
-                    }
-                    cur_bit = bit;
-                    cur_bit_pos = bit_pos;
-                    cur_lon = lon;
-                    cur_lat = lat;
-                    out.push([lon, lat]);
-                }
-            }
-        }
-        true
+        self.cursor().get_raw_into(refs, out)
     }
 
     /// Raw longitude and latitude of a node, in 1e-7 degrees.
@@ -417,6 +328,144 @@ impl NodeStore {
     /// Longitude and latitude of a node, in degrees.
     pub fn get(&self, id: i64) -> Option<Pt> {
         self.get_raw(id).map(|[lon, lat]| [lon as f64 * 1e-7, lat as f64 * 1e-7])
+    }
+}
+
+/// Reusable per-worker lookup cursor over a [`NodeStore`].
+/// Caches the last visited 4 KB OS page (up to 48 chunks / 3,072 node IDs) and lazily decodes
+/// the active 64-ID chunk into a 512-byte stack array so descending IDs, repeated nodes, closed
+/// rings, and adjacent ways in the same PBF block avoid repeated index binary searches and
+/// redundant bit-decoding.
+pub struct NodeCursor<'a> {
+    store: &'a NodeStore,
+    page_base_chunk: i64,
+    page_next_chunk: i64,
+    page_off: usize,
+    page_count: usize,
+    cur_chunk: i64,
+    cur_mask: u64,
+    cur_k_lon: u32,
+    cur_k_lat: u32,
+    cur_bit_pos: usize,
+    decoded_len: u32,
+    coords: [[i32; 2]; 64],
+}
+
+impl<'a> NodeCursor<'a> {
+    /// Look up all node IDs in `refs`, writing `[lon, lat]` (1e-7 deg) into `out`.
+    /// Returns `false` if any node ID is missing.
+    pub fn get_raw_into(&mut self, refs: &[i64], out: &mut Vec<[i32; 2]>) -> bool {
+        out.clear();
+        let Some(map) = self.store.map.as_ref() else {
+            return refs.is_empty();
+        };
+        if refs.is_empty() {
+            return true;
+        }
+        out.reserve(refs.len());
+
+        // Closed rings (~70-80% of OSM ways) repeat their first node at the end; skip the
+        // redundant closing lookup and copy `out[0]` once the ring prefix succeeds.
+        let closed_dup = refs.len() >= 2 && refs[refs.len() - 1] == refs[0];
+        let lookup_refs = if closed_dup { &refs[..refs.len() - 1] } else { refs };
+
+        for &id in lookup_refs {
+            let chunk = id.div_euclid(64);
+            let bit = id.rem_euclid(64) as u32;
+            if chunk != self.cur_chunk {
+                if !self.load_chunk(map, chunk, bit) {
+                    return false;
+                }
+            } else if (self.cur_mask >> bit) & 1 == 0 {
+                return false;
+            }
+            let rank = (self.cur_mask & ((1u64 << bit) - 1)).count_ones() as usize;
+            if rank >= self.decoded_len as usize {
+                let [mut lon, mut lat] = self.coords[self.decoded_len as usize - 1];
+                let mut bit_pos = self.cur_bit_pos;
+                let k_lon = self.cur_k_lon;
+                let k_lat = self.cur_k_lat;
+                for r in self.decoded_len as usize..=rank {
+                    lon = lon.wrapping_add(read_adaptive(map, &mut bit_pos, k_lon));
+                    lat = lat.wrapping_add(read_adaptive(map, &mut bit_pos, k_lat));
+                    self.coords[r] = [lon, lat];
+                }
+                self.cur_bit_pos = bit_pos;
+                self.decoded_len = (rank + 1) as u32;
+            }
+            out.push(self.coords[rank]);
+        }
+
+        if closed_dup {
+            out.push(out[0]);
+        }
+        true
+    }
+
+    #[inline]
+    fn load_chunk(&mut self, map: &[u8], chunk: i64, bit: u32) -> bool {
+        // Fast path: reuse the cached 4 KB page if `chunk` falls within [page_base_chunk, page_next_chunk).
+        if self.page_count == 0 || chunk < self.page_base_chunk || chunk >= self.page_next_chunk {
+            let Some(page) = self.store.index.partition_point(|&c| c <= chunk).checked_sub(1) else {
+                return false;
+            };
+            self.page_base_chunk = self.store.index[page];
+            self.page_next_chunk = self.store.index.get(page + 1).copied().unwrap_or(i64::MAX);
+            self.page_off = page << 12;
+            self.page_count = u16::from_le_bytes([map[self.page_off], map[self.page_off + 1]]) as usize;
+        }
+        let Ok(delta) = chunk.checked_sub(self.page_base_chunk).ok_or(()).and_then(|d| u32::try_from(d).map_err(|_| ())) else {
+            return false;
+        };
+        let p = &map[self.page_off..];
+        let count = self.page_count;
+        let deltas_start = 2;
+        let masks_start = deltas_start + count * 4;
+        let offsets_start = masks_start + count * 8;
+        let coords_start = offsets_start + count * 2;
+        let deltas = &p[deltas_start..masks_start];
+
+        // O(1) direct probe for dense pages where chunk deltas are 0, 1, 2, ...
+        let du = delta as usize;
+        let ci = if du < count && u32::from_le_bytes(deltas[du * 4..du * 4 + 4].try_into().unwrap()) == delta {
+            du
+        } else {
+            let (mut lo, mut hi) = (0usize, count);
+            let mut found = None;
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let d = u32::from_le_bytes(deltas[mid * 4..mid * 4 + 4].try_into().unwrap());
+                if d < delta {
+                    lo = mid + 1;
+                } else if d > delta {
+                    hi = mid;
+                } else {
+                    found = Some(mid);
+                    break;
+                }
+            }
+            let Some(ci) = found else { return false };
+            ci
+        };
+
+        let mask = u64::from_le_bytes(p[masks_start + ci * 8..masks_start + (ci + 1) * 8].try_into().unwrap());
+        if (mask >> bit) & 1 == 0 {
+            return false;
+        }
+        let base_byte = u16::from_le_bytes([p[offsets_start + ci * 2], p[offsets_start + ci * 2 + 1]]) as usize;
+        let chunk_start = self.page_off + coords_start + base_byte;
+        let lon0 = i32::from_le_bytes(map[chunk_start..chunk_start + 4].try_into().unwrap());
+        let lat0 = i32::from_le_bytes(map[chunk_start + 4..chunk_start + 8].try_into().unwrap());
+        let kb = map[chunk_start + 8];
+
+        self.cur_chunk = chunk;
+        self.cur_mask = mask;
+        self.cur_k_lon = (kb & 0x0f) as u32;
+        self.cur_k_lat = (kb >> 4) as u32;
+        self.cur_bit_pos = (chunk_start + 9) * 8;
+        self.coords[0] = [lon0, lat0];
+        self.decoded_len = 1;
+        true
     }
 }
 

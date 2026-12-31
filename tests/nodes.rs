@@ -127,3 +127,83 @@ fn delta_zigzag_handles_extreme_i32_jumps_and_compresses_dense_coords() {
     // Missing ID must return false.
     assert!(!s.get_raw_into(&[1000, 999_999, 1001], &mut got));
 }
+
+#[test]
+fn cursor_matches_single_lookups_across_pages_descending_closed_rings_and_threads() {
+    use rayon::prelude::*;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = NodeStore::create(dir.path()).unwrap();
+
+    // Build >10,000 nodes spanning multiple 4 KB OS pages, mixing dense consecutive runs,
+    // sparse gaps, and pre-encoded blocks (`encode_block` + `append_encoded`).
+    let mut all_nodes: Vec<(i64, i32, i32)> = Vec::new();
+    let (mut lon, mut lat) = (1_397_000_000i32, 356_800_000i32);
+    for i in 0..8_000i64 {
+        lon = lon.wrapping_add(((i * 37) % 500) as i32 - 250);
+        lat = lat.wrapping_add(((i * 53) % 400) as i32 - 200);
+        all_nodes.push((i, lon, lat));
+    }
+    // Sparse region with gaps inside and across 64-ID chunks.
+    for i in 0..3_000i64 {
+        let id = 100_000 + i * 19;
+        lon = lon.wrapping_add(111);
+        lat = lat.wrapping_sub(73);
+        all_nodes.push((id, lon, lat));
+    }
+
+    for chunk in all_nodes.chunks(1_777) {
+        let enc = NodeStore::encode_block(chunk).unwrap();
+        w.append_encoded(enc).unwrap();
+    }
+    let s = w.finish().unwrap();
+    assert_eq!(s.len(), all_nodes.len() as u64);
+
+    // Build diverse way-like queries: closed rings, descending within-chunk, cross-page jumps,
+    // repeated IDs, and missing-node queries (including closed ring with missing first node).
+    let queries: Vec<(Vec<i64>, bool)> = vec![
+        (vec![], true),
+        (vec![0], true),
+        (vec![0, 1, 2, 3, 0], true),                              // closed ring in 1 chunk
+        (vec![63, 62, 61, 60, 10, 5, 0], true),                   // descending in 1 chunk
+        (vec![10, 64, 128, 63, 10], true),                        // closed ring across chunks
+        (vec![500, 501, 4_500, 4_501, 500], true),                // closed ring across pages
+        (vec![100_000, 100_019, 100_038, 100_000], true),         // sparse closed ring
+        (vec![7_999, 100_000, 156_981, 0], true),                 // page boundary extremes
+        (vec![99_999, 100_000, 99_999], false),                   // closed ring, missing first node
+        (vec![10, 99_999, 10], false),                            // closed ring, missing interior node
+        (vec![100_000, 100_001, 100_019], false),                 // missing bit inside existing sparse chunk
+    ];
+
+    // Single cursor reused across all queries (verifies failed lookups don't corrupt cursor state).
+    let mut cursor = s.cursor();
+    let mut got = Vec::new();
+    for (q, expect_ok) in &queries {
+        let ok = cursor.get_raw_into(q, &mut got);
+        assert_eq!(ok, *expect_ok, "unexpected status for query {q:?}");
+        if ok {
+            let expected: Vec<[i32; 2]> = q.iter().map(|&id| s.get_raw(id).unwrap()).collect();
+            assert_eq!(got, expected, "mismatch for query {q:?}");
+        }
+    }
+
+    // Concurrent multi-threaded cursor reads across all stored nodes.
+    (0..16usize).into_par_iter().for_each(|worker| {
+        let mut c = s.cursor();
+        let mut buf = Vec::new();
+        for step in 0..200usize {
+            let base = ((worker * 131 + step * 73) % (all_nodes.len() - 10)) as usize;
+            let mut ids: Vec<i64> = all_nodes[base..base + 8].iter().map(|&(id, _, _)| id).collect();
+            if step % 3 == 0 {
+                ids.reverse();
+            }
+            if step % 2 == 0 {
+                ids.push(ids[0]);
+            }
+            assert!(c.get_raw_into(&ids, &mut buf));
+            for (&id, &coord) in ids.iter().zip(&buf) {
+                assert_eq!(Some(coord), s.get_raw(id));
+            }
+        }
+    });
+}
