@@ -342,6 +342,8 @@ cargo bench --bench pipeline   # micro-benchmarks for projection, clipping, MLT,
 
 ## Integration tests
 
+See [Vector storage and HPXD properties](docs/storage-laws.md) for seeded tests and focused mutation testing.
+
 See [Seeded EqualTiles pipeline tests](docs/pipeline.md) to verify HEALPix bundles through vt-optimizer-rs, dwg7/maplibre-gl-equaltiles and go-pmtiles.
 
 ## License
