@@ -340,6 +340,10 @@ cargo bench --bench pipeline   # micro-benchmarks for projection, clipping, MLT,
 
 </details>
 
+## Integration tests
+
+See [Seeded EqualTiles pipeline tests](docs/pipeline.md) to verify HEALPix bundles through vt-optimizer-rs, dwg7/maplibre-gl-equaltiles and go-pmtiles.
+
 ## License
 
 Apache License 2.0 (`LICENSE`), copyright 2026 yuiseki.
