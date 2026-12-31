@@ -634,6 +634,11 @@ fn rings_that_share_points() {
             let polys = geom::group_rings(vec![from_there(&along), boxed(10.0, 20.0, 18.0, 28.0)]);
             assert!(polys.len() == 1 && polys[0].1.len() == 1, "{polys:?}");
         }
+        // One with a corner in the bay is a polygon of its own, though most of it is within.
+        for (x, polys) in [(11.5, 1), (12.0, 1), (12.5, 2)] {
+            let crossing = from_there(&boxed(10.5, 21.0, x, 27.0));
+            assert_eq!(geom::group_rings(vec![crossing, bay.clone()]).len(), polys, "{x}");
+        }
         // One corner in common, from within and from without, at each corner.
         for (x, y) in [(10.0, 20.0), (18.0, 20.0), (18.0, 28.0), (10.0, 28.0)] {
             let (sx, sy) = (if x < 14.0 { 1.0 } else { -1.0 }, if y < 24.0 { 1.0 } else { -1.0 });

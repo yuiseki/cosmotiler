@@ -941,13 +941,16 @@ pub fn group_rings(rings: Vec<Vec<Pt>>) -> Vec<Polygon> {
     }
     rings.sort_by(|a, b| b.0.total_cmp(&a.0));
     let n = rings.len();
-    // Lazily cached spatial index per candidate parent ring `i`, built at most once.
-    let mut cache: Vec<Option<RingIndex>> = (0..n).map(|_| None).collect();
+    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
+    // Lazily cached spatial index + vertex set per candidate parent ring `i`, built at most once.
+    let mut cache: Vec<Option<(RingIndex, std::collections::HashSet<(u64, u64)>)>> = (0..n).map(|_| None).collect();
     let mut parent: Vec<Option<usize>> = vec![None; n];
     for j in 1..n {
         let bj = rings[j].1;
-        // Rings do not cross, so one point of ring `j` says where all of it is; but one of its corners
-        // may lie on the other ring, which is neither in nor out: a point within it does not.
+        // A corner may lie on the other ring, which is neither in nor out: a point within ring `j`
+        // says on which side it is. All of it has to be in, though (JTS's `contains`, that Planetiler
+        // asks): a ring that sticks out is a polygon of its own.
+        // (By its corners: where only an edge of it leaves and comes back, it is still taken for in.)
         let mut within = None;
         // Search from smallest larger ring downward so the first containing parent is the smallest.
         for i in (0..j).rev() {
@@ -957,7 +960,8 @@ pub fn group_rings(rings: Vec<Vec<Pt>>) -> Vec<Polygon> {
             }
             let p = *within.get_or_insert_with(|| surface_point(&rings[j].2, &[]));
             let ri = &rings[i].2;
-            let holds = cache[i].get_or_insert_with(|| RingIndex::build(ri)).contains(ri, p);
+            let (idx, shared) = cache[i].get_or_insert_with(|| (RingIndex::build(ri), ri.iter().map(key).collect()));
+            let holds = idx.contains(ri, p) && rings[j].2.iter().all(|q| shared.contains(&key(q)) || idx.contains(ri, *q) || on_ring(ri, *q));
             if holds {
                 parent[j] = Some(i);
                 break;
@@ -984,6 +988,14 @@ pub fn group_rings(rings: Vec<Vec<Pt>>) -> Vec<Polygon> {
         }
     }
     out
+}
+
+/// Whether a point lies on a ring, exactly.
+fn on_ring(ring: &[Pt], p: Pt) -> bool {
+    ring.windows(2).any(|w| {
+        let (a, b) = (w[0], w[1]);
+        (b[0] - a[0]) * (p[1] - a[1]) == (b[1] - a[1]) * (p[0] - a[0]) && point_in_rect(p, &Rect { x0: a[0].min(b[0]), y0: a[1].min(b[1]), x1: a[0].max(b[0]), y1: a[1].max(b[1]) })
+    })
 }
 
 /// A ring turned counter-clockwise (or clockwise).
