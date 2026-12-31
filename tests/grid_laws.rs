@@ -472,6 +472,21 @@ fn a_source_of_degrees_is_one_of_the_square() {
     assert_eq!((ImagerySource::sample_mercator(&Degrees, 0.4, p.y, Resampling::Nearest), DemSource::sample_mercator(&Degrees, 0.4, p.y, Resampling::Nearest)), (None, None));
 }
 
+/// Half a pixel beyond its edge a raster still gives a part of the edge's pixel, on every side, and
+/// no turn of the world takes that away.
+#[test]
+fn a_raster_ends_half_a_pixel_beyond_its_edge() {
+    for (crs, unit) in [(GridCrs::Geographic, 1.0), (GridCrs::WebMercator3857, WEB_MERCATOR_HALF_WORLD / 180.0)] {
+        for west in [10.0, 160.0, -180.0] {
+            let tf = GeoTransform { origin_lon: west * unit, origin_lat: 10.0 * unit, pixel_lon: 10.0 * unit, pixel_lat: -10.0 * unit };
+            let g = RgbaGrid::new_with_crs(2, 2, tf, crs, [[50, 0, 0, 255]; 4].concat());
+            for (lon, there) in [(west - 6.0, false), (west - 4.0, true), (west + 1.0, true), (west + 24.0, true), (west + 26.0, false)] {
+                assert_eq!(g.sample(lon, 0.5, Resampling::Bilinear).is_some(), there, "{lon} of {west} in {unit}");
+            }
+        }
+    }
+}
+
 /// The value of what is missing need not be met to the last bit, but nearly.
 #[test]
 fn missing_elevations_are_nearly_their_value() {

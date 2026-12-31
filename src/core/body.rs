@@ -245,8 +245,10 @@ impl CustomBody {
         Self { name: name.into(), semi_major: radius, semi_minor: radius }
     }
 
+    /// A sphere where the flattening is none: 0 or infinite, or 1 and more, which would leave nothing
+    /// between the poles.
     pub fn from_inv_flattening(name: impl Into<String>, semi_major: f64, inv_flattening: f64) -> Self {
-        let semi_minor = if inv_flattening > 0.0 && inv_flattening.is_finite() { semi_major * (1.0 - 1.0 / inv_flattening) } else { semi_major };
+        let semi_minor = if inv_flattening > 1.0 && inv_flattening.is_finite() { semi_major * (1.0 - 1.0 / inv_flattening) } else { semi_major };
         Self { name: name.into(), semi_major, semi_minor }
     }
 }
