@@ -127,6 +127,10 @@ impl Archive {
         let mut parts: Vec<(u64, u64)> = [8, 24, 40, 56].map(|at| (self.number(at), self.number(at + 8))).into_iter().filter(|(_, l)| *l > 0).collect();
         parts.sort_unstable();
         assert!(parts.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0), "{parts:?}");
+        // A directory that fits is one: no leaves then, and they are said to start at the end.
+        if self.entries.len() < 1_000 {
+            assert_eq!((self.leaves, self.number(48)), (0, 0));
+        }
         assert!(self.number(40) >= 127 && self.number(40) <= self.bytes.len() as u64, "leaves at {}", self.number(40));
     }
 }
@@ -273,6 +277,11 @@ fn a_million_tiles_out_of_order() {
         id -= same;
     }
     assert!(end > 1 << 20);
+    // All but the first of each content came as one that was there.
+    let first = (0..end).filter(|&id| id + 1 == end || kind(id) != kind(id + 1)).map(kind);
+    let (mut seen, mut new) = (BTreeSet::new(), 0);
+    first.for_each(|k| new += u64::from(seen.insert(k)));
+    assert_eq!(w.scratch_dedup_hits(), end - new);
     assert_eq!(w.finish().unwrap()[0].tiles, end);
     let a = Archive::read(std::fs::read(&path).unwrap());
     a.check();
@@ -286,6 +295,37 @@ fn a_million_tiles_out_of_order() {
         at += e.run;
     }
     assert_eq!(at, end);
+}
+
+/// A last zoom of one content may run on from the zoom before it: its first tile then starts an
+/// entry of its own, for `go-pmtiles verify` takes the highest zoom from the last entry. Any other
+/// last zoom is left as it comes. (The tiles after that first one share the content held before.)
+#[test]
+fn the_last_zoom_has_an_entry_of_its_own() {
+    let entries = |of: &dyn Fn(u64) -> u8, zooms: std::ops::Range<u8>| -> Vec<(u64, u64)> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.pmtiles");
+        let mut w = FaceWriters::xyz(&path, dir.path(), BundleSpec::vector_mlt(0, 9, "test").with_projection(&WebMercator)).unwrap();
+        for id in FaceWriters::tile_id(zooms.start, 0, 0).unwrap()..FaceWriters::tile_id(zooms.end, 0, 0).unwrap() {
+            // Large ones are not found by their bytes as they come: they lie there more than once.
+            w.add_with_id(0, id, 0, 0, 0, &content(of(id))).unwrap();
+        }
+        w.finish().unwrap();
+        let a = Archive::read(std::fs::read(&path).unwrap());
+        a.check();
+        assert_eq!(a.bytes[98], 2, "tiles are said to be gzipped");
+        a.entries.iter().map(|e| (e.id, e.run)).collect()
+    };
+    // Zooms 0, 1 and 2 start with tiles 0, 1 and 5, and 3 with 21.
+    for same in [0, 3] {
+        assert_eq!(entries(&|_| same, 0..4), [(0, 21), (21, 1), (22, 63)]);
+        assert_eq!(entries(&|_| same, 2..4), [(5, 16), (21, 1), (22, 63)]);
+        assert_eq!(entries(&|_| same, 3..4), [(21, 64)], "one zoom alone runs through");
+        assert_eq!(entries(&|id| if id < 5 { 4 } else { same }, 0..4), [(0, 5), (5, 16), (21, 1), (22, 63)]);
+        // Some of the last zoom is something else: it has an entry anyway.
+        assert_eq!(entries(&|id| if id == 84 { 4 } else { same }, 0..4), [(0, 84), (84, 1)]);
+        assert_eq!(entries(&|id| if id == 21 { 4 } else { same }, 0..4), [(0, 21), (21, 1), (22, 63)]);
+    }
 }
 
 /// Enough entries for directories below the root, and below those.
