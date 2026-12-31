@@ -153,6 +153,34 @@ proptest! {
         }
     }
 
+    /// A polygon with a hole, wherever it lies over the rectangle: cut, it holds the same places and
+    /// has the area it had there. Both ways of cutting say so.
+    #[test]
+    fn cutting_a_polygon_keeps_its_places(o in star(6.0, 60.0), size in 0.1..0.95f64, turn in 0..40usize, (dx, dy) in (-40..40i32, -40..40i32)) {
+        // Far from the origin, so that a place is not mistaken for a length.
+        let r = Rect { x0: 96.0, y0: 224.0, x1: 128.0, y1: 256.0 };
+        let place = |p: &Pt, s: f64| [112.0 + f64::from(dx) + s * (p[0] - 16.0), 240.0 + f64::from(dy) + s * (p[1] - 16.0)];
+        let mut hole: Vec<Pt> = o[1..].iter().rev().map(|p| place(p, size)).collect();
+        let mut o: Vec<Pt> = o[1..].iter().map(|p| place(p, 1.0)).collect();
+        // Rings begin anywhere: outside, inside, on the way.
+        let n = o.len();
+        o.rotate_left(turn % n);
+        hole.rotate_left(turn / 2 % n);
+        let (o, hole) = (close(o), close(hole));
+        let rings = [o.clone(), hole.clone()];
+        let filled = |ps: &[Polygon], p: Pt| ps.iter().filter(|(o, hs)| geom::contains(o, p) && !hs.iter().any(|h| geom::contains(h, p))).count();
+        let whole = geom::area_within(&o, &r) + geom::area_within(&hole, &r);
+        let chains = geom::clip_polygon_with_tol(&o, &rings[1..], &r, 1e-6);
+        let by_rings: Vec<Polygon> = geom::clip_polygon_by_rings(&o, &rings[1..], &r).into_iter().collect();
+        for (out, way) in [(&chains, "chains"), (&by_rings, "rings")] {
+            let area: f64 = out.iter().flat_map(|(o, hs)| std::iter::once(o).chain(hs)).map(|r| geom::signed_area(r)).sum();
+            prop_assert!((area - whole).abs() < 1e-3, "{way}: {area} for {whole}");
+            for p in asked().map(|p| [p[0] + 96.0, p[1] + 224.0]).filter(|p| off(&rings, *p)) {
+                prop_assert_eq!(filled(out, p), usize::from(geom::contains(&o, p) && !geom::contains(&hole, p)), "{} at {:?}", way, p);
+            }
+        }
+    }
+
     /// A line cut to a rectangle: every stretch within and nothing else, in order.
     #[test]
     fn cutting_a_line_keeps_what_is_within(l in prop::collection::vec(point(), 2..10)) {
@@ -219,6 +247,10 @@ proptest! {
         }
         // On the points themselves, and level with them, scan and index are one too.
         for p in &r {
+            // Level with a point, a crossing there is counted once.
+            for q in [[p[0] - 0.37, p[1]], [p[0] + 0.41, p[1]], [-50.0, p[1]], [50.0, p[1]]].into_iter().filter(|q| off(std::slice::from_ref(&r), *q)) {
+                prop_assert_eq!(geom::contains(&r, q), geom::goes_round(&r, q) % 2 != 0, "{:?}", q);
+            }
             for q in [*p, [p[0] - 0.5, p[1]], [p[0] + 0.5, p[1]]] {
                 prop_assert_eq!(geom::contains(&r, q), index.contains(&r, q));
             }
@@ -504,4 +536,213 @@ fn lines_of_one_object_are_one() {
         given.insert(1, point());
         assert!(matches!(&of(given)[..], [Geom::Point(_), Geom::Lines(ls)] if *ls == (0..n).map(|i| line(f64::from(i))).collect::<Vec<_>>()));
     }
+}
+
+fn boxed(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Pt> {
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+}
+
+fn turned(r: &[Pt]) -> Vec<Pt> {
+    r.iter().rev().copied().collect()
+}
+
+/// Polygons whose edge is the rectangle's: they fill it, or nothing of it.
+#[test]
+fn polygons_edge_to_edge() {
+    let r = Rect { x0: 96.0, y0: 224.0, x1: 128.0, y1: 256.0 };
+    let all = boxed(96.0, 224.0, 128.0, 256.0);
+    let area = |ps: Vec<Polygon>| ps.iter().flat_map(|(o, hs)| std::iter::once(o).chain(hs)).map(|r| geom::signed_area(r)).sum::<f64>();
+    let wide = boxed(0.0, 0.0, 500.0, 500.0);
+    for o in [&all, &wide, &boxed(96.0, 224.0, 300.0, 300.0), &boxed(0.0, 0.0, 128.0, 256.0)] {
+        assert_eq!(area(geom::clip_polygon(o, &[], &r)), 1024.0, "{o:?}");
+        assert_eq!(area(geom::clip_polygon(o, &[turned(&boxed(100.0, 230.0, 110.0, 240.0))], &r)), 924.0, "{o:?}");
+        // A hole beside the rectangle, sharing its edge, is not in it.
+        for h in [boxed(96.0, 214.0, 128.0, 224.0), boxed(96.0, 256.0, 128.0, 266.0), boxed(86.0, 224.0, 96.0, 256.0), boxed(128.0, 224.0, 138.0, 256.0)] {
+            assert_eq!(area(geom::clip_polygon(&wide, &[turned(&h)], &r)), 1024.0, "{h:?}");
+            assert_eq!(area(geom::clip_polygon(&h, &[], &r)), 0.0, "{h:?}");
+        }
+    }
+    assert_eq!(area(geom::clip_polygon(&wide, &[turned(&all)], &r)), 0.0);
+}
+
+/// Cut ring by ring, a hole that lies wholly beside the outline is left out, one that crosses it is
+/// not, wherever it begins.
+#[test]
+fn holes_beside_the_outline() {
+    // An L: the box around it holds the place at its open corner.
+    let l = close(vec![[2.0, 2.0], [30.0, 2.0], [30.0, 8.0], [8.0, 8.0], [8.0, 30.0], [2.0, 30.0]]);
+    let holes = |h: Vec<Pt>| geom::clip_polygon_by_rings(&l, &[h], &RECT).unwrap().1.len();
+    for (h, kept) in [
+        (boxed(12.0, 12.0, 20.0, 20.0), 0), // in the open corner
+        (boxed(9.0, 9.0, 31.0, 31.0), 0),   // around its end
+        (boxed(12.0, 4.0, 14.0, 20.0), 1),  // across an arm
+        (boxed(3.0, 3.0, 5.0, 5.0), 1),     // within
+        (boxed(1.0, 1.0, 31.0, 31.0), 0),   // all around it, with no point in it
+        (boxed(12.0, 0.5, 14.0, 9.5), 1),   // with no corner in the outline, nor any of its in it
+        (boxed(10.0, 8.5, 20.0, 20.0), 0),  // close by
+        (boxed(8.5, 10.0, 20.0, 20.0), 0),
+    ] {
+        for from in 0..4 {
+            let mut h = h[1..].to_vec();
+            h.rotate_left(from);
+            assert_eq!(holes(close(h.clone())), kept, "{h:?}");
+        }
+    }
+}
+
+/// What a ring leaves through the edge next to where it came in, with next to nothing within, is
+/// noise; with more within, or a wider way in, it is not.
+#[test]
+fn needles_from_the_edge() {
+    // In at the left (or below, with x and y changed), `wide` wide, up to 20 deep.
+    let r = Rect { x0: 96.0, y0: 96.0, x1: 128.0, y1: 128.0 };
+    for (wide, deep, kept) in [(0.9, 8.0, false), (0.9, 8.8, false), (0.9, 9.0, true), (0.1, 30.0, false), (1.1, 4.0, true), (3.0, 0.9, true)] {
+        // Outside it is a large box; inside a triangle.
+        let o = close(vec![[60.0, 60.0], [96.0, 60.0], [96.0, 110.0], [96.0 + deep, 110.0], [96.0, 110.0 + wide], [96.0, 150.0], [60.0, 150.0]]);
+        let swapped: Vec<Pt> = o.iter().rev().map(|p| [p[1], p[0]]).collect();
+        for o in [o, swapped] {
+            let area: f64 = geom::clip_polygon_with_tol(&o, &[], &r, 1.0).iter().map(|(o, _)| geom::signed_area(o)).sum();
+            assert!((area - if kept { wide * deep / 2.0 } else { 0.0 }).abs() < 1e-9, "{wide} by {deep}: {area}");
+        }
+    }
+}
+
+/// Rings that have all their points in common with the one around, or beside them.
+#[test]
+fn rings_that_share_points() {
+    let o = close(vec![[10.0, 20.0], [14.0, 20.0], [18.0, 20.0], [18.0, 24.0], [18.0, 28.0], [14.0, 28.0], [10.0, 28.0], [10.0, 24.0]]);
+    let within = close(vec![[14.0, 20.0], [18.0, 24.0], [14.0, 28.0], [10.0, 24.0]]);
+    // An outline round a bay, and the bay itself.
+    let bay = close(vec![[10.0, 20.0], [18.0, 20.0], [18.0, 28.0], [16.0, 28.0], [16.0, 23.0], [12.0, 23.0], [12.0, 28.0], [10.0, 28.0]]);
+    let in_bay = close(vec![[12.0, 28.0], [12.0, 23.0], [16.0, 23.0], [16.0, 28.0]]);
+    for from in 0..4 {
+        let from_there = |r: &[Pt]| {
+            let mut r = r[1..].to_vec();
+            r.rotate_left(from);
+            close(r)
+        };
+        let polys = geom::group_rings(vec![from_there(&within), o.clone()]);
+        assert!(polys.len() == 1 && polys[0].1.len() == 1, "{polys:?}");
+        let polys = geom::group_rings(vec![from_there(&in_bay), bay.clone()]);
+        assert!(polys.len() == 2 && polys.iter().all(|p| p.1.is_empty()), "{polys:?}");
+        // Side by side along half an edge, with a corner of one on the edge of the other.
+        for beside in [boxed(18.0, 22.0, 21.0, 26.0), boxed(7.0, 22.0, 10.0, 26.0), boxed(12.0, 28.0, 16.0, 31.0), boxed(12.0, 17.0, 16.0, 20.0)] {
+            let polys = geom::group_rings(vec![from_there(&beside), boxed(10.0, 20.0, 18.0, 28.0)]);
+            assert!(polys.len() == 2 && polys.iter().all(|p| p.1.is_empty()), "{polys:?}");
+        }
+        for along in [boxed(15.0, 22.0, 18.0, 26.0), boxed(10.0, 22.0, 13.0, 26.0), boxed(12.0, 25.0, 16.0, 28.0), boxed(12.0, 20.0, 16.0, 23.0)] {
+            let polys = geom::group_rings(vec![from_there(&along), boxed(10.0, 20.0, 18.0, 28.0)]);
+            assert!(polys.len() == 1 && polys[0].1.len() == 1, "{polys:?}");
+        }
+        // One corner in common, from within and from without, at each corner.
+        for (x, y) in [(10.0, 20.0), (18.0, 20.0), (18.0, 28.0), (10.0, 28.0)] {
+            let (sx, sy) = (if x < 14.0 { 1.0 } else { -1.0 }, if y < 24.0 { 1.0 } else { -1.0 });
+            let corner = |k: f64| from_there(&close(vec![[x, y], [x + 3.0 * k * sx, y + k * sy], [x + 3.0 * k * sx, y + 3.0 * k * sy], [x + k * sx, y + 3.0 * k * sy]]));
+            assert_eq!(geom::group_rings(vec![o.clone(), corner(1.0)]).len(), 1, "within at {x} {y}");
+            assert_eq!(geom::group_rings(vec![o.clone(), corner(-1.0)]).len(), 2, "without at {x} {y}");
+        }
+    }
+}
+
+/// Rings that meet at a point stay two; a line there and back is none; and open pieces become one
+/// line in whichever order they come.
+#[test]
+fn pieces_in_any_order() {
+    let (a, b) = (boxed(0.0, 0.0, 4.0, 4.0), boxed(0.0, 0.0, -4.0, -4.0));
+    assert_eq!(geom::assemble_open(vec![a.clone(), b.clone()]), (vec![a, b], vec![]));
+    let back = vec![[0.0, 0.0], [1.0, 1.0], [0.0, 0.0]];
+    assert_eq!(geom::assemble_open(vec![back.clone()]), (vec![], vec![back]));
+    let line: Vec<Pt> = (0..5).map(|i| [f64::from(i), f64::from(i * i)]).collect();
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]] {
+        let parts = order.iter().map(|&i| line[i..=i + 1].to_vec()).collect();
+        assert_eq!(geom::assemble_open(parts), (vec![], vec![line.clone()]), "{order:?}");
+    }
+}
+
+/// The point on the surface: of the polygon with the most left of it, the middle of the widest
+/// stretch half way up, a little above where a corner is just there.
+#[test]
+fn the_point_on_the_surface_by_hand() {
+    let at = |polys: &[Polygon]| geom::point_on_surface(polys);
+    // A frame with little to it, and a smaller box that is full.
+    let frame = (boxed(100.0, 100.0, 120.0, 120.0), vec![turned(&boxed(101.0, 101.0, 119.0, 119.0))]);
+    let full = (boxed(200.0, 100.0, 210.0, 110.0), vec![]);
+    assert_eq!(at(&[frame.clone(), full.clone()]), [205.0, 105.0]);
+    assert_eq!(at(&[full, frame]), [205.0, 105.0]);
+    // Two arms, one wider, on either side; half way up they are apart.
+    let arms = |x: [f64; 4]| close(vec![[x[0], 50.0], [x[3], 50.0], [x[3], 70.0], [x[2], 70.0], [x[2], 52.0], [x[1], 52.0], [x[1], 70.0], [x[0], 70.0]]);
+    assert_eq!(at(&[(arms([1.0, 6.0, 8.0, 9.0]), vec![])]), [3.5, 60.0]);
+    assert_eq!(at(&[(arms([1.0, 2.0, 10.0, 15.0]), vec![])]), [12.5, 60.0]);
+    // Slanted sides: at 65 from 2.5 to 17.5 of 0..20 below.
+    assert_eq!(at(&[(close(vec![[0.0, 60.0], [20.0, 60.0], [16.0, 70.0], [5.0, 70.0]]), vec![])]), [(2.5 + 18.0) / 2.0, 65.0]);
+    // Corners half way up: near there all the same, within.
+    let p = at(&[(close(vec![[1000.0, 1000.0], [1010.0, 1010.0], [1000.0, 1020.0], [990.0, 1010.0]]), vec![])]);
+    assert!((p[0] - 1000.0).abs() < 1e-6 && p[1] > 1010.0 && p[1] < 1010.000_001, "{p:?}");
+    // Nothing to be within: the first point.
+    let flat = close(vec![[3.0, 7.0], [9.0, 7.0], [6.0, 7.0]]);
+    assert_eq!(at(&[(flat.clone(), vec![])]), [3.0, 7.0]);
+    assert_eq!(geom::centroid(&[(flat, vec![])]), [3.0, 7.0]);
+    let thin = [7.0, 7.0f64.next_up()];
+    assert_eq!(at(&[(boxed(3.0, thin[0], 9.0, thin[1]), vec![])]), [3.0, 7.0]);
+    assert_eq!(at(&[]), [0.0, 0.0]);
+}
+
+/// The middle for what turns one way only, wherever the ring begins; else a point on the surface.
+#[test]
+fn the_middle_of_what_is_convex() {
+    for n in [3usize, 4, 5, 9] {
+        for pulled in 0..=n {
+            // Each corner pulled in in turn, and none.
+            let ring: Vec<Pt> = (0..n)
+                .map(|i| {
+                    let a = (i as f64 + 0.2) / n as f64 * std::f64::consts::TAU;
+                    let d = if i == pulled { 1.0 } else { 10.0 + (i % 2) as f64 };
+                    [40.0 + d * a.cos(), 20.0 + 0.7 * d * a.sin()]
+                })
+                .collect();
+            for ring in [close(ring.clone()), turned(&close(ring))] {
+                // Turning one way: no point on the other side of any edge.
+                let left = geom::signed_area(&ring) > 0.0;
+                let convex = ring
+                    .windows(2)
+                    .all(|w| ring.iter().all(|p| ((w[1][0] - w[0][0]) * (p[1] - w[0][1]) - (w[1][1] - w[0][1]) * (p[0] - w[0][0])) * if left { 1.0 } else { -1.0 } > -1e-9));
+                let polys = [(ring, vec![])];
+                let (middle, surface) = (geom::centroid(&polys), geom::point_on_surface(&polys));
+                assert_ne!(middle, surface);
+                assert_eq!(geom::centroid_if_convex(&polys), if convex { middle } else { surface }, "{n} {pulled}");
+                // With a hole it is not.
+                let [(o, _)] = polys;
+                let holed = [(o, vec![turned(&boxed(40.1, 20.1, 40.2, 20.2))])];
+                assert_eq!(geom::centroid_if_convex(&holed), geom::point_on_surface(&holed));
+            }
+        }
+    }
+}
+
+/// Areas and lengths of boxes between meridians and parallels, which one can write down.
+#[test]
+fn measures_of_boxes() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() <= 1e-9 * b.abs(), "{a} for {b}");
+    // Web Mercator's y, from the usual formula with the sine.
+    let y = |lat: f64| 0.5 - ((1.0 + lat.to_radians().sin()) / (1.0 - lat.to_radians().sin())).ln() / (4.0 * std::f64::consts::PI);
+    let on_sphere = |b: [f64; 4], radius: f64| (b[2] - b[0]).to_radians() * (b[3].to_radians().sin() - b[1].to_radians().sin()) * radius * radius;
+    let flat = |b: [f64; 4]| (b[2] - b[0]) / 360.0 * (y(b[1]) - y(b[3]));
+    let ring = |b: [f64; 4]| boxed(b[0], b[1], b[2], b[3]);
+    let (big, hole, other) = ([10.0, 20.0, 50.0, 60.0], [15.0, 30.0, 25.0, 45.0], [-120.0, -70.0, -90.0, -10.0]);
+    for turn in [false, true] {
+        let r = |b| if turn { turned(&ring(b)) } else { ring(b) };
+        let polys = [(r(big), vec![r(hole)]), (r(other), vec![])];
+        near(geom::spherical_area_m2_with_radius(&polys[0].0, &polys[0].1, 1000.0), on_sphere(big, 1000.0) - on_sphere(hole, 1000.0));
+        near(geom::area_m2_with_radius(&polys, 1000.0), on_sphere(big, 1000.0) - on_sphere(hole, 1000.0) + on_sphere(other, 1000.0));
+        near(geom::area_m2(&polys), on_sphere(big, 6_371_008.8) - on_sphere(hole, 6_371_008.8) + on_sphere(other, 6_371_008.8));
+        near(geom::area_world(&polys), flat(big) - flat(hole) + flat(other));
+        near(geom::bbox_area_world(&polys), flat([-120.0, -70.0, 50.0, 60.0]));
+        near(geom::bbox_area_world(&polys[..1]), flat(big));
+    }
+    assert_eq!(geom::bbox_area_world(&[]), 0.0);
+    // Along a parallel, up a meridian, and slanted.
+    near(geom::length_world(&[[10.0, 20.0], [50.0, 20.0], [50.0, 60.0]]), 40.0 / 360.0 + y(20.0) - y(60.0));
+    near(geom::length_world(&[[10.0, 20.0], [50.0, 60.0]]), (40.0f64 / 360.0).hypot(y(20.0) - y(60.0)));
+    // The world is a square: beyond its edge there is no more.
+    near(geom::area_world(&[(ring([-180.0, -90.0, 180.0, 90.0]), vec![])]), 1.0);
 }

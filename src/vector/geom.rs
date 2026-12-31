@@ -941,39 +941,23 @@ pub fn group_rings(rings: Vec<Vec<Pt>>) -> Vec<Polygon> {
     }
     rings.sort_by(|a, b| b.0.total_cmp(&a.0));
     let n = rings.len();
-    let key = |p: &Pt| (p[0].to_bits(), p[1].to_bits());
-    // Lazily cached spatial index + vertex set per candidate parent ring `i`, built at most once.
-    let mut cache: Vec<Option<(RingIndex, std::collections::HashSet<(u64, u64)>)>> = (0..n).map(|_| None).collect();
+    // Lazily cached spatial index per candidate parent ring `i`, built at most once.
+    let mut cache: Vec<Option<RingIndex>> = (0..n).map(|_| None).collect();
     let mut parent: Vec<Option<usize>> = vec![None; n];
     for j in 1..n {
         let bj = rings[j].1;
+        // Rings do not cross, so one point of ring `j` says where all of it is; but one of its corners
+        // may lie on the other ring, which is neither in nor out: a point within it does not.
+        let mut within = None;
         // Search from smallest larger ring downward so the first containing parent is the smallest.
         for i in (0..j).rev() {
             let bi = rings[i].1;
             if bj.x0 < bi.x0 || bj.x1 > bi.x1 || bj.y0 < bi.y0 || bj.y1 > bi.y1 {
                 continue;
             }
-            let (idx, shared) = cache[i].get_or_insert_with(|| {
-                let r = &rings[i].2;
-                (RingIndex::build(r), r.iter().map(key).collect())
-            });
+            let p = *within.get_or_insert_with(|| surface_point(&rings[j].2, &[]));
             let ri = &rings[i].2;
-            let rj = &rings[j].2;
-            let mut is_inside = None;
-            for p in rj {
-                if !shared.contains(&key(p)) {
-                    is_inside = Some(idx.contains(ri, *p));
-                    break;
-                }
-            }
-            let holds = match is_inside {
-                Some(v) => v,
-                // All vertices of ring `j` are shared with ring `i`: test an edge midpoint.
-                None => rj.windows(2).any(|w| {
-                    let m = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
-                    idx.contains(ri, m)
-                }),
-            };
+            let holds = cache[i].get_or_insert_with(|| RingIndex::build(ri)).contains(ri, p);
             if holds {
                 parent[j] = Some(i);
                 break;
@@ -1115,14 +1099,17 @@ pub fn centroid(polys: &[Polygon]) -> Pt {
 pub fn point_on_surface(polys: &[Polygon]) -> Pt {
     let net = |(o, hs): &Polygon| signed_area(o).abs() - hs.iter().map(|h| signed_area(h).abs()).sum::<f64>();
     let Some(p) = polys.iter().max_by(|a, b| net(a).total_cmp(&net(b))) else { return [0.0, 0.0] };
-    let (o, hs) = p;
+    surface_point(&p.0, &p.1)
+}
+
+fn surface_point(o: &[Pt], hs: &[Vec<Pt>]) -> Pt {
     let (y0, y1) = o.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
     if !y0.is_finite() || !y1.is_finite() || y1 <= y0 {
         return o[0];
     }
     let mut y = (y0 + y1) / 2.0;
     // Off any vertex, so that each crossing is counted once.
-    let all = || std::iter::once(o).chain(hs.iter()).flat_map(|r| r.iter());
+    let all = || std::iter::once(o).chain(hs.iter().map(Vec::as_slice)).flat_map(|r| r.iter());
     let mut eps = ((y1 - y0) * 1e-9).max(y.abs() * f64::EPSILON * 4.0).max(f64::MIN_POSITIVE);
     while all().any(|q| q[1] == y) {
         let next = y + eps;
@@ -1133,7 +1120,7 @@ pub fn point_on_surface(polys: &[Polygon]) -> Pt {
         eps *= 2.0;
     }
     let mut xs: Vec<f64> = vec![];
-    for r in std::iter::once(o).chain(hs.iter()) {
+    for r in std::iter::once(o).chain(hs.iter().map(Vec::as_slice)) {
         for w in r.windows(2) {
             let (a, b) = (w[0], w[1]);
             if (a[1] < y) != (b[1] < y) {
