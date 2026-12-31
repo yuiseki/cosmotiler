@@ -97,3 +97,24 @@ To test whether a GPU-native data-parallel algorithm could still significantly o
 GPU offload should only be revisited if:
 - The **entire downstream tile pipeline** (multi-zoom expansion + GPU Radix Sort by `tile_key` + tile-local assembly) stays resident in VRAM without host readback, **and** CPU bottlenecks (`NodeStore` lookup, MLT encoding, gzip) have already been reduced so geometry work dominates wall time; or
 - Compute-heavy projections such as **HEALPix authalic projection** are processed in 100M+ vertex batches where ALU cost outweighs multi-pass memory bandwidth.
+
+---
+
+## 4. Reproducing
+
+The PoC is isolated behind the optional Cargo feature `gpu-exp` (`src/gpu_exp/`, `examples/gpu_poc.rs`, `tests/gpu_poc_parity.rs`) so default builds and tests do not compile `wgpu`.
+
+```bash
+# 1. Step 0 baseline profile (replace with any regional .osm.pbf extract)
+cargo run --release -- vector /path/to/kanto.osm.pbf /tmp/baseline.pmtiles \
+  --projection mercator --min-zoom 14 --max-zoom 14 \
+  --natural-earth none --landcover none --qrank none \
+  --water-polygons none --lake-centerlines none --profile
+
+# 2. CPU vs GPU parity test (synthetic Tokyo lines, no external PBF required)
+cargo test --release --features gpu-exp --test gpu_poc_parity -- --nocapture
+
+# 3. 100K / 1M / 10M scaling benchmark on real OSM ways (omit --pbf for synthetic data)
+cargo run --release --features gpu-exp --example gpu_poc -- \
+  --pbf /path/to/kanto.osm.pbf --iters 5
+```
