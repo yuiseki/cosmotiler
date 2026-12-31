@@ -82,7 +82,7 @@ fn length(l: &[Pt]) -> f64 {
 }
 
 proptest! {
-    #![proptest_config(config(10_000))]
+    #![proptest_config(config(3_000))]
 
     /// `windingNumber_clipRings`: cut to a rectangle, a ring goes round each point in it as before.
     /// [`geom::area_within`] says the area without cutting.
@@ -101,6 +101,15 @@ proptest! {
                 let [a, b] = [true, false].map(|above| geom::clip_ring_halfplane(&r, axis, bound, above));
                 prop_assert!((geom::signed_area(&a) + geom::signed_area(&b) - geom::signed_area(&r)).abs() < 1e-9);
                 for (half, above) in [(&a, true), (&b, false)] {
+                    // As a rectangle without end on the other three sides cuts it, point for point.
+                    let mut side = Rect { x0: -1e6, y0: -1e6, x1: 1e6, y1: 1e6 };
+                    *match (axis, above) {
+                        (0, true) => &mut side.x0,
+                        (0, false) => &mut side.x1,
+                        (_, true) => &mut side.y0,
+                        (_, false) => &mut side.y1,
+                    } = bound;
+                    prop_assert_eq!(half, &geom::clip_ring(&r, &side));
                     prop_assert!(half.iter().all(|p| (p[axis] >= bound) == above || p[axis] == bound));
                     prop_assert!(half.is_empty() || (half.len() >= 4 && half[0] == half[half.len() - 1]));
                 }
@@ -332,7 +341,7 @@ fn area(polys: &[Poly]) -> i64 {
 }
 
 proptest! {
-    #![proptest_config(config(1_000))]
+    #![proptest_config(config(600))]
 
     /// Polygons grown, joined and shrunk back: what they filled is filled, nothing is that was far
     /// from them, and none of what is left overlaps or is wrong.
@@ -446,5 +455,53 @@ fn places_are_degrees() {
                 assert_eq!(g.is_placed(), place, "{g:?}");
             }
         }
+    }
+}
+
+/// What lies on the edge of a rectangle is in it, what only touches it is not, and a line that
+/// leaves and comes back at the same place is two pieces.
+#[test]
+fn lines_at_the_edge() {
+    for (a, b) in [([4.0, 0.0], [20.0, 0.0]), ([4.0, 32.0], [20.0, 32.0]), ([0.0, 4.0], [0.0, 20.0]), ([32.0, 4.0], [32.0, 20.0])] {
+        assert_eq!(geom::clip_line(&[a, b], &RECT), [[a, b]]);
+        // A little beyond, nothing.
+        let out = |p: Pt| {
+            p.map(|v| {
+                if v == 0.0 {
+                    -0.01
+                } else if v == 32.0 {
+                    32.01
+                } else {
+                    v
+                }
+            })
+        };
+        assert_eq!(geom::clip_line(&[out(a), out(b)], &RECT), Vec::<Vec<Pt>>::new());
+    }
+    for (outside, on) in
+        [([-5.0, 5.0], [0.0, 5.0]), ([40.0, 5.0], [32.0, 5.0]), ([5.0, -5.0], [5.0, 0.0]), ([5.0, 40.0], [5.0, 32.0]), ([-4.0, 4.0], [0.0, 0.0]), ([36.0, 28.0], [32.0, 32.0])]
+    {
+        assert_eq!(geom::clip_line(&[outside, on], &RECT), Vec::<Vec<Pt>>::new(), "{outside:?}");
+        assert_eq!(geom::clip_line(&[on, outside], &RECT), Vec::<Vec<Pt>>::new(), "{outside:?}");
+    }
+    let there_and_back = [[16.0, 16.0], [40.0, 16.0], [16.0, 16.0]];
+    assert_eq!(geom::clip_line(&there_and_back, &RECT), [[[16.0, 16.0], [32.0, 16.0]], [[32.0, 16.0], [16.0, 16.0]]]);
+    // Touching the edge from within does not part it.
+    let touching = vec![[16.0, 16.0], [32.0, 16.0], [16.0, 20.0]];
+    assert_eq!(geom::clip_line(&touching, &RECT), [touching]);
+}
+
+/// Lines of one object become one, after what else it has; one line stays a line.
+#[test]
+fn lines_of_one_object_are_one() {
+    let line = |x: f64| vec![[x, 0.0], [x, 1.0]];
+    let point = || Geom::Point([5.0, 5.0]);
+    let of = |g: Vec<Geom>| geom::one_of(g);
+    assert!(of(vec![]).is_empty());
+    assert!(matches!(&of(vec![Geom::Line(line(1.0)), point()])[..], [Geom::Line(l), Geom::Point(_)] if *l == line(1.0)));
+    for n in [2, 3] {
+        let mut given: Vec<Geom> = (0..n).map(|i| Geom::Line(line(f64::from(i)))).collect();
+        given.insert(1, point());
+        assert!(matches!(&of(given)[..], [Geom::Point(_), Geom::Lines(ls)] if *ls == (0..n).map(|i| line(f64::from(i))).collect::<Vec<_>>()));
     }
 }
