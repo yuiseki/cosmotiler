@@ -27,6 +27,17 @@ twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 webp = { version = "0.3", default-features = false }
 parquet = { version = "60.2.0", default-features = false, features = ["snap", "zstd"] }
+wgpu = { version = "24", optional = true }
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1.25", features = ["derive"], optional = true }
+
+[features]
+default = []
+gpu-exp = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[[example]]
+name = "gpu_poc"
+required-features = ["gpu-exp"]
 
 [dev-dependencies]
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }

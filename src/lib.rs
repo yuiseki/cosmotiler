@@ -6,6 +6,8 @@ pub mod download;
 pub mod os;
 pub mod raster;
 pub mod vector;
+#[cfg(feature = "gpu-exp")]
+pub mod gpu_exp;
 
 // Backwards-compatible re-exports of the original flat module layout.
 pub use crate::core::bundle as archive;
