@@ -6,7 +6,7 @@
 // (seen across the Keweenaw peninsula, Lake Superior, in the official bundle). Here the pieces
 // inside the tile are closed along the tile's edge instead.
 
-use cosmotiler::geom::{Rect, area_within, clip_polygon, clip_ring, signed_area};
+use cosmotiler::geom::{Rect, area_within, clip_polygon, clip_ring, clip_ring_halfplane, signed_area};
 
 const R: Rect = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
 
@@ -176,8 +176,7 @@ fn a_tile_the_ring_goes_round_twice_is_covered() {
 
 // Polygons cut to the tile before (in halves, or with the sea): two arms joined by a stretch along
 // the tile's edge. The piece is as large as the polygon, so a check that it is not larger, to nine
-// digits, went off for nothing and left the stretch in. Merging took it for more: Protomaps' tile
-// 8/225/101 of Japan was all sea, and 15/28705/12943 lost its farmland.
+// digits, went off for nothing and left the stretch in.
 
 #[test]
 fn a_dropped_needle_does_not_bring_the_bridge_back() {
@@ -195,6 +194,34 @@ fn numbers(mut s: u64) -> impl FnMut() -> f64 {
         s ^= s >> 7;
         s ^= s << 17;
         (s >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+#[test]
+fn a_polygon_cut_in_halves_first_is_not_inverted() {
+    // Large areas are cut in halves, ring by ring, before they are cut to tiles. That leaves
+    // stretches along the edge, out and back, and closing the pieces of a ring that touches or
+    // crosses itself can then take the wrong side. The polygon being larger than the tile, a check
+    // against its area did not show it: Protomaps' tile 8/225/101 (Nagoya) was all sea, and 13 tiles
+    // of the world's sea, up to zoom 12, were filled the wrong way.
+    let mut rnd = numbers(0x2545_F491_4F6C_DD1D);
+    for i in 0..20_000 {
+        // Around a point, at growing angles.
+        let n = 8 + (rnd() * 30.0) as usize;
+        let c = [rnd() * 40.0 - 10.0, rnd() * 40.0 - 10.0];
+        let p = ring(&(0..n).map(|k| {
+            let (a, d) = ((k as f64 + rnd() * 0.9) / n as f64 * std::f64::consts::TAU, 3.0 + rnd() * rnd() * 60.0);
+            [c[0] + d * a.cos(), c[1] + d * a.sin()]
+        }).collect::<Vec<_>>());
+        // Rounded coarsely, so that some touch themselves (none that do not came out wrong).
+        let p: Vec<[f64; 2]> = p.iter().map(|q| q.map(|v| (v / 5.0).round() * 5.0)).collect();
+        let want = area_within(&p, &R);
+        let mut half = p;
+        for (axis, bound, above) in [(1, 20.0, false), (0, 20.0, false), (1, 10.0, false), (0, 10.0, false), (1, 0.0, true)] {
+            half = clip_ring_halfplane(&half, axis, bound, above);
+        }
+        let out = clip_polygon(&half, &[], &R);
+        assert!((area(&out).abs() - want.abs()).abs() < 1.0, "{i}: {} for {want}: {half:?}", area(&out));
     }
 }
 
