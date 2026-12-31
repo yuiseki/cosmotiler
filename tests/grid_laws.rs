@@ -370,6 +370,126 @@ fn a_raster_across_the_antimeridian() {
     }
 }
 
+/// A raster that all but goes round, of 899 columns of 0.4 degrees: 0.4 degrees are missing. Whole
+/// turns have to be whole ones, or its columns are off by one.
+#[test]
+fn a_raster_that_all_but_goes_round() {
+    for west in [-180.0, 0.0, -500.0, 300.0] {
+        let tf = GeoTransform { origin_lon: west, origin_lat: 1.0, pixel_lon: 0.4, pixel_lat: -1.0 };
+        let shades: Vec<u8> = (0..1798).flat_map(|i| [(i % 899 / 4) as u8, (i % 899 % 4) as u8, 0, 255]).collect();
+        let heights = (0..1798).map(|i| (i % 899) as f32).collect();
+        let (g, dem) = (RgbaGrid::new(899, 2, tf, shades), DemGrid::new(899, 2, tf, heights, None));
+        let size = 4500;
+        let tile = g.render_tile_mercator(0, 0, 0, size, Resampling::Nearest).unwrap();
+        for column in [0, 1, 2, 300, 449, 450, 897, 898] {
+            let lon = west + (f64::from(column) + 0.5) * 0.4;
+            for turn in [-720.0, -360.0, 0.0, 360.0, 720.0] {
+                let p = g.sample(lon + turn, 0.0, Resampling::Nearest).unwrap();
+                assert_eq!(i32::from(p[0]) * 4 + (i32::from(p[1])), column, "{lon} {turn}");
+                assert_eq!(dem.sample(lon + turn, 0.0, Resampling::Nearest), Some(column as f32), "{lon} {turn}");
+            }
+            // The same through a tile's columns, of which there is one a pixel at zoom 0.
+            let x = (lon + 180.0).rem_euclid(360.0) / 360.0;
+            let at = (size / 2 * size + (x * f64::from(size)) as u32) as usize * 4;
+            assert_eq!(i32::from(tile[at]) * 4 + i32::from(tile[at + 1]), column);
+        }
+    }
+}
+
+/// What goes round the world in metres has its first column after its last.
+#[test]
+fn elevations_go_round_in_metres() {
+    let side = 2.0 * WEB_MERCATOR_HALF_WORLD;
+    let of = |width: f64| {
+        let tf = GeoTransform { origin_lon: -WEB_MERCATOR_HALF_WORLD, origin_lat: WEB_MERCATOR_HALF_WORLD, pixel_lon: width / 4.0, pixel_lat: -side };
+        DemGrid::new_with_crs(4, 1, tf, GridCrs::WebMercator3857, vec![0.0, 10.0, 20.0, 40.0], None)
+    };
+    // Between the middles of the last and the first, at 180 degrees: both, and a half.
+    for lon in [-180.0, 180.0] {
+        assert_eq!(of(side).sample(lon, 0.0, Resampling::Bilinear).map(f32::round), Some(20.0), "{lon}");
+    }
+    assert_eq!(of(side).sample_mercator(0.0, 0.5, Resampling::Bilinear).map(f32::round), Some(20.0));
+    assert_eq!(of(side - 500.0).sample(-180.0, 0.0, Resampling::Bilinear).map(f32::round), Some(20.0));
+    // One that is two kilometres short does not go round.
+    assert_eq!(of(side - 2000.0).sample(-180.0, 0.0, Resampling::Bilinear), Some(0.0));
+    assert_eq!(of(side - 2000.0).sample_mercator(0.0, 0.5, Resampling::Bilinear), Some(0.0));
+}
+
+/// Of two rasters in one place the first shows but where it is clear, asked in every way.
+#[test]
+fn the_first_raster_shows_where_it_is_not_clear() {
+    let tf = GeoTransform { origin_lon: -40.0, origin_lat: 40.0, pixel_lon: 40.0, pixel_lat: -80.0 };
+    let (red, blue, clear) = ([255, 0, 0, 255], [0, 0, 255, 255], [9, 9, 9, 0]);
+    let of = |a: [u8; 4], b: [u8; 4]| RgbaGrid::new(2, 1, tf, [a, b].concat());
+    let faint = [255, 0, 0, 1];
+    for (grids, want) in [
+        (vec![of(clear, red), of(blue, blue)], [Some(blue), Some(red)]),
+        (vec![of(red, clear), of(blue, blue)], [Some(red), Some(blue)]),
+        (vec![of(clear, faint), of(blue, blue)], [Some(blue), Some(faint)]),
+        (vec![of(clear, clear), of(clear, blue)], [None, Some(blue)]),
+        (vec![of(clear, clear), of(clear, clear)], [None, None]),
+    ] {
+        let mosaic = ImageryMosaic::new(grids.clone()).unwrap();
+        let boxed = BoxedImageryMosaic::new(grids.into_iter().map(|g| Box::new(g) as Box<dyn ImagerySource>).collect()).unwrap();
+        for s in [&mosaic as &dyn ImagerySource, &boxed] {
+            assert_eq!([-20.0, 20.0].map(|lon| s.sample(lon, 0.0, Resampling::Nearest)), want);
+            assert_eq!([-20.0, 20.0].map(|lon| s.sample_mercator(0.5 + lon / 360.0, 0.5, Resampling::Nearest)), want);
+            assert_eq!((s.sample(90.0, 0.0, Resampling::Nearest), s.sample_mercator(0.75, 0.5, Resampling::Nearest)), (None, None));
+            // A tile of 18 x 18 pixels of 20 degrees: the two on both sides of the middle.
+            let (places, bounds) = (mercator_lon_lats(0, 0, 0, 18), mercator_tile_bounds(0, 0, 0));
+            for tile in [s.render_tile_mercator(0, 0, 0, 18, Resampling::Nearest), s.render_tile_lon_lats(&places, bounds, 18, Resampling::Nearest)] {
+                let at = |c: usize| tile.as_ref().map(|t| &t[(9 * 18 + c) * 4..][..4]).filter(|p| p[3] > 0);
+                assert_eq!([at(8), at(9)], want.each_ref().map(|p| p.as_ref().map(|p| &p[..])));
+                assert_eq!(tile.is_some(), want != [None, None]);
+            }
+        }
+    }
+}
+
+/// A source that says only what is at a longitude and latitude is asked in the square as well.
+#[test]
+fn a_source_of_degrees_is_one_of_the_square() {
+    struct Degrees;
+    impl ImagerySource for Degrees {
+        fn bounds(&self) -> LonLatBounds {
+            LonLatBounds::global()
+        }
+        fn sample(&self, lon: f64, lat: f64, _: Resampling) -> Pixel {
+            (lon > 0.0).then_some([lon as u8, lat as u8, 7, 255])
+        }
+    }
+    impl DemSource for Degrees {
+        fn bounds(&self) -> LonLatBounds {
+            LonLatBounds::global()
+        }
+        fn sample(&self, lon: f64, lat: f64, _: Resampling) -> Option<f32> {
+            (lon > 0.0).then_some((lon + lat) as f32)
+        }
+    }
+    let p = WebMercator.to_face(45.5, 60.5);
+    assert_eq!(ImagerySource::sample_mercator(&Degrees, p.x, p.y, Resampling::Nearest), Some([45, 60, 7, 255]));
+    assert_eq!(DemSource::sample_mercator(&Degrees, p.x, p.y, Resampling::Nearest).map(f32::round), Some(106.0));
+    assert_eq!((ImagerySource::sample_mercator(&Degrees, 0.4, p.y, Resampling::Nearest), DemSource::sample_mercator(&Degrees, 0.4, p.y, Resampling::Nearest)), (None, None));
+}
+
+/// The value of what is missing need not be met to the last bit, but nearly.
+#[test]
+fn missing_elevations_are_nearly_their_value() {
+    let tf = GeoTransform { origin_lon: 0.0, origin_lat: 1.0, pixel_lon: 1.0, pixel_lat: -1.0 };
+    for (missing, there, given) in [
+        (-9999.0, false, -9999.005),
+        (-9999.0, true, -9998.8),
+        (-9999.0, true, 5000.0),
+        (0.0, false, 5e-7),
+        (0.0, true, 5e-5),
+        (-3.4e38, false, -3.4000002e38),
+        (-3.4e38, true, 8848.0),
+    ] {
+        let dem = DemGrid::new(1, 1, tf, vec![given], Some(missing));
+        assert_eq!(dem.sample(0.5, 0.5, Resampling::Nearest).is_some(), there, "{given} for {missing}");
+    }
+}
+
 /// No raster at all is no mosaic.
 #[test]
 fn a_mosaic_of_nothing() {

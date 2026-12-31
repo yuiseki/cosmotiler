@@ -44,3 +44,14 @@ fn polygon_area_scales_with_body_radius_squared() {
     let expected_ratio = (Wgs84.mean_radius() / Moon.mean_radius()).powi(2);
     assert!((a_earth / a_moon - expected_ratio).abs() / expected_ratio < 1e-9);
 }
+
+/// Equirectangular metres count from false origins, a central meridian and a parallel of true scale.
+#[test]
+fn equirectangular_counts_from_where_it_is_told() {
+    let b = CustomBody::sphere("a", 180.0 / std::f64::consts::PI);
+    // On this sphere a degree of latitude is a metre, and one of longitude half of it at 60 degrees.
+    let (x, y) = b.lon_lat_to_equirectangular(30.0, 7.0, 60.0, 10.0, 1000.0, 2000.0);
+    assert!((x - 1010.0).abs() < 1e-9 && (y - 2007.0).abs() < 1e-9, "{x} {y}");
+    let (lon, lat) = b.equirectangular_to_lon_lat(x, y, 60.0, 10.0, 1000.0, 2000.0);
+    assert!((lon - 30.0).abs() < 1e-9 && (lat - 7.0).abs() < 1e-9, "{lon} {lat}");
+}

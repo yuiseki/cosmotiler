@@ -323,6 +323,78 @@ fn web_mercator_at_its_ends() {
     assert_eq!(range(2, [170.0, 80.0, 500.0, 89.0]), (3, 3, 3, 3));
 }
 
+/// Corners of faces are places, and further beyond an edge in a cap a point is held to it.
+#[test]
+fn corners_and_beyond() {
+    for face in 0..12u8 {
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let (lon, lat) = hpx::to_lon_lat(face, x, y);
+            assert!((-180.0..180.0).contains(&lon) && (lat.to_radians().sin() - face_z(face, x, y)).abs() < 1e-12, "{face} {x} {y}: {lon} {lat}");
+        }
+        let middle = row_col(face).1 * 45.0;
+        // North and south caps: a face is 90 degrees wide in them, whatever is asked.
+        let beyond = if face < 4 { [(1.1, 0.5), (0.5, 1.1)] } else { [(-0.1, 0.5), (0.5, -0.1)] };
+        if row_col(face).0 != 1.0 {
+            for (x, y) in beyond {
+                assert!((apart(hpx::to_lon_lat(face, x, y).0, middle) - 45.0).abs() < 1e-9, "{face} {x} {y}");
+            }
+        }
+    }
+    // Between the caps parallels are as wide everywhere: beyond is beyond.
+    assert!(apart(hpx::to_lon_lat(4, 1.1, 0.5).0, 27.0) < 1e-9);
+}
+
+/// Lines that start on another turn, run along half the world or all of it, or lie on its end.
+#[test]
+fn lines_around_the_world() {
+    let pieces = |l: &[Pt]| WebMercator.project_line(l, 0.0);
+    let x = |lon: f64| (lon + 180.0) / 360.0;
+    let near = |got: &[(u8, Vec<Pt>)], want: &[&[f64]]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for ((_, g), w) in got.iter().zip(want) {
+            assert!(g.len() == w.len() && g.iter().zip(*w).all(|(g, w)| (g[0] - w).abs() < 1e-12), "{got:?} for {want:?}");
+        }
+    };
+    for turn in [-360.0, 0.0, 360.0, 720.0] {
+        near(&pieces(&[[10.0 + turn, 0.0], [20.0 + turn, 5.0]]), &[&[x(10.0), x(20.0)]]);
+        // The next point is taken on the turn next to the last one.
+        near(&pieces(&[[10.0, 0.0], [20.0 + turn, 5.0]]), &[&[x(10.0), x(20.0)]]);
+    }
+    // Half the world is gone the way it is written, not over its end.
+    near(&pieces(&[[-90.0, 0.0], [90.0, 0.0]]), &[&[0.25, 0.75]]);
+    near(&pieces(&[[90.0, 0.0], [-90.0, 0.0]]), &[&[0.75, 0.25]]);
+    near(&pieces(&[[-91.0, 0.0], [90.0, 0.0]]), &[&[x(-91.0), 0.0], &[1.0, 0.75]]);
+    near(&pieces(&[[90.0, 0.0], [-91.0, 0.0]]), &[&[0.75, 1.0], &[0.0, x(-91.0)]]);
+    // All of it, along the box of the world.
+    near(&pieces(&[[-180.0, -90.0], [180.0, -90.0]]), &[&[0.0, 1.0]]);
+    near(&pieces(&[[180.0, 5.0], [-180.0, 5.0]]), &[&[1.0, 0.0]]);
+    // From its end on, nothing is all round.
+    near(&pieces(&[[-180.0, 0.0], [170.0, 0.0]]), &[&[0.0, 0.0], &[1.0, x(170.0)]]);
+}
+
+/// Tiles of the square have a buffer, those of HEALPix are cut at their edge; polygons on an
+/// ellipsoid lie where their corners do.
+#[test]
+fn what_projections_say_of_themselves() {
+    for (name, p) in projections() {
+        assert_eq!((p.faces(), p.buffers_tiles()), if name == "Web Mercator" { (1, true) } else { (12, false) });
+        let ring: Vec<Pt> = vec![[139.0, 35.0], [139.5, 35.0], [139.5, 35.5], [139.0, 35.5], [139.0, 35.0]];
+        let polys = p.project_polygon(&ring, &[], 1e-3);
+        let corners: Vec<Pt> = ring
+            .iter()
+            .map(|q| {
+                let at = p.to_face(q[0], q[1]);
+                assert_eq!(at.face, polys[0].0);
+                [at.x, at.y]
+            })
+            .collect();
+        assert!(polys.len() == 1 && polys[0].1.len() == 1 && polys[0].1[0].1.is_empty(), "{name}: {polys:?}");
+        let outline = &polys[0].1[0].0;
+        assert!(corners.iter().all(|c| outline.iter().any(|q| (q[0] - c[0]).abs() < 1e-12 && (q[1] - c[1]).abs() < 1e-12)), "{name}");
+        assert!((cosmotiler::geom::signed_area(outline) - cosmotiler::geom::signed_area(&corners)).abs() < 1e-6);
+    }
+}
+
 /// Every revision of the EqualTiles words can be asked for by its date, and the last is the newest.
 #[test]
 fn revisions_go_by_their_dates() {
