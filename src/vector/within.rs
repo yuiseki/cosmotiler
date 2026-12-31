@@ -2,7 +2,7 @@
 //! a town) are cut to it first, zoom by zoom, rather than into every tile they cover.
 
 use crate::core::projection::WebMercator;
-use crate::vector::geom::{Pt, Rect, clip_line, clip_polygon_with_tol, signed_area};
+use crate::vector::geom::{Pt, Rect, clip_line, clip_polygon_with_tol};
 use crate::vector::tiler::{FaceFeature, FaceGeom};
 
 /// At zoom `z`, in the face's coordinates (0 to 1): the tiles that meet the box, and one more on
@@ -38,9 +38,8 @@ fn clip(geom: &FaceGeom, r: &Rect, tile: f64) -> Option<FaceGeom> {
             let ps: Vec<_> = ps
                 .iter()
                 .flat_map(|(o, hs)| {
-                    let own = signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
                     // As precise as a cut to one tile.
-                    clip_polygon_with_tol(o, hs, own, r, tile / 1024.0)
+                    clip_polygon_with_tol(o, hs, r, tile / 1024.0)
                 })
                 .collect();
             (!ps.is_empty()).then_some(FaceGeom::Polygons(ps))

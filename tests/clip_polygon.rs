@@ -6,7 +6,7 @@
 // (seen across the Keweenaw peninsula, Lake Superior, in the official bundle). Here the pieces
 // inside the tile are closed along the tile's edge instead.
 
-use cosmotiler::geom::{Rect, clip_polygon, signed_area};
+use cosmotiler::geom::{Rect, area_within, clip_polygon, clip_ring, signed_area};
 
 const R: Rect = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
 
@@ -147,4 +147,75 @@ fn a_face_corner_sliver_crossing_the_tile_is_kept() {
     let p = clip_polygon(&o, &[], &r);
     let a = area(&p) / (4096.0 * 4096.0);
     assert!(a > 0.4 && a < 0.7, "{a}: {p:?}");
+}
+
+// Rings that cross themselves. Closing the pieces along the tile's edge knows only how the ring
+// runs inside the tile, so it can be wrong by whole turns around everything in it: the area is then
+// off by a whole number of tiles (LeanComputationalGeometry, ClipRing.lean, has what the area in
+// the tile must be: `signedArea2_clipRing_add`).
+
+#[test]
+fn a_crossed_ring_larger_than_the_tile_does_not_invert_it() {
+    // A figure of eight: clockwise around the strip x 0..2 of the tile, and the other way, larger,
+    // below it.
+    let p = ring(&[[-5.0, -5.0], [-5.0, 15.0], [2.0, 15.0], [2.0, -5.0], [-50.0, -60.0], [50.0, -60.0]]);
+    let own = signed_area(&p);
+    assert!(own > 100.0, "larger than the tile: {own}");
+    let out = clip_polygon(&p, &[], &R);
+    // The strip, not the other 80 of the tile.
+    assert!((area(&out).abs() - 20.0).abs() < 1.0, "{}: {out:?}", area(&out));
+}
+
+#[test]
+fn a_tile_the_ring_goes_round_twice_is_covered() {
+    let p = ring(&[[-5.0, -5.0], [15.0, -5.0], [15.0, 15.0], [-5.0, 15.0], [-5.0, -5.0], [16.0, -6.0], [16.0, 16.0], [-6.0, 16.0]]);
+    let out = clip_polygon(&p, &[], &R);
+    assert!(!out.is_empty());
+    assert!(out[0].0.iter().any(|q| q == &[0.0, 0.0]) && out[0].0.iter().any(|q| q == &[10.0, 10.0]), "{out:?}");
+}
+
+// Polygons cut to the tile before (in halves, or with the sea): two arms joined by a stretch along
+// the tile's edge. The piece is as large as the polygon, so a check that it is not larger, to nine
+// digits, went off for nothing and left the stretch in. Merging took it for more: Protomaps' tile
+// 8/225/101 of Japan was all sea, and 15/28705/12943 lost its farmland.
+
+#[test]
+fn a_dropped_needle_does_not_bring_the_bridge_back() {
+    // The needle, 0.004 deep in the left arm, is left out: the piece is larger by 0.000004.
+    let p = ring(&[[0.0, 2.0], [3.0, 2.0], [3.0, 10.0], [7.0, 10.0], [7.0, 2.0], [9.0, 2.0], [9.0, 10.0], [0.0, 10.0], [0.0, 5.002], [0.004, 5.001], [0.0, 5.0]]);
+    let out = clip_polygon(&p, &[], &R);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(on_top_between(&out, 3.0, 7.0), 0, "{out:?}");
+}
+
+/// A generator of numbers in 0..1 (xorshift).
+fn numbers(mut s: u64) -> impl FnMut() -> f64 {
+    move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+#[test]
+fn no_random_ring_comes_out_a_tile_too_large_or_too_small() {
+    let mut rnd = numbers(0x9E37_79B9_7F4A_7C15);
+    let mut crossed_edge = 0;
+    for i in 0..20_000 {
+        let n = 3 + (rnd() * 10.0) as usize;
+        let size = 10.0 * 10f64.powf(rnd() * 1.6 - 0.4);
+        let (cx, cy) = (rnd() * 16.0 - 3.0 + (rnd() - 0.5) * size, rnd() * 16.0 - 3.0 + (rnd() - 0.5) * size);
+        let mut p = ring(&(0..n).map(|_| [cx + (rnd() * 2.0 - 1.0) * size, cy + (rnd() * 2.0 - 1.0) * size]).collect::<Vec<_>>());
+        if signed_area(&p) < 0.0 {
+            p.reverse();
+        }
+        let within = signed_area(&clip_ring(&p, &R));
+        assert!((area_within(&p, &R) - within).abs() < 1e-9 * (1.0 + size * size), "{i}: {} {within}", area_within(&p, &R));
+        let out = clip_polygon(&p, &[], &R);
+        crossed_edge += !out.is_empty() as u32;
+        // A ring is turned to have its inside on the left, so the sign is lost.
+        assert!((area(&out).abs() - within.abs()).abs() < 1.0, "{i}: {} for {within}: {p:?}", area(&out));
+    }
+    assert!(crossed_edge > 5_000, "{crossed_edge}");
 }

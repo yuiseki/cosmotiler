@@ -47,7 +47,7 @@ use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{FeatureWriter, GeometryType, LayerWriter, PropKind};
 
-use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon_of_area, clip_ring_halfplane, signed_area, Levels, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
+use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon, clip_ring_halfplane, signed_area, Levels, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup, Schema};
@@ -523,7 +523,6 @@ pub fn pieces_of_buffered_into(
                 }
                 let m = buffer_px(k) * EXTENT / 256.0;
                 let mut hs: Vec<Vec<Pt>> = Vec::new();
-                let mut hs_area = 0.0f64;
                 let mut all_holes_neg = true;
                 for (h, (box_area, levels)) in holes.iter().zip(&mut hole_levels) {
                     // (Below 0: no points.)
@@ -540,7 +539,6 @@ pub fn pieces_of_buffered_into(
                         if ha >= 0.0 {
                             all_holes_neg = false;
                         }
-                        hs_area += ha;
                         hs.push(sh);
                     }
                 }
@@ -571,7 +569,6 @@ pub fn pieces_of_buffered_into(
                 }
                 let tiles = (ix1 - ix0 + 1) as u64 * (iy1 - iy0 + 1) as u64;
                 if tiles < SUBDIVIDE_FROM {
-                    let own = o_area + hs_area;
                     for iy in iy0..=iy1 {
                         for ix in ix0..=ix1 {
                             let r = tile_rect_m(ix, iy, m);
@@ -598,7 +595,7 @@ pub fn pieces_of_buffered_into(
                                 continue;
                             }
                             let mut ps = Vec::new();
-                            for (po, phs) in clip_polygon_of_area(simp_buf, &hs, own, &r) {
+                            for (po, phs) in clip_polygon(simp_buf, &hs, &r) {
                                 let co = quantize_ring(&po, ix, iy);
                                 if co.is_empty() {
                                     continue;
@@ -622,7 +619,7 @@ pub fn pieces_of_buffered_into(
                 }
                 let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
                 let mut full = vec![];
-                cut_area_with_own(k, simp_buf, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per, &mut full);
+                cut_area_in(k, simp_buf, &hs, b, SUBDIVIDE_FROM, m, &mut per, &mut full);
                 for [ix0, ix1, iy0, iy1] in full {
                     let geom = TileGeom::Full { nx: ix1 - ix0 + 1, ny: iy1 - iy0 + 1, m: m.round() as i32 };
                     out.push(((k, f.face, ix0, iy0), TileFeature { layer: f.layer, props: f.props, geom }));
@@ -1107,7 +1104,6 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                     return out;
                 }
                 let mut hs: Vec<Vec<Pt>> = Vec::new();
-                let mut hs_area = 0.0f64;
                 let mut all_holes_neg = true;
                 for (i, h) in holes.iter().enumerate() {
                     let Some(hfb) = bbox(h) else { continue };
@@ -1123,7 +1119,6 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                         if ha >= 0.0 {
                             all_holes_neg = false;
                         }
-                        hs_area += ha;
                         hs.push(sh);
                     }
                 }
@@ -1151,7 +1146,7 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                     }
                 }
                 let mut per: BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>> = BTreeMap::new();
-                cut_area_tiles(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
+                cut_area_tiles(k, &o, &hs, b, SUBDIVIDE_FROM, m, &mut per);
                 for ((ix, iy), ps) in per {
                     out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
                 }
@@ -1175,7 +1170,6 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                     continue;
                 }
                 let mut hs: Vec<Vec<Pt>> = Vec::new();
-                let mut hs_area = 0.0f64;
                 let mut all_holes_neg = true;
                 for (i, h) in holes.iter().enumerate() {
                     let Some(hfb) = bbox(h) else { continue };
@@ -1191,7 +1185,6 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                         if ha >= 0.0 {
                             all_holes_neg = false;
                         }
-                        hs_area += ha;
                         hs.push(sh);
                     }
                 }
@@ -1207,7 +1200,7 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                         continue;
                     }
                 }
-                cut_area_tiles(k, &o, &hs, o_area + hs_area, b, SUBDIVIDE_FROM, m, &mut per);
+                cut_area_tiles(k, &o, &hs, b, SUBDIVIDE_FROM, m, &mut per);
             }
             for ((ix, iy), ps) in per {
                 out.push(((k, f.face, ix, iy), TileGeom::Polygons(ps)));
@@ -1229,16 +1222,15 @@ pub fn cut_area(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, per: &mut 
 
 /// [`cut_area`], each tile with its buffer of `m` units of the grid (see [`cut_buffered`]).
 pub fn cut_area_buffered(k: u8, o: &[Pt], hs: &[Vec<Pt>], subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
-    let own = signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>();
     let Some(b) = bbox(o) else { return };
-    cut_area_tiles(k, o, hs, own, b, subdivide_from, m, per);
+    cut_area_tiles(k, o, hs, b, subdivide_from, m, per);
 }
 
-/// [`cut_area_with_own`], with a square for each covered tile.
+/// [`cut_area_in`], with a square for each covered tile.
 #[allow(clippy::too_many_arguments)]
-fn cut_area_tiles(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
+fn cut_area_tiles(k: u8, o: &[Pt], hs: &[Vec<Pt>], b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>) {
     let mut full = vec![];
-    cut_area_with_own(k, o, hs, own, b, subdivide_from, m, per, &mut full);
+    cut_area_in(k, o, hs, b, subdivide_from, m, per, &mut full);
     for [ix0, ix1, iy0, iy1] in full {
         for iy in iy0..=iy1 {
             for ix in ix0..=ix1 {
@@ -1252,7 +1244,7 @@ fn cut_area_tiles(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_
 /// The tiles wholly covered go to `full` as blocks `[ix0, ix1, iy0, iy1]` (ends included), the
 /// others to `per`; no tile is in both.
 #[allow(clippy::too_many_arguments)]
-fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>, full: &mut Vec<[u32; 4]>) {
+fn cut_area_in(k: u8, o: &[Pt], hs: &[Vec<Pt>], b: Rect, subdivide_from: u64, m: f64, per: &mut BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>, full: &mut Vec<[u32; 4]>) {
     let last = (1u32 << k) - 1;
     let tile_of = |v: f64| ((v / EXTENT).floor().max(0.0) as u32).min(last);
     let (ix0, ix1) = (tile_of(b.x0 - m), tile_of(b.x1 + m));
@@ -1262,13 +1254,13 @@ fn cut_area_with_own(k: u8, o: &[Pt], hs: &[Vec<Pt>], own: f64, b: Rect, subdivi
         for iy in iy0..=iy1 {
             for ix in ix0..=ix1 {
                 let r = tile_rect_m(ix, iy, m);
-                for (po, phs) in clip_polygon_of_area(o, hs, own, &r) {
+                for (po, phs) in clip_polygon(o, hs, &r) {
                     push_tile_poly(per, ix, iy, &po, &phs);
                 }
             }
         }
     } else {
-        cut_polygon_subdivide(o, hs, own, ix0, ix1, iy0, iy1, m, per, full);
+        cut_polygon_subdivide(o, hs, ix0, ix1, iy0, iy1, m, per, full);
     }
 }
 
@@ -1323,7 +1315,6 @@ fn is_full_rect_area(area: f64, r: &Rect) -> bool {
 fn cut_polygon_subdivide(
     outer: &[Pt],
     holes: &[Vec<Pt>],
-    own: f64,
     ix0: u32,
     ix1: u32,
     iy0: u32,
@@ -1336,7 +1327,7 @@ fn cut_polygon_subdivide(
     let ny = iy1 - iy0 + 1;
     if nx == 1 && ny == 1 {
         let r = tile_rect_m(ix0, iy0, m);
-        let res = clip_polygon_of_area(outer, holes, own, &r);
+        let res = clip_polygon(outer, holes, &r);
         for (po, phs) in res {
             push_tile_poly(per, ix0, iy0, &po, &phs);
         }
@@ -1391,10 +1382,7 @@ fn cut_polygon_subdivide(
         let px1 = (((pb.x1 + m) / EXTENT).floor().max(hx0 as f64) as u32).min(hx1);
         let py0 = (((pb.y0 - m) / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
         let py1 = (((pb.y1 + m) / EXTENT).floor().max(hy0 as f64) as u32).min(hy1);
-        // The whole polygon's area, not this half's: the tile clipper's check (a piece no larger than
-        // the polygon) must not depend on how the polygon was split. A ring that crosses itself can
-        // leave a half with a net area of nothing or less, and area the tile clipper keeps.
-        cut_polygon_subdivide(&po, &phs, own, px0, px1, py0, py1, m, out, full);
+        cut_polygon_subdivide(&po, &phs, px0, px1, py0, py1, m, out, full);
     };
 
     if (nx as u64) * (ny as u64) >= 64 {

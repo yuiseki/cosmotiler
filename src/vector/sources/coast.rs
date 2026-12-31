@@ -55,8 +55,7 @@ fn split_in(p: Polygon, b: &Rect, z: u8, x: u32, y: u32, max_points: usize) -> V
                 vec![p.clone()]
             } else {
                 // Nothing dropped as a needle: the pieces are cut to tiles again, each at its zoom.
-                let own = signed_area(&p.0) + p.1.iter().map(|h| signed_area(h)).sum::<f64>();
-                clip_polygon_with_tol(&p.0, &p.1, own, &r, 0.0)
+                clip_polygon_with_tol(&p.0, &p.1, &r, 0.0)
             };
             pieces.into_iter().flat_map(|q| split_in(q, b, z + 1, cx, cy, max_points)).collect::<Vec<_>>()
         })

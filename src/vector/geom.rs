@@ -61,6 +61,43 @@ pub fn signed_area(ring: &[Pt]) -> f64 {
     a / 2.0
 }
 
+/// The signed area of the part of a closed ring inside a rectangle, each point counted as often as
+/// the ring goes round it, without cutting it: the area [`clip_ring`]'s ring has.
+pub fn area_within(ring: &[Pt], r: &Rect) -> f64 {
+    let width = r.x1 - r.x0;
+    // The width of the rectangle left of x, and its integral from the rectangle's left edge.
+    let left_of = |x: f64| (x - r.x0).clamp(0.0, width);
+    let integral = |x: f64| {
+        let c = left_of(x);
+        c * c / 2.0 + (x - r.x1).max(0.0) * width
+    };
+    let mut area = 0.0;
+    for w in ring.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a[1] <= r.y0 && b[1] <= r.y0) || (a[1] >= r.y1 && b[1] >= r.y1) || (a[0] <= r.x0 && b[0] <= r.x0) {
+            continue;
+        }
+        let (ya, yb) = (a[1].clamp(r.y0, r.y1), b[1].clamp(r.y0, r.y1));
+        if ya == yb {
+            continue;
+        }
+        let mean = if a[0] >= r.x1 && b[0] >= r.x1 {
+            width
+        } else {
+            let x_at = |y: f64| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+            let (xa, xb) = (if ya == a[1] { a[0] } else { x_at(ya) }, if yb == b[1] { b[0] } else { x_at(yb) });
+            let inside = |x: f64| x >= r.x0 && x <= r.x1;
+            if inside(xa) && inside(xb) || (xb - xa).abs() < 1e-9 * width {
+                (left_of(xa) + left_of(xb)) / 2.0
+            } else {
+                (integral(xb) - integral(xa)) / (xb - xa)
+            }
+        };
+        area += (yb - ya) * mean;
+    }
+    area
+}
+
 /// Cut a closed ring (first point repeated last) to a single half-plane
 /// (`p[axis] >= bound` when `above`, else `p[axis] <= bound`).
 /// Returns a closed ring, or empty when less than a triangle is left.
@@ -493,33 +530,32 @@ fn seg_dist2(p: Pt, a: Pt, b: Pt) -> f64 {
 /// counter-clockwise (coast::land), so a polygon that leaves through an edge and comes back through
 /// it becomes separate pieces, never a ring that runs along the edge and back (a zero-width bridge).
 pub fn clip_polygon(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect) -> Vec<Polygon> {
-    let own = signed_area(outer) + holes.iter().map(|h| signed_area(h)).sum::<f64>();
-    clip_polygon_of_area(outer, holes, own, r)
-}
-
-/// clip_polygon, for a polygon whose area (signed_area of the outer ring plus those of the holes)
-/// is known: cutting one polygon into many tiles computes it once.
-pub fn clip_polygon_of_area(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect) -> Vec<Polygon> {
     let small = (r.x1 - r.x0).max(r.y1 - r.y0) / 1024.0;
-    clip_polygon_with_tol(outer, holes, own, r, small)
+    clip_polygon_with_tol(outer, holes, r, small)
 }
 
-/// Same as [`clip_polygon_of_area`], with an explicit needle-filter threshold `small`.
+/// Same as [`clip_polygon`], with an explicit needle-filter threshold `small`.
 /// Used by recursive subdivision so intermediate multi-tile strips keep single-tile precision.
-pub fn clip_polygon_with_tol(outer: &[Pt], holes: &[Vec<Pt>], own: f64, r: &Rect, small: f64) -> Vec<Polygon> {
+///
+/// The chains know how the rings run inside the rectangle, but not how often they go round it as a
+/// whole. Of rings that cross themselves the closing can take the wrong side, and [`contains`]
+/// takes a rectangle gone round twice for one outside. Either way every point is off by the same
+/// number of turns, so the area is off by that number of rectangles: half a rectangle tells the two
+/// apart. (That the polygon is larger than the piece does not: a loop the other way takes from the
+/// polygon's area, and a polygon may be larger than the rectangle.) The rings are then cut one by
+/// one (Sutherland-Hodgman), which may leave zero-width bridges but keeps the turns.
+pub fn clip_polygon_with_tol(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect, small: f64) -> Vec<Polygon> {
     let out = clip_polygon_chains(outer, holes, r, small);
-    // Rings that cross themselves can still fool the closing (it then fills the rectangle the wrong
-    // way). A piece cannot be larger than the polygon: when it is, cut ring by ring as before
-    // (Sutherland-Hodgman, which may leave zero-width bridges but never invents area).
-    let got: f64 = out.iter().map(|(o, hs)| signed_area(o) + hs.iter().map(|h| signed_area(h)).sum::<f64>()).sum();
-    if got > own.abs() * (1.0 + 1e-9) + 1e-9 * (r.x1 - r.x0) * (r.y1 - r.y0) {
-        let o = clip_ring(outer, r);
-        if o.is_empty() {
-            return vec![];
-        }
-        return vec![(o, holes.iter().map(|h| clip_ring(h, r)).filter(|h| !h.is_empty()).collect())];
+    let area_of = |o: &[Pt], hs: &[Vec<Pt>]| area_within(o, r) + hs.iter().map(|h| area_within(h, r)).sum::<f64>();
+    let got: f64 = out.iter().map(|(o, hs)| area_of(o, hs)).sum();
+    if (got - area_of(outer, holes)).abs() < 0.5 * (r.x1 - r.x0) * (r.y1 - r.y0) {
+        return out;
     }
-    out
+    let o = clip_ring(outer, r);
+    if o.is_empty() {
+        return vec![];
+    }
+    vec![(orient(o, true), holes.iter().map(|h| clip_ring(h, r)).filter(|h| !h.is_empty()).map(|h| orient(h, false)).collect())]
 }
 
 fn ring_bbox(ring: &[Pt]) -> Option<Rect> {

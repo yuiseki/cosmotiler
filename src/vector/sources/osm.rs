@@ -1344,8 +1344,7 @@ pub fn read_schema_with_ocean(
                     if inside {
                         vec![(o, h)]
                     } else {
-                        let own = signed_area(&o) + h.iter().map(|r| signed_area(r)).sum::<f64>();
-                        clip_polygon_with_tol(&o, &h, own, &b, 0.0)
+                        clip_polygon_with_tol(&o, &h, &b, 0.0)
                     }
                 })
                 .collect(),
