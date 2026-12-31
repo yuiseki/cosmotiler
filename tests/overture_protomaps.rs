@@ -131,7 +131,11 @@ fn roads_are_whole_at_low_zooms() {
 fn pois_by_category_and_confidence() {
     let d = draw();
     let kinds: Vec<(&str, &str, i64)> = {
-        let mut v: Vec<_> = d.iter().filter(|f| f.layer == "pois" && f.zoom == 15).map(|f| (f.props.str("name").unwrap(), f.props.str("kind").unwrap(), f.props.int("min_zoom").unwrap())).collect();
+        let mut v: Vec<_> = d
+            .iter()
+            .filter(|f| f.layer == "pois" && f.zoom == 15)
+            .map(|f| (f.props.str("name").unwrap(), f.props.str("kind").unwrap(), f.props.int("min_zoom").unwrap()))
+            .collect();
         v.sort();
         v
     };
@@ -154,9 +158,12 @@ fn pois_by_category_and_confidence() {
 #[test]
 fn places_by_subtype_and_class() {
     let d = draw();
-    for (name, kind, detail, min, rank) in
-        [("Big City", "locality", "city", 7, 11), ("Little Town", "locality", "town", 9, 1), ("Quarter", "macrohood", "", 10, 1), ("Block", "neighbourhood", "neighbourhood", 12, 1)]
-    {
+    for (name, kind, detail, min, rank) in [
+        ("Big City", "locality", "city", 7, 11),
+        ("Little Town", "locality", "town", 9, 1),
+        ("Quarter", "macrohood", "", 10, 1),
+        ("Block", "neighbourhood", "neighbourhood", 12, 1),
+    ] {
         let p = &at_15(&d, "places", "name", name)[0].props;
         assert_eq!((p.str("kind"), p.str("kind_detail"), p.int("min_zoom"), p.int("population_rank")), (Some(kind), Some(detail), Some(min + 1), Some(rank)), "{name}");
         assert_eq!(zooms(&d, "places", "name", name).0, min as u8, "{name}");
@@ -190,10 +197,17 @@ fn countries_regions_and_villages_are_places_too() {
 #[test]
 fn boundaries_on_land_by_their_division() {
     let d = draw();
-    let mut at_15: Vec<_> = d.iter().filter(|f| f.layer == "boundaries" && f.zoom == 15).map(|f| (f.props.str("kind").unwrap(), f.props.int("kind_detail"), f.props.get("disputed").is_some(), f.props.int("sort_rank"))).collect();
+    let mut at_15: Vec<_> = d
+        .iter()
+        .filter(|f| f.layer == "boundaries" && f.zoom == 15)
+        .map(|f| (f.props.str("kind").unwrap(), f.props.int("kind_detail"), f.props.get("disputed").is_some(), f.props.int("sort_rank")))
+        .collect();
     at_15.sort();
     at_15.dedup();
-    assert_eq!(at_15, [("country", Some(2), false, Some(289)), ("country", Some(2), true, Some(288)), ("county", Some(6), false, Some(289)), ("region", Some(4), false, Some(289))]);
+    assert_eq!(
+        at_15,
+        [("country", Some(2), false, Some(289)), ("country", Some(2), true, Some(288)), ("county", Some(6), false, Some(289)), ("region", Some(4), false, Some(289))]
+    );
     // Below 6, Natural Earth's.
     for (kind, min) in [("country", 6), ("region", 6), ("county", 8)] {
         assert_eq!(zooms(&d, "boundaries", "kind", kind), (min, 15), "{kind}");
@@ -205,11 +219,18 @@ fn boundaries_on_land_by_their_division() {
 #[test]
 fn buildings_have_heights_and_parts_are_told_apart() {
     let d = draw();
-    let mut at_15: Vec<_> = d.iter().filter(|f| f.layer == "buildings" && f.zoom == 15).map(|f| (f.props.str("kind").unwrap(), f.props.float("height"), f.props.float("min_height"), f.props.int("layer"))).collect();
+    let mut at_15: Vec<_> = d
+        .iter()
+        .filter(|f| f.layer == "buildings" && f.zoom == 15)
+        .map(|f| (f.props.str("kind").unwrap(), f.props.float("height"), f.props.float("min_height"), f.props.int("layer")))
+        .collect();
     at_15.sort_by(|a, b| a.partial_cmp(b).unwrap());
     at_15.dedup();
     // To a tenth of a metre; from the floors where the height is not known.
-    assert_eq!(at_15, [("building", None, None, None), ("building", Some(12.3), None, None), ("building", Some(14.0), None, Some(-1)), ("building_part", Some(40.0), Some(12.0), None)]);
+    assert_eq!(
+        at_15,
+        [("building", None, None, None), ("building", Some(12.3), None, None), ("building", Some(14.0), None, Some(-1)), ("building_part", Some(40.0), Some(12.0), None)]
+    );
     assert_eq!(zooms(&d, "buildings", "kind", "building_part").0, 14);
     // Rounded below 15, as with OpenStreetMap.
     assert!(d.iter().any(|f| f.layer == "buildings" && f.zoom == 14 && f.props.float("height") == Some(10.0)));

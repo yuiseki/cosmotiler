@@ -141,16 +141,18 @@ fn tangle() -> impl Strategy<Value = Vec<Pt>> {
 
 /// A bar with teeth, which a tile's edge cuts into many pieces.
 fn comb() -> impl Strategy<Value = Vec<Pt>> {
-    (prop::collection::btree_set(coordinate(), 4..12), prop::collection::vec(coordinate(), 6), coordinate(), any::<bool>(), any::<bool>()).prop_map(|(xs, deep, bar, turned, up)| {
-        let xs: Vec<f64> = xs.into_iter().map(f64::from).collect();
-        let mut r = vec![];
-        for (t, d) in xs.chunks_exact(2).zip(&deep) {
-            r.extend([[t[0], f64::from(bar)], [t[0], f64::from(*d)], [t[1], f64::from(*d)], [t[1], f64::from(bar)]]);
-        }
-        let beyond = f64::from(bar) + if up { 3000.0 } else { -3000.0 };
-        r.extend([[r[r.len() - 1][0], beyond], [xs[0], beyond]]);
-        if turned { r.into_iter().map(|p| [p[1], p[0]]).collect() } else { r }
-    })
+    (prop::collection::btree_set(coordinate(), 4..12), prop::collection::vec(coordinate(), 6), coordinate(), any::<bool>(), any::<bool>()).prop_map(
+        |(xs, deep, bar, turned, up)| {
+            let xs: Vec<f64> = xs.into_iter().map(f64::from).collect();
+            let mut r = vec![];
+            for (t, d) in xs.chunks_exact(2).zip(&deep) {
+                r.extend([[t[0], f64::from(bar)], [t[0], f64::from(*d)], [t[1], f64::from(*d)], [t[1], f64::from(bar)]]);
+            }
+            let beyond = f64::from(bar) + if up { 3000.0 } else { -3000.0 };
+            r.extend([[r[r.len() - 1][0], beyond], [xs[0], beyond]]);
+            if turned { r.into_iter().map(|p| [p[1], p[0]]).collect() } else { r }
+        },
+    )
 }
 
 /// Around a point at growing angles: a ring that does not cross itself.
@@ -171,10 +173,7 @@ fn star() -> impl Strategy<Value = Vec<Pt>> {
 /// A hole that does not cross itself; holes may cross each other and the outline.
 fn hole() -> impl Strategy<Value = Vec<Pt>> {
     let corner = || (point(), point());
-    prop_oneof![
-        corner().prop_map(|(a, b)| vec![a, [b[0], a[1]], b, [a[0], b[1]]]),
-        (point(), corner()).prop_map(|(a, (b, c))| vec![a, b, c]),
-    ]
+    prop_oneof![corner().prop_map(|(a, b)| vec![a, [b[0], a[1]], b, [a[0], b[1]]]), (point(), corner()).prop_map(|(a, (b, c))| vec![a, b, c]),]
 }
 
 fn case() -> impl Strategy<Value = Case> {
@@ -314,7 +313,11 @@ fn tiles_are_filled_where_these_polygons_are() {
             vec![ring(&[[8192, 16448], [20544, 16448], [20544, 8192], [8192, 8192]])],
         ),
         ("a hole's first point is outside", ring(&[[8192, 8192], [12288, 20480], [8192, 12288]]), vec![ring(&[[8192, 12289], [8192, 16384], [8336, 16384], [8336, 12289]])]),
-        ("a hole crosses the outline with no point inside", ring(&[[8192, 8192], [12288, 21867], [8192, 20416]]), vec![ring(&[[8192, 22528], [12288, 22528], [12288, 21504], [8192, 21504]])]),
+        (
+            "a hole crosses the outline with no point inside",
+            ring(&[[8192, 8192], [12288, 21867], [8192, 20416]]),
+            vec![ring(&[[8192, 22528], [12288, 22528], [12288, 21504], [8192, 21504]])],
+        ),
         (
             "a half of the tiles is gone round as much one way as the other",
             ring(&[[8192, 26624], [20480, 26624], [16384, 13312], [20480, 10240], [27648, 24576], [12288, 20480]]),

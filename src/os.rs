@@ -44,8 +44,8 @@ pub fn memory() -> Option<[u64; 3]> {
     unsafe {
         let mut now: libc::rusage_info_v2 = std::mem::zeroed();
         let mut all: libc::rusage = std::mem::zeroed();
-        let got = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, &mut now as *mut _ as *mut libc::rusage_info_t) == 0
-            && libc::getrusage(libc::RUSAGE_SELF, &mut all) == 0;
+        let got =
+            libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, &mut now as *mut _ as *mut libc::rusage_info_t) == 0 && libc::getrusage(libc::RUSAGE_SELF, &mut all) == 0;
         got.then(|| [now.ri_resident_size, all.ru_maxrss as u64, now.ri_phys_footprint])
     }
 }

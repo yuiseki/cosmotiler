@@ -269,15 +269,8 @@ impl Spill {
         let mut keys: std::collections::BTreeSet<(u8, u8, u32)> = self.on_disk.clone();
         keys.extend(mem.keys().copied());
         let block_bits = self.block_bits;
-        let list = keys
-            .into_iter()
-            .map(|key| Bucket {
-                key,
-                block_bits,
-                path: self.on_disk.contains(&key).then(|| self.path(key)),
-                mem: mem.remove(&key).unwrap_or_default(),
-            })
-            .collect();
+        let list =
+            keys.into_iter().map(|key| Bucket { key, block_bits, path: self.on_disk.contains(&key).then(|| self.path(key)), mem: mem.remove(&key).unwrap_or_default() }).collect();
         self.done = true;
         Ok(Buckets { dir: self.dir.clone(), list })
     }
@@ -585,17 +578,11 @@ fn get_pts(d: &[u8], pos: &mut usize) -> Result<Vec<[i32; 2]>> {
     match get_u8(d, pos)? {
         0 => {
             let raw = take(d, pos, n * 4)?;
-            Ok(raw
-                .chunks_exact(4)
-                .map(|c| [i16::from_le_bytes([c[0], c[1]]) as i32, i16::from_le_bytes([c[2], c[3]]) as i32])
-                .collect())
+            Ok(raw.chunks_exact(4).map(|c| [i16::from_le_bytes([c[0], c[1]]) as i32, i16::from_le_bytes([c[2], c[3]]) as i32]).collect())
         }
         1 => {
             let raw = take(d, pos, n * 8)?;
-            Ok(raw
-                .chunks_exact(8)
-                .map(|c| [i32::from_le_bytes(c[..4].try_into().unwrap()), i32::from_le_bytes(c[4..].try_into().unwrap())])
-                .collect())
+            Ok(raw.chunks_exact(8).map(|c| [i32::from_le_bytes(c[..4].try_into().unwrap()), i32::from_le_bytes(c[4..].try_into().unwrap())]).collect())
         }
         t => bail!("unknown coord tag {t} in spilled pieces"),
     }
@@ -654,11 +641,8 @@ pub fn sweep(cache: &Path) -> Result<u64> {
     for e in entries {
         let e = e?;
         let name = e.file_name().to_string_lossy().to_string();
-        let pid = if let Some(rest) = name
-            .strip_prefix("nodes-")
-            .or_else(|| name.strip_prefix("pieces-"))
-            .or_else(|| name.strip_prefix("members-"))
-            .or_else(|| name.strip_prefix("coasts-"))
+        let pid = if let Some(rest) =
+            name.strip_prefix("nodes-").or_else(|| name.strip_prefix("pieces-")).or_else(|| name.strip_prefix("members-")).or_else(|| name.strip_prefix("coasts-"))
         {
             rest.split('-').next().and_then(|p| p.parse::<u32>().ok())
         } else if name.starts_with("face") && name.ends_with(".tiles") {
@@ -671,7 +655,11 @@ pub fn sweep(cache: &Path) -> Result<u64> {
             continue;
         }
         let p = e.path();
-        if p.is_dir() { std::fs::remove_dir_all(&p)? } else { std::fs::remove_file(&p)? }
+        if p.is_dir() {
+            std::fs::remove_dir_all(&p)?
+        } else {
+            std::fs::remove_file(&p)?
+        }
         removed += 1;
     }
     Ok(removed)

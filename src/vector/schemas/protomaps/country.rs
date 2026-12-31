@@ -119,11 +119,7 @@ impl Countries {
                 continue;
             }
             if r.polygons.iter().any(|poly| {
-                p[0] >= poly.bbox[0]
-                    && p[0] <= poly.bbox[2]
-                    && p[1] >= poly.bbox[1]
-                    && p[1] <= poly.bbox[3]
-                    && poly.rings.iter().filter(|ring| crossings(p, ring)).count() % 2 == 1
+                p[0] >= poly.bbox[0] && p[0] <= poly.bbox[2] && p[1] >= poly.bbox[1] && p[1] <= poly.bbox[3] && poly.rings.iter().filter(|ring| crossings(p, ring)).count() % 2 == 1
             }) {
                 return Some(r.code.as_str());
             }

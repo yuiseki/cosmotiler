@@ -123,10 +123,8 @@ fn an_unnamed_junction_point_stays_where_unnamed_name_lines_go() {
     // label to be long enough for); Planetiler's line merge leaves points alone.
     let props = vec![Props::new().with("class", "motorway").with("subclass", "junction"), Props::new().with("class", "primary")];
     let me = layer("transportation_name");
-    let fs = vec![
-        TileFeature { layer: me, props: 0, geom: TileGeom::Point([100, 100]) },
-        TileFeature { layer: me, props: 1, geom: TileGeom::Lines(vec![vec![[0, 0], [4000, 0]]]) },
-    ];
+    let fs =
+        vec![TileFeature { layer: me, props: 0, geom: TileGeom::Point([100, 100]) }, TileFeature { layer: me, props: 1, geom: TileGeom::Lines(vec![vec![[0, 0], [4000, 0]]]) }];
     let out = run(12, &props, fs);
     assert_eq!(out.len(), 1);
     assert!(matches!(out[0].geom, TileGeom::Point(_)));
@@ -215,10 +213,12 @@ fn land_cover_merges_by_zoom_and_by_the_number_of_points_of_wood() {
     let parts = |zoom: u8, with_few: bool| -> Vec<usize> {
         let mut tp = TileProps::new(&props);
         let out = omt().tile(zoom, 14, fs(with_few), &mut tp);
-        out.iter().map(|f| {
-            assert_eq!(tp.get(f.props).attrs.len(), 2, "only class and subclass are written: {:?}", tp.get(f.props));
-            if let TileGeom::Polygons(ps) = &f.geom { ps.len() } else { 0 }
-        }).collect()
+        out.iter()
+            .map(|f| {
+                assert_eq!(tp.get(f.props).attrs.len(), 2, "only class and subclass are written: {:?}", tp.get(f.props));
+                if let TileGeom::Polygons(ps) = &f.geom { ps.len() } else { 0 }
+            })
+            .collect()
     };
     // Zoom 7: every subclass merges. (Wood is not told apart by its points there.)
     assert_eq!(parts(7, false), vec![1, 1]);

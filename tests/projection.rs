@@ -107,7 +107,18 @@ fn web_mercator_cuts_a_polygon_at_the_antimeridian() {
     let pieces = WebMercator.project_polygon(&outer, &[hole], TOL);
     assert_eq!(pieces.len(), 1);
     assert_eq!(pieces[0].1.len(), 2, "{pieces:?}");
-    for (lon, lat, want) in [(175.0, 5.0, true), (-175.0, 5.0, true), (179.0, 2.0, true), (-179.0, 8.0, true), (179.0, 5.0, false), (-179.0, 5.0, false), (0.0, 5.0, false), (165.0, 5.0, false), (-165.0, 5.0, false), (175.0, 12.0, false)] {
+    for (lon, lat, want) in [
+        (175.0, 5.0, true),
+        (-175.0, 5.0, true),
+        (179.0, 2.0, true),
+        (-179.0, 8.0, true),
+        (179.0, 5.0, false),
+        (-179.0, 5.0, false),
+        (0.0, 5.0, false),
+        (165.0, 5.0, false),
+        (-165.0, 5.0, false),
+        (175.0, 12.0, false),
+    ] {
         assert_eq!(inside(&pieces, lon, lat), want, "{lon} {lat}");
     }
 }

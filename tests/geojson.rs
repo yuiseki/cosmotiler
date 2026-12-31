@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
+use cosmotiler::equaltiles::{LANDUSE, WATER};
 use cosmotiler::geojson::{self, Options};
 use cosmotiler::geom::signed_area;
 use cosmotiler::osm::Geom;
-use cosmotiler::equaltiles::{LANDUSE, WATER};
 use cosmotiler::schema::EqualTiles;
 use cosmotiler::spill::Spill;
 use cosmotiler::{archive, tiler};
@@ -43,10 +43,7 @@ fn classify_maps_landcover_classes_and_overrides() {
     assert_eq!(c.props.str("kind_detail"), None);
 
     // Explicit layer and kind override options and class
-    let p = json!({"layer": "water", "kind": "lake", "class": "tree", "min_order": 2, "max_order": 4})
-        .as_object()
-        .unwrap()
-        .clone();
+    let p = json!({"layer": "water", "kind": "lake", "class": "tree", "min_order": 2, "max_order": 4}).as_object().unwrap().clone();
     let c = geojson::classify(Some(&p), 0, 5, &opts);
     assert_eq!(c.layer, WATER);
     assert_eq!(c.props.str("kind"), Some("lake"));

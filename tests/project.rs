@@ -50,12 +50,22 @@ use cosmotiler::osm::contains;
 fn rect(lon0: f64, lat0: f64, lon1: f64, lat1: f64, ccw: bool) -> Vec<[f64; 2]> {
     let mut r = vec![];
     let n = 20;
-    for i in 0..n { r.push([lon0 + (lon1 - lon0) * i as f64 / n as f64, lat0]); }
-    for i in 0..n { r.push([lon1, lat0 + (lat1 - lat0) * i as f64 / n as f64]); }
-    for i in 0..n { r.push([lon1 - (lon1 - lon0) * i as f64 / n as f64, lat1]); }
-    for i in 0..n { r.push([lon0, lat1 - (lat1 - lat0) * i as f64 / n as f64]); }
+    for i in 0..n {
+        r.push([lon0 + (lon1 - lon0) * i as f64 / n as f64, lat0]);
+    }
+    for i in 0..n {
+        r.push([lon1, lat0 + (lat1 - lat0) * i as f64 / n as f64]);
+    }
+    for i in 0..n {
+        r.push([lon1 - (lon1 - lon0) * i as f64 / n as f64, lat1]);
+    }
+    for i in 0..n {
+        r.push([lon0, lat1 - (lat1 - lat0) * i as f64 / n as f64]);
+    }
     r.push(r[0]);
-    if !ccw { r.reverse(); }
+    if !ccw {
+        r.reverse();
+    }
     r
 }
 
@@ -83,7 +93,9 @@ fn check(outer: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>, expect_faces: &[u8], i
             // sample a margin around the rectangle too, off the sample grid of the edges
             let lon = lon0 - 0.5 + (lon1 - lon0 + 1.0) * (i as f64 + 0.37) / 61.0;
             let lat = lat0 - 0.5 + (lat1 - lat0 + 1.0) * (j as f64 + 0.41) / 61.0;
-            if inside(&pieces, lon, lat) != is_in(lon, lat) { wrong.push((lon, lat)); }
+            if inside(&pieces, lon, lat) != is_in(lon, lat) {
+                wrong.push((lon, lat));
+            }
         }
     }
     assert!(wrong.is_empty(), "{} of 3721 samples wrong, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(5)]);

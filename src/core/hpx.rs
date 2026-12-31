@@ -21,7 +21,13 @@ pub fn to_face(lon: f64, lat: f64) -> FaceXY {
 }
 
 fn unit(v: f64) -> f64 {
-    if v.is_finite() { v.clamp(0.0, 1.0) } else if v > 0.0 { 1.0 } else { 0.0 }
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else if v > 0.0 {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 /// Longitude in [-180, 180) and latitude, in degrees, of a point of a face.

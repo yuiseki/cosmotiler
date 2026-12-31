@@ -6,8 +6,8 @@
 //! (`tests/fixtures/shortbread.spec.yml`).
 
 use crate::vector::props::Props;
-use crate::vector::tiler::TileGeom;
 use crate::vector::schema::{Class, Draw, Drawn, Made, Schema, Shape, Tags, planetiler_tolerance_px};
+use crate::vector::tiler::TileGeom;
 
 /// Shortbread's layers, in the order they are written into a tile.
 pub const LAYERS: [&str; 26] = [
@@ -97,27 +97,42 @@ fn bridge(t: &(impl Tags + ?Sized)) -> bool {
     is(t, "bridge", &["yes", "viaduct", "boardwalk", "cantilever", "covered", "low_water_crossing", "movable", "trestle"]).is_some()
 }
 
-const WATER: &[(&str, &[&str])] = &[
-    ("natural", &["glacier", "water"]),
-    ("waterway", &["riverbank", "dock", "canal"]),
-    ("landuse", &["reservoir", "basin"]),
-];
+const WATER: &[(&str, &[&str])] = &[("natural", &["glacier", "water"]), ("waterway", &["riverbank", "dock", "canal"]), ("landuse", &["reservoir", "basin"])];
 
 const WATERWAYS: &[&str] = &["canal", "river", "stream", "ditch"];
 
 const PIERS: &[&str] = &["pier", "breakwater", "groyne"];
 
-const PLACES: &[&str] =
-    &["city", "town", "village", "hamlet", "suburb", "quarter", "neighbourhood", "isolated_dwelling", "farm", "island", "locality"];
+const PLACES: &[&str] = &["city", "town", "village", "hamlet", "suburb", "quarter", "neighbourhood", "isolated_dwelling", "farm", "island", "locality"];
 
 const LAND: &[(&str, &[&str])] = &[
     ("amenity", &["grave_yard"]),
     (
         "landuse",
         &[
-            "allotments", "brownfield", "cemetery", "commercial", "farmland", "farmyard", "forest", "garages", "grass", "greenfield",
-            "greenhouse_horticulture", "industrial", "landfill", "meadow", "orchard", "plant_nursery", "quarry", "railway",
-            "recreation_ground", "residential", "retail", "village_green", "vineyard",
+            "allotments",
+            "brownfield",
+            "cemetery",
+            "commercial",
+            "farmland",
+            "farmyard",
+            "forest",
+            "garages",
+            "grass",
+            "greenfield",
+            "greenhouse_horticulture",
+            "industrial",
+            "landfill",
+            "meadow",
+            "orchard",
+            "plant_nursery",
+            "quarry",
+            "railway",
+            "recreation_ground",
+            "residential",
+            "retail",
+            "village_green",
+            "vineyard",
         ],
     ),
     ("leisure", &["garden", "golf_course", "miniature_golf", "park", "playground"]),
@@ -133,30 +148,122 @@ const SITES: &[(&str, &[&str])] = &[
 ];
 
 const POI_AMENITY: &[&str] = &[
-    "arts_centre", "atm", "bank", "bar", "bench", "bicycle_rental", "biergarten", "cafe", "car_rental", "car_sharing", "car_wash",
-    "cinema", "clinic", "college", "community_centre", "courthouse", "dentist", "doctors", "dog_park", "drinking_water", "embassy",
-    "fast_food", "fire_station", "food_court", "fountain", "grave_yard", "hospital", "hunting_stand", "library", "marketplace",
-    "nightclub", "nursing_home", "pharmacy", "place_of_worship", "playground", "police", "post_box", "post_office", "prison", "pub",
-    "public_building", "recycling", "restaurant", "school", "shelter", "telephone", "theatre", "toilets", "townhall", "university",
-    "vending_machine", "veterinary", "waste_basket",
+    "arts_centre",
+    "atm",
+    "bank",
+    "bar",
+    "bench",
+    "bicycle_rental",
+    "biergarten",
+    "cafe",
+    "car_rental",
+    "car_sharing",
+    "car_wash",
+    "cinema",
+    "clinic",
+    "college",
+    "community_centre",
+    "courthouse",
+    "dentist",
+    "doctors",
+    "dog_park",
+    "drinking_water",
+    "embassy",
+    "fast_food",
+    "fire_station",
+    "food_court",
+    "fountain",
+    "grave_yard",
+    "hospital",
+    "hunting_stand",
+    "library",
+    "marketplace",
+    "nightclub",
+    "nursing_home",
+    "pharmacy",
+    "place_of_worship",
+    "playground",
+    "police",
+    "post_box",
+    "post_office",
+    "prison",
+    "pub",
+    "public_building",
+    "recycling",
+    "restaurant",
+    "school",
+    "shelter",
+    "telephone",
+    "theatre",
+    "toilets",
+    "townhall",
+    "university",
+    "vending_machine",
+    "veterinary",
+    "waste_basket",
 ];
 const POI_EMERGENCY: &[&str] = &["defibrillator", "fire_hydrant", "phone"];
 const POI_HIGHWAY: &[&str] = &["emergency_access_point"];
-const POI_HISTORIC: &[&str] =
-    &["archaeological_site", "battlefield", "castle", "fort", "memorial", "monument", "ruins", "wayside_cross", "wayside_shrine"];
+const POI_HISTORIC: &[&str] = &["archaeological_site", "battlefield", "castle", "fort", "memorial", "monument", "ruins", "wayside_cross", "wayside_shrine"];
 const POI_LEISURE: &[&str] = &["golf_course", "ice_rink", "pitch", "sports_centre", "stadium", "swimming_pool", "water_park"];
-const POI_MAN_MADE: &[&str] =
-    &["lighthouse", "surveillance", "tower", "wastewater_plant", "water_well", "water_works", "watermill", "windmill"];
+const POI_MAN_MADE: &[&str] = &["lighthouse", "surveillance", "tower", "wastewater_plant", "water_well", "water_works", "watermill", "windmill"];
 const POI_OFFICE: &[&str] = &["diplomatic"];
 const POI_SHOP: &[&str] = &[
-    "alcohol", "bakery", "beauty", "beverages", "bicycle", "books", "butcher", "car", "chemist", "clothes", "computer", "convenience",
-    "department_store", "doityourself", "dry_cleaning", "florist", "furniture", "garden_centre", "general", "gift", "greengrocer",
-    "hairdresser", "hardware", "jewelry", "kiosk", "laundry", "mall", "mobile_phone", "newsagent", "optician", "outdoor", "shoes",
-    "sports", "stationery", "supermarket", "toys", "travel_agency", "video",
+    "alcohol",
+    "bakery",
+    "beauty",
+    "beverages",
+    "bicycle",
+    "books",
+    "butcher",
+    "car",
+    "chemist",
+    "clothes",
+    "computer",
+    "convenience",
+    "department_store",
+    "doityourself",
+    "dry_cleaning",
+    "florist",
+    "furniture",
+    "garden_centre",
+    "general",
+    "gift",
+    "greengrocer",
+    "hairdresser",
+    "hardware",
+    "jewelry",
+    "kiosk",
+    "laundry",
+    "mall",
+    "mobile_phone",
+    "newsagent",
+    "optician",
+    "outdoor",
+    "shoes",
+    "sports",
+    "stationery",
+    "supermarket",
+    "toys",
+    "travel_agency",
+    "video",
 ];
 const POI_TOURISM: &[&str] = &[
-    "artwork", "alpine_hut", "bed_and_breakfast", "camp_site", "caravan_site", "chalet", "guest_house", "hostel", "hotel",
-    "information", "motel", "picnic_site", "theme_park", "viewpoint", "zoo",
+    "artwork",
+    "alpine_hut",
+    "bed_and_breakfast",
+    "camp_site",
+    "caravan_site",
+    "chalet",
+    "guest_house",
+    "hostel",
+    "hotel",
+    "information",
+    "motel",
+    "picnic_site",
+    "theme_park",
+    "viewpoint",
+    "zoo",
 ];
 
 /// The point-of-interest filter: each key, with the values that make a point of interest; the
@@ -178,9 +285,28 @@ fn poi(t: &(impl Tags + ?Sized)) -> bool {
 }
 
 const STREET_HIGHWAYS: &[&str] = &[
-    "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link", "tertiary",
-    "tertiary_link", "unclassified", "residential", "busway", "bus_guideway", "living_street", "service", "pedestrian", "track",
-    "footway", "steps", "path", "cycleway",
+    "motorway",
+    "motorway_link",
+    "trunk",
+    "trunk_link",
+    "primary",
+    "primary_link",
+    "secondary",
+    "secondary_link",
+    "tertiary",
+    "tertiary_link",
+    "unclassified",
+    "residential",
+    "busway",
+    "bus_guideway",
+    "living_street",
+    "service",
+    "pedestrian",
+    "track",
+    "footway",
+    "steps",
+    "path",
+    "cycleway",
 ];
 const RAILWAYS: &[&str] = &["rail", "narrow_gauge", "tram", "light_rail", "funicular", "subway", "monorail"];
 const STREETS: &[(&str, &[&str])] = &[("highway", STREET_HIGHWAYS), ("aeroway", &["runway", "taxiway"]), ("railway", RAILWAYS)];

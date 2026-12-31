@@ -24,17 +24,6 @@ fn gpu_monoid_scan_matches_cpu_on_synthetic_tokyo_lines() {
         report.gpu_only_tiles
     );
     let within_1px_pct = 100.0 * report.within_1px_verts as f64 / report.compared_verts.max(1) as f64;
-    assert!(
-        within_1px_pct >= 99.9,
-        "Expected >= 99.9% vertices within +-1 px, got {:.4}% (max_dx={}, max_dy={})",
-        within_1px_pct,
-        report.max_abs_dx,
-        report.max_abs_dy
-    );
-    assert!(
-        report.max_abs_dx <= 1 && report.max_abs_dy <= 1,
-        "Expected max coord diff <= 1 px, got dx={}, dy={}",
-        report.max_abs_dx,
-        report.max_abs_dy
-    );
+    assert!(within_1px_pct >= 99.9, "Expected >= 99.9% vertices within +-1 px, got {:.4}% (max_dx={}, max_dy={})", within_1px_pct, report.max_abs_dx, report.max_abs_dy);
+    assert!(report.max_abs_dx <= 1 && report.max_abs_dy <= 1, "Expected max coord diff <= 1 px, got dx={}, dy={}", report.max_abs_dx, report.max_abs_dy);
 }

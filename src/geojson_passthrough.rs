@@ -74,36 +74,14 @@ pub struct Options<'a> {
     pub equaltiles: &'static cosmotiler::core::equaltiles::Spec,
 }
 
-pub fn run(
-    input: &Path,
-    output: &Path,
-    cache: &Path,
-    projection: &dyn TileProjection,
-    mut spill: Spill,
-    options: Options<'_>,
-) -> Result<()> {
-    ensure!(
-        matches!(
-            input.extension().and_then(|ext| ext.to_str()),
-            Some("geojsonl" | "ndjson")
-        ),
-        "--geojson-passthrough currently accepts .geojsonl or .ndjson"
-    );
+pub fn run(input: &Path, output: &Path, cache: &Path, projection: &dyn TileProjection, mut spill: Spill, options: Options<'_>) -> Result<()> {
+    ensure!(matches!(input.extension().and_then(|ext| ext.to_str()), Some("geojsonl" | "ndjson")), "--geojson-passthrough currently accepts .geojsonl or .ndjson");
     // One .equat file replaces an older one, as with the schemas; a bundle needs a new directory.
     let equat = output.extension().is_some_and(|ext| ext == "equat");
-    ensure!(
-        equat || !output.try_exists()?,
-        "output already exists: {}",
-        output.display()
-    );
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    ensure!(equat || !output.try_exists()?, "output already exists: {}", output.display());
+    let parent = output.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let staging = tempfile::Builder::new()
-        .prefix(".geojson-")
-        .tempdir_in(parent)?;
+    let staging = tempfile::Builder::new().prefix(".geojson-").tempdir_in(parent)?;
     // The temporary directory is its owner's alone: the bundle is one inside it, with the
     // permissions of any other directory.
     let bundle_dir = staging.path().join("bundle");
@@ -124,10 +102,7 @@ pub fn run(
         }
         let mut add = || -> Result<()> {
             let feature: Value = serde_json::from_str(line)?;
-            ensure!(
-                feature.get("type").and_then(Value::as_str) == Some("Feature"),
-                "expected a GeoJSON Feature"
-            );
+            ensure!(feature.get("type").and_then(Value::as_str) == Some("Feature"), "expected a GeoJSON Feature");
             let empty = serde_json::Map::new();
             let props = match feature.get("properties") {
                 None | Some(Value::Null) => &empty,
@@ -137,10 +112,7 @@ pub fn run(
             let named = ["min_order", "max_order"].iter().any(|k| props.get(*k).is_some_and(|v| !v.is_null()));
             let requested_min = order(props.get("min_order"), "min_order", 0)?;
             let requested_max = order(props.get("max_order"), "max_order", 24)?;
-            ensure!(
-                requested_min <= requested_max,
-                "min_order exceeds max_order"
-            );
+            ensure!(requested_min <= requested_max, "min_order exceeds max_order");
             let min = requested_min.max(*options.orders.start());
             let max = requested_max.min(*options.orders.end());
             if min > max {
@@ -165,27 +137,13 @@ pub fn run(
             let values = props
                 .iter()
                 .filter(|(_, value)| !value.is_null())
-                .map(|(name, value)| {
-                    Ok((
-                        property_names.id(name),
-                        scalar(value).with_context(|| format!("property {name:?}"))?,
-                    ))
-                })
+                .map(|(name, value)| Ok((property_names.id(name), scalar(value).with_context(|| format!("property {name:?}"))?)))
                 .collect::<Result<Attributes>>()?;
-            let geoms = feature
-                .get("geometry")
-                .map(geojson::parse_geometry)
-                .unwrap_or_default();
+            let geoms = feature.get("geometry").map(geojson::parse_geometry).unwrap_or_default();
             ensure!(!geoms.is_empty(), "missing or unsupported geometry");
             fractions.extend(values.iter().filter(|(_, v)| matches!(v, Scalar::Float(_))).map(|(key, _)| (layer, *key)));
             let id = attributes.append(&values)?;
-            let class = Class {
-                layer,
-                props: Props::new(),
-                min,
-                max,
-                min_px: None,
-            };
+            let class = Class { layer, props: Props::new(), min, max, min_px: None };
             let parts = geoms.into_iter().map(|geom| Feature { class: class.clone(), geom }).collect();
             batch.push(Record { id, named, parts });
             Ok(())
@@ -200,22 +158,14 @@ pub fn run(
     drop(property_names.lookup);
 
     let names = layers.iter().map(String::as_str).collect::<Vec<_>>();
-    let spec = BundleSpec::vector_mlt_layers(
-        *options.orders.start(),
-        *options.orders.end(),
-        options.attribution,
-        &names,
-    )
-    .with_order_step(options.order_step)
-    .with_projection(projection)
-    .with_equaltiles(options.equaltiles);
+    let spec = BundleSpec::vector_mlt_layers(*options.orders.start(), *options.orders.end(), options.attribution, &names)
+        .with_order_step(options.order_step)
+        .with_projection(projection)
+        .with_equaltiles(options.equaltiles);
     let mut writer = FaceWriters::with_spec(&bundle_dir, cache, spec.clone())?;
     for bucket in spill.finish()?.iter() {
         let pieces = bucket.read()?;
-        let mut ids = pieces
-            .iter()
-            .map(|(_, feature)| feature.props)
-            .collect::<Vec<_>>();
+        let mut ids = pieces.iter().map(|(_, feature)| feature.props).collect::<Vec<_>>();
         ids.sort_unstable();
         ids.dedup();
         let mut bucket_attributes = Vec::with_capacity(ids.len());
@@ -224,9 +174,7 @@ pub fn run(
         }
         let mut tiles = BTreeMap::new();
         for (key, mut feature) in pieces {
-            feature.props = ids
-                .binary_search(&feature.props)
-                .expect("bucket property ID") as u32;
+            feature.props = ids.binary_search(&feature.props).expect("bucket property ID") as u32;
             tiles.entry(key).or_insert_with(Vec::new).push(feature);
         }
         let tiles = tiles.into_iter().collect::<Vec<_>>();
@@ -234,15 +182,8 @@ pub fn run(
             let encoded = group
                 .par_iter()
                 .map(|&((order, face, ix, iy), ref features)| {
-                    let bytes = encode_tile(
-                        features,
-                        &bucket_attributes,
-                        &property_names.by_id,
-                        &layers,
-                        &fractions,
-                        options.profile,
-                    )
-                    .with_context(|| format!("face {face}, order {order}, cell {ix}/{iy}"))?;
+                    let bytes = encode_tile(features, &bucket_attributes, &property_names.by_id, &layers, &fractions, options.profile)
+                        .with_context(|| format!("face {face}, order {order}, cell {ix}/{iy}"))?;
                     bundle::gzip(&bytes)
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -257,33 +198,17 @@ pub fn run(
         return Ok(());
     }
     bundle::write_index_with_spec(&bundle_dir, &writer.finish()?, &spec, &source)?;
-    ensure!(
-        !output.try_exists()?,
-        "output already exists: {}",
-        output.display()
-    );
+    ensure!(!output.try_exists()?, "output already exists: {}", output.display());
     std::fs::rename(&bundle_dir, output)?;
     Ok(())
 }
 
 fn source_name(input: &Path) -> String {
-    input
-        .file_name()
-        .unwrap_or(input.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+    input.file_name().unwrap_or(input.as_os_str()).to_string_lossy().into_owned()
 }
 
-fn flush_batch(
-    projection: &dyn TileProjection,
-    batch: &mut Vec<Record>,
-    orders: &RangeInclusive<u8>,
-    spill: &mut Spill,
-) -> Result<()> {
-    let blocks = batch
-        .par_chunks(64)
-        .map(|records| records.iter().flat_map(|r| pieces_of(projection, r, orders)).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
+fn flush_batch(projection: &dyn TileProjection, batch: &mut Vec<Record>, orders: &RangeInclusive<u8>, spill: &mut Spill) -> Result<()> {
+    let blocks = batch.par_chunks(64).map(|records| records.iter().flat_map(|r| pieces_of(projection, r, orders)).collect::<Vec<_>>()).collect::<Vec<_>>();
     for block in blocks {
         spill.add(block)?;
     }
@@ -353,11 +278,7 @@ fn mark(f: &FaceFeature, k: u8) -> Option<Piece> {
 fn order(value: Option<&Value>, name: &str, default: u8) -> Result<u8> {
     match value {
         None | Some(Value::Null) => Ok(default),
-        Some(value) => value
-            .as_u64()
-            .filter(|&order| order <= 24)
-            .map(|order| order as u8)
-            .with_context(|| format!("{name} must be an integer in 0..=24")),
+        Some(value) => value.as_u64().filter(|&order| order <= 24).map(|order| order as u8).with_context(|| format!("{name} must be an integer in 0..=24")),
     }
 }
 

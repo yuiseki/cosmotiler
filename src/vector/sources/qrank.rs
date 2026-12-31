@@ -46,10 +46,18 @@ fn parse_chunk(chunk: &[u8], min: u64, base_line: usize) -> Result<Vec<(u64, u64
         let q_num = q.strip_prefix(b"Q").unwrap_or(q);
         let mut r = &line[comma + 1..];
         while let Some(&first) = r.first() {
-            if first.is_ascii_whitespace() { r = &r[1..]; } else { break; }
+            if first.is_ascii_whitespace() {
+                r = &r[1..];
+            } else {
+                break;
+            }
         }
         while let Some(&last) = r.last() {
-            if last.is_ascii_whitespace() { r = &r[..r.len() - 1]; } else { break; }
+            if last.is_ascii_whitespace() {
+                r = &r[..r.len() - 1];
+            } else {
+                break;
+            }
         }
         let Some(rank) = parse_u64_ascii(r) else {
             let s = std::str::from_utf8(line).unwrap_or("");
@@ -99,10 +107,7 @@ impl QRank {
                 ranges.push((start, end));
                 start = end;
             }
-            let parts: Vec<Vec<(u64, u64)>> = ranges
-                .into_par_iter()
-                .map(|(a, b)| parse_chunk(&body[a..b], min, 1))
-                .collect::<Result<_>>()?;
+            let parts: Vec<Vec<(u64, u64)>> = ranges.into_par_iter().map(|(a, b)| parse_chunk(&body[a..b], min, 1)).collect::<Result<_>>()?;
             let total: usize = parts.iter().map(Vec::len).sum();
             let mut all = Vec::with_capacity(total);
             for p in parts {

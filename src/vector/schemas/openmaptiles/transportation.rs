@@ -5,10 +5,10 @@
 //! here: the British and Irish networks Planetiler infers from `ref` inside those countries, the
 //! promotion of short trunk segments to zoom 5, and the merging of lines below zoom 14.
 
+use super::natural_earth::Index;
 use super::util::{brunnel, truthy, v};
 use super::{Geom, L_TRANSPORTATION};
 use crate::vector::props::Props;
-use super::natural_earth::Index;
 use crate::vector::schema::{Class, Draw, Made, Member, Shape};
 
 /// A route relation as Planetiler reads it.
@@ -115,7 +115,8 @@ pub fn routes<'a>(t: &[(&'a str, &'a str)], rels: &[Member<'a>], at: Option<[f64
     }
     if let (Some(r), Some(at)) = (v(t, "ref"), at) {
         let hw = v(t, "highway");
-        let mut add = |r: &'a str, ty: Option<&str>, network: Option<&'static str>| out.push(Route { network_type: ty.map(nt), network, r#ref: r, name: None, colour: None, rank: -1 });
+        let mut add =
+            |r: &'a str, ty: Option<&str>, network: Option<&'static str>| out.push(Route { network_type: ty.map(nt), network, r#ref: r, name: None, colour: None, rank: -1 });
         if let Some(m) = ref_prefix(r, b"ABM", |c| c.is_ascii_digit() || matches!(c, b'A' | b'B' | b'M' | b'(' | b')'))
             && Index::in_region(&ne.gb, at)
         {
@@ -137,7 +138,9 @@ pub fn routes<'a>(t: &[(&'a str, &'a str)], rels: &[Member<'a>], at: Option<[f64
         }
     }
     out.sort_by(|a, b| {
-        let k = |r: &Route<'a>| -> (i32, &'a str, usize, &'a str) { (r.network_type.map_or(u8::MAX as i32 + 1, |n| n as i32), r.network.unwrap_or(""), r.r#ref.encode_utf16().count(), r.r#ref) };
+        let k = |r: &Route<'a>| -> (i32, &'a str, usize, &'a str) {
+            (r.network_type.map_or(u8::MAX as i32 + 1, |n| n as i32), r.network.unwrap_or(""), r.r#ref.encode_utf16().count(), r.r#ref)
+        };
         k(a).cmp(&k(b))
     });
     out
@@ -209,9 +212,29 @@ fn service(s: Option<&str>) -> Option<&'static str> {
 
 fn surface(s: Option<&str>) -> Option<&'static str> {
     const UNPAVED: [&str; 20] = [
-        "unpaved", "compacted", "dirt", "earth", "fine_gravel", "grass", "grass_paver", "gravel", "gravel_turf", "ground", "ice", "mud", "pebblestone", "salt", "sand", "snow", "woodchips", "rock", "clay", "laterite",
+        "unpaved",
+        "compacted",
+        "dirt",
+        "earth",
+        "fine_gravel",
+        "grass",
+        "grass_paver",
+        "gravel",
+        "gravel_turf",
+        "ground",
+        "ice",
+        "mud",
+        "pebblestone",
+        "salt",
+        "sand",
+        "snow",
+        "woodchips",
+        "rock",
+        "clay",
+        "laterite",
     ];
-    const PAVED: [&str; 12] = ["paved", "asphalt", "cobblestone", "concrete", "concrete:lanes", "concrete:plates", "metal", "paving_stones", "sett", "unhewn_cobblestone", "wood", "grade1"];
+    const PAVED: [&str; 12] =
+        ["paved", "asphalt", "cobblestone", "concrete", "concrete:lanes", "concrete:plates", "metal", "paving_stones", "sett", "unhewn_cobblestone", "wood", "grade1"];
     let s = s?;
     if PAVED.contains(&s) {
         Some("paved")
@@ -299,7 +322,13 @@ pub fn min_zoom(t: &[(&str, &str)], class: &str, routes: &[Route<'_>]) -> Option
             }),
             "trunk" => {
                 let z5 = hw == Some("trunk") && networks().any(|n| Z5_TRUNK_NETWORKS.contains(&n));
-                if z5 && with_network_for_z4() { min_zoom_for_class("motorway") } else if z5 { Some(5) } else { min_zoom_for_class("trunk") }
+                if z5 && with_network_for_z4() {
+                    min_zoom_for_class("motorway")
+                } else if z5 {
+                    Some(5)
+                } else {
+                    min_zoom_for_class("trunk")
+                }
             }
             "motorway" => {
                 if networks().next().is_none() || with_network_for_z4() {
@@ -477,7 +506,33 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>
             let highway = matches!(
                 v(t, "highway"),
                 Some(
-                    "motorway" | "motorway_link" | "trunk" | "trunk_link" | "primary" | "primary_link" | "secondary" | "secondary_link" | "tertiary" | "tertiary_link" | "unclassified" | "residential" | "living_street" | "road" | "pedestrian" | "path" | "footway" | "cycleway" | "steps" | "bridleway" | "corridor" | "service" | "track" | "raceway" | "busway" | "bus_guideway" | "construction"
+                    "motorway"
+                        | "motorway_link"
+                        | "trunk"
+                        | "trunk_link"
+                        | "primary"
+                        | "primary_link"
+                        | "secondary"
+                        | "secondary_link"
+                        | "tertiary"
+                        | "tertiary_link"
+                        | "unclassified"
+                        | "residential"
+                        | "living_street"
+                        | "road"
+                        | "pedestrian"
+                        | "path"
+                        | "footway"
+                        | "cycleway"
+                        | "steps"
+                        | "bridleway"
+                        | "corridor"
+                        | "service"
+                        | "track"
+                        | "raceway"
+                        | "busway"
+                        | "bus_guideway"
+                        | "construction"
                 )
             ) || v(t, "public_transport") == Some("platform")
                 || v(t, "man_made") == Some("pier")
@@ -499,7 +554,9 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, rels: &[Member<'_>
         Geom::Polygon => {
             let hw = v(t, "highway");
             let man_made = v(t, "man_made");
-            let mapped = matches!(hw, Some("path" | "cycleway" | "bridleway" | "footway" | "corridor" | "pedestrian" | "steps")) || v(t, "public_transport") == Some("platform") || matches!(man_made, Some("bridge" | "pier"));
+            let mapped = matches!(hw, Some("path" | "cycleway" | "bridleway" | "footway" | "corridor" | "pedestrian" | "steps"))
+                || v(t, "public_transport") == Some("platform")
+                || matches!(man_made, Some("bridge" | "pier"));
             if !mapped {
                 return;
             }

@@ -38,9 +38,27 @@ fn small_polygons_and_holes_go() {
     for (hole, holes) in [(3.0, 1), (1.0, 0)] {
         let w = 4.0;
         let bars = vec![sq(0.0, 0.0, w), sq(w, 0.0, w)].into_iter().chain([
-            vec![vec![[0, (w * 16.0) as i32], [(w * 16.0) as i32, (w * 16.0) as i32], [(w * 16.0) as i32, ((w + hole) * 16.0) as i32], [0, ((w + hole) * 16.0) as i32], [0, (w * 16.0) as i32]]],
-            vec![vec![[((w + hole) * 16.0) as i32, (w * 16.0) as i32], [(2.0 * w * 16.0) as i32, (w * 16.0) as i32], [(2.0 * w * 16.0) as i32, ((w + hole) * 16.0) as i32], [((w + hole) * 16.0) as i32, ((w + hole) * 16.0) as i32], [((w + hole) * 16.0) as i32, (w * 16.0) as i32]]],
-            vec![vec![[0, ((w + hole) * 16.0) as i32], [(2.0 * w * 16.0) as i32, ((w + hole) * 16.0) as i32], [(2.0 * w * 16.0) as i32, ((2.0 * w + hole) * 16.0) as i32], [0, ((2.0 * w + hole) * 16.0) as i32], [0, ((w + hole) * 16.0) as i32]]],
+            vec![vec![
+                [0, (w * 16.0) as i32],
+                [(w * 16.0) as i32, (w * 16.0) as i32],
+                [(w * 16.0) as i32, ((w + hole) * 16.0) as i32],
+                [0, ((w + hole) * 16.0) as i32],
+                [0, (w * 16.0) as i32],
+            ]],
+            vec![vec![
+                [((w + hole) * 16.0) as i32, (w * 16.0) as i32],
+                [(2.0 * w * 16.0) as i32, (w * 16.0) as i32],
+                [(2.0 * w * 16.0) as i32, ((w + hole) * 16.0) as i32],
+                [((w + hole) * 16.0) as i32, ((w + hole) * 16.0) as i32],
+                [((w + hole) * 16.0) as i32, (w * 16.0) as i32],
+            ]],
+            vec![vec![
+                [0, ((w + hole) * 16.0) as i32],
+                [(2.0 * w * 16.0) as i32, ((w + hole) * 16.0) as i32],
+                [(2.0 * w * 16.0) as i32, ((2.0 * w + hole) * 16.0) as i32],
+                [0, ((2.0 * w + hole) * 16.0) as i32],
+                [0, ((w + hole) * 16.0) as i32],
+            ]],
         ]);
         let out = merge_nearby(bars.collect(), 3.125, 3.125, 0.5, 0.5);
         assert_eq!(out.len(), 1, "hole {hole}");

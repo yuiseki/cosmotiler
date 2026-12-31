@@ -21,11 +21,11 @@ use cosmotiler::raster::geotiff::{OverviewTarget, TiledGeoTiff, geotiff_dimensio
 use cosmotiler::raster::grid::{BoxedImageryMosaic, DemMosaic, DemSource, ImageryMosaic, ImagerySource, Resampling};
 use cosmotiler::raster::hpxd;
 use cosmotiler::raster::tiler::{RasterOptions, build_dem_with, build_hpxd, build_imagery_with};
+use cosmotiler::vector::geom::Rect;
 use cosmotiler::vector::props::Props;
 use cosmotiler::vector::schema::{self as schemas, Schema, TileProps};
-use cosmotiler::vector::spill::Spill;
-use cosmotiler::vector::geom::Rect;
 use cosmotiler::vector::sources::{geojson, osm, overture, overture_release};
+use cosmotiler::vector::spill::Spill;
 use cosmotiler::vector::tiler::{self, TileFeature, TileGeom};
 use rayon::prelude::*;
 
@@ -221,24 +221,74 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--min-order" | "--min-zoom" => { min = args.get(i + 1).context("--min-zoom N")?.parse()?; i += 1; }
-            "--max-order" | "--max-zoom" => { max = args.get(i + 1).context("--max-zoom N")?.parse()?; i += 1; }
-            "--order-step" => { order_step = args.get(i + 1).context("--order-step N")?.parse()?; i += 1; }
-            "--layer" => { layer_opt = Some(args.get(i + 1).context("--layer NAME")?.clone()); i += 1; }
-            "--kind" => { kind_opt = Some(args.get(i + 1).context("--kind NAME")?.clone()); i += 1; }
-            "--attribution" => { attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone()); i += 1; }
-            "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
-            "--profile" => { profile = true; }
-            "--join-features" => { join_features = true; }
-            "--natural-earth" => { natural_earth = Some(args.get(i + 1).context("--natural-earth DIR|FILE.gpkg|none")?.clone()); i += 1; }
-            "--landcover" => { landcover = Some(args.get(i + 1).context("--landcover FILE.gpkg|none")?.clone()); i += 1; }
-            "--water-polygons" => { water_polygons = Some(args.get(i + 1).context("--water-polygons FILE.parquet|none")?.clone()); i += 1; }
-            "--lake-centerlines" => { lake_centerlines = Some(args.get(i + 1).context("--lake-centerlines FILE.parquet|none")?.clone()); i += 1; }
-            "--bounds" => { bounds = Some(parse_bounds(args.get(i + 1).context("--bounds W,S,E,N")?)?); i += 1; }
-            "--download" => { download = true; }
-            "--sources" => { sources = Some(PathBuf::from(args.get(i + 1).context("--sources DIR")?)); i += 1; }
-            "--qrank" => { qrank = Some(args.get(i + 1).context("--qrank qrank.csv.gz|none")?.clone()); i += 1; }
-            "--geojson-passthrough" => { geojson_passthrough = true; }
+            "--min-order" | "--min-zoom" => {
+                min = args.get(i + 1).context("--min-zoom N")?.parse()?;
+                i += 1;
+            }
+            "--max-order" | "--max-zoom" => {
+                max = args.get(i + 1).context("--max-zoom N")?.parse()?;
+                i += 1;
+            }
+            "--order-step" => {
+                order_step = args.get(i + 1).context("--order-step N")?.parse()?;
+                i += 1;
+            }
+            "--layer" => {
+                layer_opt = Some(args.get(i + 1).context("--layer NAME")?.clone());
+                i += 1;
+            }
+            "--kind" => {
+                kind_opt = Some(args.get(i + 1).context("--kind NAME")?.clone());
+                i += 1;
+            }
+            "--attribution" => {
+                attribution_opt = Some(args.get(i + 1).context("--attribution TEXT")?.clone());
+                i += 1;
+            }
+            "--cache" => {
+                cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?);
+                i += 1;
+            }
+            "--profile" => {
+                profile = true;
+            }
+            "--join-features" => {
+                join_features = true;
+            }
+            "--natural-earth" => {
+                natural_earth = Some(args.get(i + 1).context("--natural-earth DIR|FILE.gpkg|none")?.clone());
+                i += 1;
+            }
+            "--landcover" => {
+                landcover = Some(args.get(i + 1).context("--landcover FILE.gpkg|none")?.clone());
+                i += 1;
+            }
+            "--water-polygons" => {
+                water_polygons = Some(args.get(i + 1).context("--water-polygons FILE.parquet|none")?.clone());
+                i += 1;
+            }
+            "--lake-centerlines" => {
+                lake_centerlines = Some(args.get(i + 1).context("--lake-centerlines FILE.parquet|none")?.clone());
+                i += 1;
+            }
+            "--bounds" => {
+                bounds = Some(parse_bounds(args.get(i + 1).context("--bounds W,S,E,N")?)?);
+                i += 1;
+            }
+            "--download" => {
+                download = true;
+            }
+            "--sources" => {
+                sources = Some(PathBuf::from(args.get(i + 1).context("--sources DIR")?));
+                i += 1;
+            }
+            "--qrank" => {
+                qrank = Some(args.get(i + 1).context("--qrank qrank.csv.gz|none")?.clone());
+                i += 1;
+            }
+            "--geojson-passthrough" => {
+                geojson_passthrough = true;
+            }
             "--schema" => {
                 let name = args.get(i + 1).context("--schema NAME")?;
                 let known = || schemas::all().iter().map(|s| s.name()).collect::<Vec<_>>().join(", ");
@@ -253,11 +303,26 @@ fn run_vector(args: &[String]) -> Result<()> {
                 };
                 i += 1;
             }
-            "--spill-memory" => { spill_memory = cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?; i += 1; }
-            "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
-            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
-            "--equaltiles-spec" => { eq_spec = parse_spec(args.get(i + 1).context("--equaltiles-spec latest|YYYY-MM-DD")?)?; i += 1; }
-            "--center" => { center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
+            "--spill-memory" => {
+                spill_memory = cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 40G)")?)?;
+                i += 1;
+            }
+            "--latitude" => {
+                latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone());
+                i += 1;
+            }
+            "--ellipsoid" => {
+                ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone());
+                i += 1;
+            }
+            "--equaltiles-spec" => {
+                eq_spec = parse_spec(args.get(i + 1).context("--equaltiles-spec latest|YYYY-MM-DD")?)?;
+                i += 1;
+            }
+            "--center" => {
+                center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?);
+                i += 1;
+            }
             "--projection" => {
                 mercator = match args.get(i + 1).context("--projection mercator|healpix")?.as_str() {
                     "healpix" | "equaltiles" => false,
@@ -272,7 +337,9 @@ fn run_vector(args: &[String]) -> Result<()> {
         i += 1;
     }
     let [input, out] = pos.as_slice() else {
-        bail!("usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--order-step 1] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--join-features] [--profile]")
+        bail!(
+            "usage: cosmotiler [vector] <in.osm.pbf|in.geojson|in.geojsonl|overture_dir|overture:RELEASE> <out.pmtiles|out.equat|out_dir> [--schema shortbread|openmaptiles|protomaps|equaltiles|overture] [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--min-zoom 4] [--max-zoom 14 (up to 16)] [--order-step 1] [--layer LAYER] [--kind KIND] [--geojson-passthrough] [--attribution TEXT] [--cache DIR] [--natural-earth DIR|FILE.gpkg[.zip]|none] [--landcover FILE.gpkg|none] [--qrank qrank.csv.gz|none] [--bounds W,S,E,N] [--water-polygons water_polygons.parquet|none] [--lake-centerlines lake_centerline.parquet|none] [--download] [--sources DIR] [--spill-memory SIZE] [--mlt-profile fast|web] [--join-features] [--profile]"
+        )
     };
     if max > MAX_VECTOR_ZOOM {
         bail!("--max-zoom {max}: vector tiles go up to zoom {MAX_VECTOR_ZOOM}");
@@ -384,7 +451,11 @@ fn run_vector(args: &[String]) -> Result<()> {
     let mut spill = if spill_memory > 0 { Spill::in_memory(&cache, spill_memory)? } else { Spill::create(&cache)? }.with_order_step(min, order_step);
     if geojson_passthrough {
         return geojson_passthrough::run(
-            &input, &out, &cache, proj, spill,
+            &input,
+            &out,
+            &cache,
+            proj,
+            spill,
             geojson_passthrough::Options {
                 orders: min..=max,
                 order_step,
@@ -402,9 +473,8 @@ fn run_vector(args: &[String]) -> Result<()> {
     let props = if is_geojson {
         let mut opts = geojson::Options::for_schema(schema);
         if let Some(name) = layer_opt.as_deref() {
-            opts.layer = geojson::layer_id(schema.layers(), name).with_context(|| {
-                format!("unknown --layer {name:?} in the {} schema (expected one of: {})", schema.name(), schema.layers().join(", "))
-            })?;
+            opts.layer = geojson::layer_id(schema.layers(), name)
+                .with_context(|| format!("unknown --layer {name:?} in the {} schema (expected one of: {})", schema.name(), schema.layers().join(", ")))?;
         }
         opts.kind = kind_opt;
         let t_read = Instant::now();
@@ -412,7 +482,13 @@ fn run_vector(args: &[String]) -> Result<()> {
         d_read = t_read.elapsed();
         eprintln!(
             "read and cut (geojson): {} features ({} skipped) -> {} pieces ({} MB spilled), {} property sets ({} polygons cut at face edges) in {:.2?}",
-            st.features_in, st.skipped, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed()
+            st.features_in,
+            st.skipped,
+            spill.pieces,
+            spill.bytes >> 20,
+            st.features,
+            st.across_faces,
+            t.elapsed()
         );
         props
     } else if is_overture {
@@ -425,7 +501,14 @@ fn run_vector(args: &[String]) -> Result<()> {
         d_read = t_read.elapsed();
         eprintln!(
             "read and cut (Overture Maps): {} files, {} rows -> {} pieces ({} MB spilled), {} property sets ({} polygons cut at face edges) in {:.2?} {}",
-            st.files, st.rows, spill.pieces, spill.bytes >> 20, st.features, st.across_faces, t.elapsed(), cosmotiler::mem()
+            st.files,
+            st.rows,
+            spill.pieces,
+            spill.bytes >> 20,
+            st.features,
+            st.across_faces,
+            t.elapsed(),
+            cosmotiler::mem()
         );
         props
     } else {
@@ -440,7 +523,10 @@ fn run_vector(args: &[String]) -> Result<()> {
                 let mut ne = read_natural_earth(schema, natural_earth.as_deref(), &cache, within)?;
                 match (schema.reads_landcover(), landcover.as_deref()) {
                     (false, _) | (true, Some("none")) => {}
-                    (true, None) => bail!("the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, --landcover none to go without, or --download to fetch it", schema.name()),
+                    (true, None) => bail!(
+                        "the {} schema draws land cover at low zooms: give --landcover daylight-landcover.gpkg, --landcover none to go without, or --download to fetch it",
+                        schema.name()
+                    ),
                     (true, Some(path)) => {
                         let t_lc = Instant::now();
                         let (fs, records) = cosmotiler::natural_earth::read_landcover(schema, std::path::Path::new(path), within)?;
@@ -463,7 +549,11 @@ fn run_vector(args: &[String]) -> Result<()> {
                 let (lines, st) = cosmotiler::lake_centerlines::read(std::path::Path::new(path), within)?;
                 eprintln!(
                     "lake centerlines: {} of {} row groups read, {} rows -> {} waters in {:.2?}",
-                    st.row_groups_read, st.row_groups, st.rows_read, lines.len(), t_cl.elapsed()
+                    st.row_groups_read,
+                    st.row_groups,
+                    st.rows_read,
+                    lines.len(),
+                    t_cl.elapsed()
                 );
                 schema.keep_lake_centerlines(lines);
             }
@@ -481,7 +571,11 @@ fn run_vector(args: &[String]) -> Result<()> {
                 let (polys, st) = cosmotiler::water_polygons::read(std::path::Path::new(path), read_in)?;
                 eprintln!(
                     "water polygons: {} of {} row groups read, {} rows -> {} polygons in {:.2?}",
-                    st.row_groups_read, st.row_groups, st.rows_read, polys.len(), t_wp.elapsed()
+                    st.row_groups_read,
+                    st.row_groups,
+                    st.rows_read,
+                    polys.len(),
+                    t_wp.elapsed()
                 );
                 Some(polys)
             }
@@ -490,7 +584,17 @@ fn run_vector(args: &[String]) -> Result<()> {
         d_read = t_read.elapsed();
         eprintln!(
             "read and cut: {} nodes, {} ways, {} relations -> {} pieces ({} MB spilled), {} property sets ({} relations not closed, {} ways missing nodes, {} coastline ways, {} polygons cut at face edges) in {:.2?}",
-            st.nodes, st.ways, st.relations, spill.pieces, spill.bytes >> 20, st.features, st.broken_relations, st.missing_nodes, st.coastlines, st.across_faces, t.elapsed()
+            st.nodes,
+            st.ways,
+            st.relations,
+            spill.pieces,
+            spill.bytes >> 20,
+            st.features,
+            st.broken_relations,
+            st.missing_nodes,
+            st.coastlines,
+            st.across_faces,
+            t.elapsed()
         );
         if st.coast_ends_inside > 0 {
             eprintln!(
@@ -506,13 +610,7 @@ fn run_vector(args: &[String]) -> Result<()> {
     let buckets = spill.finish()?;
     let d_spill_finish = t_sf.elapsed();
     let biggest = buckets.iter().map(|b| b.bytes()).max().unwrap_or(0);
-    eprintln!(
-        "{} buckets, the largest {} MB, {} MB in memory {}",
-        buckets.len(),
-        biggest >> 20,
-        buckets.in_memory() >> 20,
-        cosmotiler::mem()
-    );
+    eprintln!("{} buckets, the largest {} MB, {} MB in memory {}", buckets.len(), biggest >> 20, buckets.in_memory() >> 20, cosmotiler::mem());
 
     // A few buckets at a time: grouped, merged, encoded and compressed in parallel, then written.
     let t = Instant::now();
@@ -536,14 +634,8 @@ fn run_vector(args: &[String]) -> Result<()> {
         bundle::FaceWriters::with_spec(&out, &cache, spec)?
     };
     let d_writers_create = t.elapsed();
-    let (ns_bread, ns_group, ns_tile_post, ns_encode, ns_gzip, ns_send) = (
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-    );
+    let (ns_bread, ns_group, ns_tile_post, ns_encode, ns_gzip, ns_send) =
+        (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let tile_cache_hits = AtomicU64::new(0);
     let mut list: Vec<_> = buckets.iter().collect();
     // Biggest first, so that the last buckets to finish are small ones.
@@ -577,49 +669,78 @@ fn run_vector(args: &[String]) -> Result<()> {
         // thread count so concurrent smaller buckets stay within ~128 MB raw (~0.6-1 GB expanded).
         let big_threshold = ((128usize << 20) / rayon::current_num_threads().max(1)).clamp(8 << 20, 32 << 20) as u64;
         let (big, small): (Vec<_>, Vec<_>) = list.iter().copied().partition(|b| b.bytes() >= big_threshold);
-        let process_run = |tx: &std::sync::mpsc::SyncSender<_>, raw: Vec<tiler::Piece>, same: &HashMap<tiler::TileKey, Vec<tiler::TileKey>>, sorted: bool, par_tiles: bool| -> Result<()> {
-            let t1 = Instant::now();
-            let (mut tiles, tprops) = tiler::group_vec_with_order(raw, &props, Some(schema), sorted, par_tiles);
-            ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            if par_tiles && tiles.len() > 1 {
-                tiles.sort_unstable_by_key(|(_, fs)| std::cmp::Reverse(fs.len()));
-            }
-            let encode_tile = |(key, mut fs): (tiler::TileKey, Vec<tiler::TileFeature>)| -> Result<_> {
-                let tp0 = Instant::now();
-                // The schema's work across the features of the tile.
-                let mut tile_props = TileProps::new(&tprops);
-                fs = schema.tile(key.0, max, fs, &mut tile_props);
-                if join_features {
-                    fs = tiler::merge(fs);
+        let process_run =
+            |tx: &std::sync::mpsc::SyncSender<_>, raw: Vec<tiler::Piece>, same: &HashMap<tiler::TileKey, Vec<tiler::TileKey>>, sorted: bool, par_tiles: bool| -> Result<()> {
+                let t1 = Instant::now();
+                let (mut tiles, tprops) = tiler::group_vec_with_order(raw, &props, Some(schema), sorted, par_tiles);
+                ns_group.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                if par_tiles && tiles.len() > 1 {
+                    tiles.sort_unstable_by_key(|(_, fs)| std::cmp::Reverse(fs.len()));
                 }
-                fs = cosmotiler::vector::validity::repair(fs);
-                let count = fs.len();
-                let key = if mercator {
-                    let (z, x, y) = tiler::to_xyz(key, &mut fs);
-                    (z, 0, x, y)
-                } else {
-                    key
-                };
-                let tid = bundle::FaceWriters::tile_id(key.0, key.2, key.3)?;
-                ns_tile_post.fetch_add(tp0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                // Ultra-fast path for single full-tile squares (ocean, land, forest, water).
-                if fs.len() == 1 {
-                    if let Some(wk) = is_full_square(&fs[0].geom) {
-                        let layer = fs[0].layer;
-                        let p = tile_props.get(fs[0].props);
-                        if let Some(hit) = TLS_FULL_SQUARES.with(|c| {
-                            let mut state = c.borrow_mut();
-                            if let Some((ml, mw, ref mp, ref marc)) = state.0 {
-                                if ml == layer && mw == wk && mp == p {
-                                    return Some(Arc::clone(marc));
+                let encode_tile = |(key, mut fs): (tiler::TileKey, Vec<tiler::TileFeature>)| -> Result<_> {
+                    let tp0 = Instant::now();
+                    // The schema's work across the features of the tile.
+                    let mut tile_props = TileProps::new(&tprops);
+                    fs = schema.tile(key.0, max, fs, &mut tile_props);
+                    if join_features {
+                        fs = tiler::merge(fs);
+                    }
+                    fs = cosmotiler::vector::validity::repair(fs);
+                    let count = fs.len();
+                    let key = if mercator {
+                        let (z, x, y) = tiler::to_xyz(key, &mut fs);
+                        (z, 0, x, y)
+                    } else {
+                        key
+                    };
+                    let tid = bundle::FaceWriters::tile_id(key.0, key.2, key.3)?;
+                    ns_tile_post.fetch_add(tp0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    // Ultra-fast path for single full-tile squares (ocean, land, forest, water).
+                    if fs.len() == 1 {
+                        if let Some(wk) = is_full_square(&fs[0].geom) {
+                            let layer = fs[0].layer;
+                            let p = tile_props.get(fs[0].props);
+                            if let Some(hit) = TLS_FULL_SQUARES.with(|c| {
+                                let mut state = c.borrow_mut();
+                                if let Some((ml, mw, ref mp, ref marc)) = state.0 {
+                                    if ml == layer && mw == wk && mp == p {
+                                        return Some(Arc::clone(marc));
+                                    }
                                 }
+                                let found = state.1.get(&(layer, wk, p.clone())).cloned();
+                                if let Some(ref arc) = found {
+                                    state.0 = Some((layer, wk, p.clone(), Arc::clone(arc)));
+                                }
+                                found
+                            }) {
+                                tile_cache_hits.fetch_add(1, Ordering::Relaxed);
+                                return Ok(((tid, key, TileBytes::Shared(hit)), count));
                             }
-                            let found = state.1.get(&(layer, wk, p.clone())).cloned();
-                            if let Some(ref arc) = found {
-                                state.0 = Some((layer, wk, p.clone(), Arc::clone(arc)));
-                            }
-                            found
-                        }) {
+                            let t2 = Instant::now();
+                            let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
+                            ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            let t3 = Instant::now();
+                            let gz = bundle::gzip(&mlt)?;
+                            ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            let cached = TLS_FULL_SQUARES.with(|c| {
+                                let mut state = c.borrow_mut();
+                                if state.1.len() < SIMPLE_TILE_CACHE_MAX {
+                                    let arc: Arc<[u8]> = Arc::from(gz.as_slice());
+                                    state.0 = Some((layer, wk, p.clone(), Arc::clone(&arc)));
+                                    state.1.insert((layer, wk, p.clone()), Arc::clone(&arc));
+                                    Some(arc)
+                                } else {
+                                    None
+                                }
+                            });
+                            return match cached {
+                                Some(arc) => Ok(((tid, key, TileBytes::Shared(arc)), count)),
+                                None => Ok(((tid, key, TileBytes::Owned(gz)), count)),
+                            };
+                        }
+                    }
+                    if let Some(skey) = simple_tile_key(&fs, &tile_props) {
+                        if let Some(hit) = TLS_SIMPLE_TILES.with(|c| c.borrow().get(&skey).cloned()) {
                             tile_cache_hits.fetch_add(1, Ordering::Relaxed);
                             return Ok(((tid, key, TileBytes::Shared(hit)), count));
                         }
@@ -629,12 +750,11 @@ fn run_vector(args: &[String]) -> Result<()> {
                         let t3 = Instant::now();
                         let gz = bundle::gzip(&mlt)?;
                         ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                        let cached = TLS_FULL_SQUARES.with(|c| {
-                            let mut state = c.borrow_mut();
-                            if state.1.len() < SIMPLE_TILE_CACHE_MAX {
+                        let cached = TLS_SIMPLE_TILES.with(|c| {
+                            let mut map = c.borrow_mut();
+                            if map.len() < SIMPLE_TILE_CACHE_MAX {
                                 let arc: Arc<[u8]> = Arc::from(gz.as_slice());
-                                state.0 = Some((layer, wk, p.clone(), Arc::clone(&arc)));
-                                state.1.insert((layer, wk, p.clone()), Arc::clone(&arc));
+                                map.insert(skey, Arc::clone(&arc));
                                 Some(arc)
                             } else {
                                 None
@@ -645,62 +765,32 @@ fn run_vector(args: &[String]) -> Result<()> {
                             None => Ok(((tid, key, TileBytes::Owned(gz)), count)),
                         };
                     }
-                }
-                if let Some(skey) = simple_tile_key(&fs, &tile_props) {
-                    if let Some(hit) = TLS_SIMPLE_TILES.with(|c| c.borrow().get(&skey).cloned()) {
-                        tile_cache_hits.fetch_add(1, Ordering::Relaxed);
-                        return Ok(((tid, key, TileBytes::Shared(hit)), count));
-                    }
                     let t2 = Instant::now();
                     let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
                     ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let t3 = Instant::now();
                     let gz = bundle::gzip(&mlt)?;
                     ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    let cached = TLS_SIMPLE_TILES.with(|c| {
-                        let mut map = c.borrow_mut();
-                        if map.len() < SIMPLE_TILE_CACHE_MAX {
-                            let arc: Arc<[u8]> = Arc::from(gz.as_slice());
-                            map.insert(skey, Arc::clone(&arc));
-                            Some(arc)
-                        } else {
-                            None
-                        }
-                    });
-                    return match cached {
-                        Some(arc) => Ok(((tid, key, TileBytes::Shared(arc)), count)),
-                        None => Ok(((tid, key, TileBytes::Owned(gz)), count)),
-                    };
-                }
-                let t2 = Instant::now();
-                let mlt = tiler::encode_layers(&fs, &tile_props, mlt_profile, schema.layers())?;
-                ns_encode.fetch_add(t2.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                let t3 = Instant::now();
-                let gz = bundle::gzip(&mlt)?;
-                ns_gzip.fetch_add(t3.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                Ok(((tid, key, TileBytes::Owned(gz)), count))
+                    Ok(((tid, key, TileBytes::Owned(gz)), count))
+                };
+                let make_tile = |tile: (tiler::TileKey, Vec<tiler::TileFeature>)| -> Result<(MadeTile, usize)> {
+                    let like = same.get(&tile.0).map_or(&[][..], Vec::as_slice);
+                    let ((id, key, data), count) = encode_tile(tile)?;
+                    let row = |z: u8, iy: u32| if mercator { (1u32 << z) - 1 - iy } else { iy };
+                    let same = like.iter().map(|&(z, _, ix, iy)| bundle::FaceWriters::tile_id(z, ix, row(z, iy))).collect::<Result<Vec<_>>>()?;
+                    tile_cache_hits.fetch_add(same.len() as u64, Ordering::Relaxed);
+                    let count = count * (1 + same.len());
+                    Ok((MadeTile { id, key, data, same }, count))
+                };
+                let enc =
+                    if par_tiles { tiles.into_par_iter().map(make_tile).collect::<Result<Vec<_>>>()? } else { tiles.into_iter().map(make_tile).collect::<Result<Vec<_>>>()? };
+                let n: usize = enc.iter().map(|(_, c)| *c).sum();
+                let enc: Vec<_> = enc.into_iter().map(|(t, _)| t).collect();
+                let ts0 = Instant::now();
+                tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))?;
+                ns_send.fetch_add(ts0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                Ok(())
             };
-            let make_tile = |tile: (tiler::TileKey, Vec<tiler::TileFeature>)| -> Result<(MadeTile, usize)> {
-                let like = same.get(&tile.0).map_or(&[][..], Vec::as_slice);
-                let ((id, key, data), count) = encode_tile(tile)?;
-                let row = |z: u8, iy: u32| if mercator { (1u32 << z) - 1 - iy } else { iy };
-                let same = like.iter().map(|&(z, _, ix, iy)| bundle::FaceWriters::tile_id(z, ix, row(z, iy))).collect::<Result<Vec<_>>>()?;
-                tile_cache_hits.fetch_add(same.len() as u64, Ordering::Relaxed);
-                let count = count * (1 + same.len());
-                Ok((MadeTile { id, key, data, same }, count))
-            };
-            let enc = if par_tiles {
-                tiles.into_par_iter().map(make_tile).collect::<Result<Vec<_>>>()?
-            } else {
-                tiles.into_iter().map(make_tile).collect::<Result<Vec<_>>>()?
-            };
-            let n: usize = enc.iter().map(|(_, c)| *c).sum();
-            let enc: Vec<_> = enc.into_iter().map(|(t, _)| t).collect();
-            let ts0 = Instant::now();
-            tx.send((enc, n)).map_err(|_| anyhow::anyhow!("the tile writer stopped"))?;
-            ns_send.fetch_add(ts0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            Ok(())
-        };
         // The features of Overture Maps have long properties, each its own: those of a dense bucket
         // would take many gigabytes at a time. Split into exact RUN-sized batches (preserving exact
         // per-run property ID ordering) and schedule all runs in parallel (heaviest first) so all
@@ -811,17 +901,15 @@ fn run_vector(args: &[String]) -> Result<()> {
         (summary, bytes)
     };
     let d_writers_finish = t_wf.elapsed();
-    eprintln!(
-        "group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}",
-        n_buckets,
-        tiles,
-        features,
-        output_bytes,
-        t.elapsed()
-    );
+    eprintln!("group, encode, write: {} buckets, {} tiles, {} features, {} bytes in {:.2?}", n_buckets, tiles, features, output_bytes, t.elapsed());
     let t_wi = Instant::now();
     if !mercator && !equat {
-        bundle::write_index_with_spec(&out, &summary, &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()).with_order_step(order_step).with_projection(proj).with_equaltiles(eq_spec), &source)?;
+        bundle::write_index_with_spec(
+            &out,
+            &summary,
+            &bundle::BundleSpec::vector_mlt_layers(min, max, attribution.clone(), schema.layers()).with_order_step(order_step).with_projection(proj).with_equaltiles(eq_spec),
+            &source,
+        )?;
     }
     let d_write_index = t_wi.elapsed();
     let d_total = t_total.elapsed();
@@ -851,16 +939,26 @@ fn run_vector(args: &[String]) -> Result<()> {
             }
         }
         let osm_sum = osm_timings.as_ref().map_or(Duration::ZERO, |ot| {
-            ot.pass1_relations + ot.pass2_read_decode + ot.pass2_nodes_extract + ot.pass2_nodes_write + ot.pass2_ways_cut
-                + ot.pass2_ways_spill + ot.late_assemble + ot.late_cut + ot.late_spill + ot.pass2_setup + ot.pass2_free
-                + ot.pass2_finish + ot.late_free + ot.props_table
+            ot.pass1_relations
+                + ot.pass2_read_decode
+                + ot.pass2_nodes_extract
+                + ot.pass2_nodes_write
+                + ot.pass2_ways_cut
+                + ot.pass2_ways_spill
+                + ot.late_assemble
+                + ot.late_cut
+                + ot.late_spill
+                + ot.pass2_setup
+                + ot.pass2_free
+                + ot.pass2_finish
+                + ot.late_free
+                + ot.props_table
         });
         if osm_timings.is_some() {
             let d = d_read.saturating_sub(osm_sum);
             eprintln!("  {:<26} {:7.3}s ({:5.1}%)", "osm.(unaccounted)", d.as_secs_f64(), pct(d));
         }
-        let named = d_spill_create + d_read + d_spill_finish + d_writers_create
-            + d_par_stage + d_writers_finish + d_buckets_free + d_write_index;
+        let named = d_spill_create + d_read + d_spill_finish + d_writers_create + d_par_stage + d_writers_finish + d_buckets_free + d_write_index;
         for (name, d) in [
             ("read (whole)", d_read),
             ("spill.create", d_spill_create),
@@ -881,33 +979,15 @@ fn run_vector(args: &[String]) -> Result<()> {
         if let Some(ot) = &osm_timings {
             let wt_tot = (ot.pass2_ways_lookup_thread + ot.pass2_ways_classify_thread + ot.pass2_ways_cut_geom_thread).as_secs_f64().max(1e-9);
             eprintln!("  --- pass2_ways_cut: thread time ---");
-            for (name, d) in [
-                ("way.node_lookup", ot.pass2_ways_lookup_thread),
-                ("way.classify", ot.pass2_ways_classify_thread),
-                ("way.cut_geom", ot.pass2_ways_cut_geom_thread),
-            ] {
+            for (name, d) in [("way.node_lookup", ot.pass2_ways_lookup_thread), ("way.classify", ot.pass2_ways_classify_thread), ("way.cut_geom", ot.pass2_ways_cut_geom_thread)] {
                 eprintln!("    {name:<24} {:7.3}s ({:5.1}% of ways)", d.as_secs_f64(), 100.0 * d.as_secs_f64() / wt_tot);
             }
         }
         let cpu_sum = |ns: &AtomicU64| Duration::from_nanos(ns.load(Ordering::Relaxed));
-        let (cb, cg, cp, ce, cz, cs) = (
-            cpu_sum(&ns_bread),
-            cpu_sum(&ns_group),
-            cpu_sum(&ns_tile_post),
-            cpu_sum(&ns_encode),
-            cpu_sum(&ns_gzip),
-            cpu_sum(&ns_send),
-        );
+        let (cb, cg, cp, ce, cz, cs) = (cpu_sum(&ns_bread), cpu_sum(&ns_group), cpu_sum(&ns_tile_post), cpu_sum(&ns_encode), cpu_sum(&ns_gzip), cpu_sum(&ns_send));
         let ctot = (cb + cg + cp + ce + cz + cs).as_secs_f64().max(1e-9);
         eprintln!("  --- tiles: thread time ---");
-        for (name, d) in [
-            ("bucket.read", cb),
-            ("tiler.group", cg),
-            ("schema.tile+xyz", cp),
-            ("tiler.encode (MLT)", ce),
-            ("archive.gzip", cz),
-            ("writer.send_wait", cs),
-        ] {
+        for (name, d) in [("bucket.read", cb), ("tiler.group", cg), ("schema.tile+xyz", cp), ("tiler.encode (MLT)", ce), ("archive.gzip", cz), ("writer.send_wait", cs)] {
             eprintln!("    {name:<24} {:7.3}s ({:5.1}% of tiles)", d.as_secs_f64(), 100.0 * d.as_secs_f64() / ctot);
         }
         let pre_hits = tile_cache_hits.load(Ordering::Relaxed);
@@ -985,10 +1065,13 @@ fn mapped(fallback: &'static dyn ReferenceBody, inputs: &[PathBuf]) -> Result<Ma
         }
     };
     let first = of(&inputs[0]);
-    let same = |m: &Mapped| m.centric == first.centric && match (m.body, first.body) {
-        (Some(a), Some(b)) => same_body(a, b),
-        (None, None) => true,
-        _ => false,
+    let same = |m: &Mapped| {
+        m.centric == first.centric
+            && match (m.body, first.body) {
+                (Some(a), Some(b)) => same_body(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     };
     if let Some(p) = inputs.iter().find(|p| !same(&of(p))) {
         bail!("{} and {} map different bodies, or one in planetocentric latitude: they are not one bundle", inputs[0].display(), p.display());
@@ -1109,9 +1192,18 @@ fn run_imagery(args: &[String]) -> Result<()> {
     while i < args.len() {
         imagery_options::check(&args[i])?;
         match args[i].as_str() {
-            "--min-order" | "--min-zoom" => { opts.min_order = args.get(i + 1).context("--min-zoom N")?.parse()?; i += 1; }
-            "--max-order" | "--max-zoom" => { opts.max_order = args.get(i + 1).context("--max-zoom N")?.parse()?; i += 1; }
-            "--tile-size" => { opts.tile_size = args.get(i + 1).context("--tile-size N")?.parse()?; i += 1; }
+            "--min-order" | "--min-zoom" => {
+                opts.min_order = args.get(i + 1).context("--min-zoom N")?.parse()?;
+                i += 1;
+            }
+            "--max-order" | "--max-zoom" => {
+                opts.max_order = args.get(i + 1).context("--max-zoom N")?.parse()?;
+                i += 1;
+            }
+            "--tile-size" => {
+                opts.tile_size = args.get(i + 1).context("--tile-size N")?.parse()?;
+                i += 1;
+            }
             "--format" => {
                 format = match args.get(i + 1).context("--format png|webp|jpg")?.as_str() {
                     "png" => ImageFormat::Png,
@@ -1137,17 +1229,49 @@ fn run_imagery(args: &[String]) -> Result<()> {
                 opts.webp_method = m;
                 i += 1;
             }
-            "--lossless" => { opts.lossless = true; }
-            "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
-            "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
-            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
-            "--equaltiles-spec" => { opts.equaltiles = parse_spec(args.get(i + 1).context("--equaltiles-spec latest|YYYY-MM-DD")?)?; i += 1; }
-            "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mercury|venus|mars")?)?; i += 1; }
-            "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
-            "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
-            "--center" => { opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
-            "--spill-memory" => { spill_memory = Some(cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 512M)")?)?); i += 1; }
-            "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
+            "--lossless" => {
+                opts.lossless = true;
+            }
+            "--projection" => {
+                mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?;
+                i += 1;
+            }
+            "--latitude" => {
+                latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone());
+                i += 1;
+            }
+            "--ellipsoid" => {
+                ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone());
+                i += 1;
+            }
+            "--equaltiles-spec" => {
+                opts.equaltiles = parse_spec(args.get(i + 1).context("--equaltiles-spec latest|YYYY-MM-DD")?)?;
+                i += 1;
+            }
+            "--body" => {
+                ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mercury|venus|mars")?)?;
+                i += 1;
+            }
+            "--resampling" => {
+                opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?;
+                i += 1;
+            }
+            "--attribution" => {
+                opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone();
+                i += 1;
+            }
+            "--center" => {
+                opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?);
+                i += 1;
+            }
+            "--spill-memory" => {
+                spill_memory = Some(cosmotiler::vector::spill::parse_size(args.get(i + 1).context("--spill-memory SIZE (e.g. 512M)")?)?);
+                i += 1;
+            }
+            "--cache" => {
+                cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?);
+                i += 1;
+            }
             a if a.starts_with("--") => bail!("unknown option {a}"),
             a => pos.push(a.to_string()),
         }
@@ -1177,11 +1301,7 @@ fn run_imagery(args: &[String]) -> Result<()> {
     // the memory budget (default 2 GiB) or when `--spill-memory` is explicitly provided.
     const DEFAULT_IMAGERY_RAM_BUDGET: usize = 2 << 30;
     let budget = spill_memory.unwrap_or(DEFAULT_IMAGERY_RAM_BUDGET);
-    let est_rgba_bytes: u64 = inputs
-        .iter()
-        .filter_map(|p| geotiff_dimensions(p))
-        .map(|(w, h)| (w as u64).saturating_mul(h as u64).saturating_mul(4))
-        .sum();
+    let est_rgba_bytes: u64 = inputs.iter().filter_map(|p| geotiff_dimensions(p)).map(|(w, h)| (w as u64).saturating_mul(h as u64).saturating_mul(4)).sum();
     let use_streaming = spill_memory.is_some() || est_rgba_bytes > budget as u64;
     let ov_target = Some(OverviewTarget::for_zoom(opts.max_order, opts.tile_size));
     let map = if mercator || latitude.as_deref() == Some("geodetic") { None } else { Some(mapped(ref_body, &inputs)?) };
@@ -1226,18 +1346,9 @@ fn run_imagery(args: &[String]) -> Result<()> {
         );
         st
     } else {
-        let grids = inputs
-            .par_iter()
-            .map(|p| read_imagery_file_for_zoom_on(p, ref_body, ov_target))
-            .collect::<Result<Vec<_>>>()?;
+        let grids = inputs.par_iter().map(|p| read_imagery_file_for_zoom_on(p, ref_body, ov_target)).collect::<Result<Vec<_>>>()?;
         let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
-        eprintln!(
-            "read {} imagery file(s) ({:.1} Mpx) in {:.2?} {}",
-            grids.len(),
-            total_px as f64 / 1e6,
-            t.elapsed(),
-            cosmotiler::mem()
-        );
+        eprintln!("read {} imagery file(s) ({:.1} Mpx) in {:.2?} {}", grids.len(), total_px as f64 / 1e6, t.elapsed(), cosmotiler::mem());
         let t2 = Instant::now();
         let st = if grids.len() == 1 {
             let src: &dyn ImagerySource = &grids[0];
@@ -1278,10 +1389,22 @@ fn run_dem(args: &[String]) -> Result<()> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--min-order" | "--min-zoom" => { opts.min_order = args.get(i + 1).context("--min-zoom N")?.parse()?; i += 1; }
-            "--max-order" | "--max-zoom" => { opts.max_order = args.get(i + 1).context("--max-zoom N")?.parse()?; i += 1; }
-            "--tile-size" => { opts.tile_size = args.get(i + 1).context("--tile-size N")?.parse()?; i += 1; }
-            "--encoding" => { encoding = Some(args.get(i + 1).context("--encoding terrarium|mapbox|hpxd-v4|hpxd-v3")?.clone()); i += 1; }
+            "--min-order" | "--min-zoom" => {
+                opts.min_order = args.get(i + 1).context("--min-zoom N")?.parse()?;
+                i += 1;
+            }
+            "--max-order" | "--max-zoom" => {
+                opts.max_order = args.get(i + 1).context("--max-zoom N")?.parse()?;
+                i += 1;
+            }
+            "--tile-size" => {
+                opts.tile_size = args.get(i + 1).context("--tile-size N")?.parse()?;
+                i += 1;
+            }
+            "--encoding" => {
+                encoding = Some(args.get(i + 1).context("--encoding terrarium|mapbox|hpxd-v4|hpxd-v3")?.clone());
+                i += 1;
+            }
             "--format" => {
                 format = match args.get(i + 1).context("--format webp|png|hpxd")?.as_str() {
                     "webp" => Some(DemFormat::Webp),
@@ -1300,24 +1423,61 @@ fn run_dem(args: &[String]) -> Result<()> {
                 hpxd_only = Some("--height-step");
                 i += 1;
             }
-            "--tolerance" => { hpxd.tolerance = args.get(i + 1).context("--tolerance STEPS (0 to 255)")?.parse()?; hpxd_only = Some("--tolerance"); i += 1; }
-            "--order-step" => { hpxd.gap = args.get(i + 1).context("--order-step 1..4")?.parse()?; hpxd_only = Some("--order-step"); i += 1; }
-            "--projection" => { mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?; i += 1; }
-            "--latitude" => { latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone()); i += 1; }
-            "--ellipsoid" => { ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone()); i += 1; }
-            "--equaltiles-spec" => { opts.equaltiles = parse_spec(args.get(i + 1).context("--equaltiles-spec latest|YYYY-MM-DD")?)?; i += 1; }
-            "--body" => { ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mercury|venus|mars")?)?; i += 1; }
-            "--resampling" => { opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?; i += 1; }
-            "--attribution" => { opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone(); i += 1; }
-            "--center" => { opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?); i += 1; }
-            "--cache" => { cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?); i += 1; }
+            "--tolerance" => {
+                hpxd.tolerance = args.get(i + 1).context("--tolerance STEPS (0 to 255)")?.parse()?;
+                hpxd_only = Some("--tolerance");
+                i += 1;
+            }
+            "--order-step" => {
+                hpxd.gap = args.get(i + 1).context("--order-step 1..4")?.parse()?;
+                hpxd_only = Some("--order-step");
+                i += 1;
+            }
+            "--projection" => {
+                mercator = parse_projection(args.get(i + 1).context("--projection mercator|healpix")?)?;
+                i += 1;
+            }
+            "--latitude" => {
+                latitude = Some(args.get(i + 1).context("--latitude authalic|geodetic")?.clone());
+                i += 1;
+            }
+            "--ellipsoid" => {
+                ellipsoid = Some(args.get(i + 1).context("--ellipsoid wgs84|grs80")?.clone());
+                i += 1;
+            }
+            "--equaltiles-spec" => {
+                opts.equaltiles = parse_spec(args.get(i + 1).context("--equaltiles-spec latest|YYYY-MM-DD")?)?;
+                i += 1;
+            }
+            "--body" => {
+                ref_body = parse_body(args.get(i + 1).context("--body wgs84|earth|moon|mercury|venus|mars")?)?;
+                i += 1;
+            }
+            "--resampling" => {
+                opts.resampling = parse_resampling(args.get(i + 1).context("--resampling")?)?;
+                i += 1;
+            }
+            "--attribution" => {
+                opts.attribution = args.get(i + 1).context("--attribution TEXT")?.clone();
+                i += 1;
+            }
+            "--center" => {
+                opts.center = Some(parse_center(args.get(i + 1).context("--center lon,lat[,zoom]")?)?);
+                i += 1;
+            }
+            "--cache" => {
+                cache = PathBuf::from(args.get(i + 1).context("--cache DIR")?);
+                i += 1;
+            }
             a if a.starts_with("--") => bail!("unknown option {a}"),
             a => pos.push(a.to_string()),
         }
         i += 1;
     }
     if pos.len() < 2 {
-        bail!("usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--body wgs84|grs80|earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 4] [--format webp|png|hpxd] [--encoding terrarium|mapbox|hpxd-v4|hpxd-v3] [--height-step 1] [--tolerance 0] [--order-step 1] [--tile-size 512] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]")
+        bail!(
+            "usage: cosmotiler dem <in1.tif> [in2.tif ...] <out.pmtiles|out_dir> [--projection mercator|healpix] [--latitude authalic|geodetic] [--ellipsoid wgs84|grs80] [--equaltiles-spec latest] [--body wgs84|grs80|earth|moon|mercury|venus|mars] [--min-zoom 0] [--max-zoom 4] [--format webp|png|hpxd] [--encoding terrarium|mapbox|hpxd-v4|hpxd-v3] [--height-step 1] [--tolerance 0] [--order-step 1] [--tile-size 512] [--resampling bilinear|nearest] [--center lon,lat[,zoom]] [--attribution TEXT] [--cache DIR]"
+        )
     }
     check_tiling(&opts)?;
     if opts.min_order > opts.max_order {
@@ -1358,18 +1518,9 @@ fn run_dem(args: &[String]) -> Result<()> {
         format!("{first_name} + {} files (cosmotiler {})", inputs.len() - 1, env!("CARGO_PKG_VERSION"))
     };
     let t = Instant::now();
-    let grids = inputs
-        .par_iter()
-        .map(|p| read_dem_geotiff_on(p, ref_body))
-        .collect::<Result<Vec<_>>>()?;
+    let grids = inputs.par_iter().map(|p| read_dem_geotiff_on(p, ref_body)).collect::<Result<Vec<_>>>()?;
     let total_px: u64 = grids.iter().map(|g| g.width as u64 * g.height as u64).sum();
-    eprintln!(
-        "read {} DEM file(s) ({:.1} Mpx) in {:.2?} {}",
-        grids.len(),
-        total_px as f64 / 1e6,
-        t.elapsed(),
-        cosmotiler::mem()
-    );
+    eprintln!("read {} DEM file(s) ({:.1} Mpx) in {:.2?} {}", grids.len(), total_px as f64 / 1e6, t.elapsed(), cosmotiler::mem());
     let map = if mercator || latitude.as_deref() == Some("geodetic") { None } else { Some(mapped(ref_body, &inputs)?) };
     let proj: &dyn TileProjection = tile_projection(mercator, latitude.as_deref(), ellipsoid.as_deref(), opts.equaltiles, map)?;
     let t2 = Instant::now();

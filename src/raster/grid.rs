@@ -69,8 +69,7 @@ impl LonLatBounds {
             return true;
         }
         // Check +/- 360 degree wrapped overlap.
-        (self.east + 360.0 >= other.west && self.west + 360.0 <= other.east)
-            || (self.east - 360.0 >= other.west && self.west - 360.0 <= other.east)
+        (self.east + 360.0 >= other.west && self.west + 360.0 <= other.east) || (self.east - 360.0 >= other.west && self.west - 360.0 <= other.east)
     }
 
     pub fn contains(&self, lon: f64, lat: f64) -> bool {
@@ -125,12 +124,7 @@ impl GeoTransform {
         let lon1 = self.origin_lon + self.pixel_lon * width as f64;
         let lat0 = self.origin_lat;
         let lat1 = self.origin_lat + self.pixel_lat * height as f64;
-        LonLatBounds {
-            west: lon0.min(lon1),
-            east: lon0.max(lon1),
-            south: lat0.min(lat1),
-            north: lat0.max(lat1),
-        }
+        LonLatBounds { west: lon0.min(lon1), east: lon0.max(lon1), south: lat0.min(lat1), north: lat0.max(lat1) }
     }
 }
 
@@ -216,21 +210,17 @@ pub fn mercator_lon_lats(z: u8, ix: u32, iy: u32, size: u32) -> Vec<(f64, f64)> 
         let fy = (iy as f64 + ((size - 1 - r) as f64 + 0.5) / s) / n;
         ((2.0 * fy - 1.0) * std::f64::consts::PI).sinh().atan().to_degrees()
     };
-    (0..size).flat_map(|r| { let lat = lat(r); lons.iter().map(move |&lon| (lon, lat)) }).collect()
+    (0..size)
+        .flat_map(|r| {
+            let lat = lat(r);
+            lons.iter().map(move |&lon| (lon, lat))
+        })
+        .collect()
 }
 
 /// Precompute source pixel column & row arrays for a north-up Web Mercator tile `(z, ix, iy)`, for
 /// a raster whose columns and rows are the tile's (none in another projection).
-pub fn precompute_mercator_col_row(
-    z: u8,
-    ix: u32,
-    iy: u32,
-    size: u32,
-    tf: &GeoTransform,
-    crs: GridCrs,
-    width: usize,
-    height: usize,
-) -> Option<(Vec<f64>, Vec<f64>, bool)> {
+pub fn precompute_mercator_col_row(z: u8, ix: u32, iy: u32, size: u32, tf: &GeoTransform, crs: GridCrs, width: usize, height: usize) -> Option<(Vec<f64>, Vec<f64>, bool)> {
     let n = (1u64 << z) as f64;
     let s = size as f64;
     let raw = tf.bounds(width, height);
@@ -490,14 +480,7 @@ impl DemGrid {
         Self::new_with_crs(width, height, transform, GridCrs::Geographic, data, nodata)
     }
 
-    pub fn new_with_crs(
-        width: usize,
-        height: usize,
-        transform: GeoTransform,
-        crs: GridCrs,
-        data: Vec<f32>,
-        nodata: Option<f32>,
-    ) -> Self {
+    pub fn new_with_crs(width: usize, height: usize, transform: GeoTransform, crs: GridCrs, data: Vec<f32>, nodata: Option<f32>) -> Self {
         assert_eq!(data.len(), width * height);
         Self { width, height, transform, crs, data, nodata }
     }
@@ -623,12 +606,7 @@ fn union_bounds(list: impl Iterator<Item = LonLatBounds>) -> Option<LonLatBounds
     for b in list {
         acc = Some(match acc {
             None => b,
-            Some(a) => LonLatBounds {
-                west: a.west.min(b.west),
-                south: a.south.min(b.south),
-                east: a.east.max(b.east),
-                north: a.north.max(b.north),
-            },
+            Some(a) => LonLatBounds { west: a.west.min(b.west), south: a.south.min(b.south), east: a.east.max(b.east), north: a.north.max(b.north) },
         });
     }
     acc
@@ -643,8 +621,7 @@ pub struct ImageryMosaic {
 impl ImageryMosaic {
     pub fn new(grids: Vec<RgbaGrid>) -> anyhow::Result<Self> {
         let with_bounds: Vec<_> = grids.into_iter().map(|g| (g.bounds(), g)).collect();
-        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b))
-            .ok_or_else(|| anyhow::anyhow!("imagery mosaic requires at least one grid"))?;
+        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b)).ok_or_else(|| anyhow::anyhow!("imagery mosaic requires at least one grid"))?;
         Ok(Self { grids: with_bounds, bounds })
     }
 }
@@ -778,8 +755,7 @@ pub struct BoxedImageryMosaic {
 impl BoxedImageryMosaic {
     pub fn new(sources: Vec<Box<dyn ImagerySource>>) -> anyhow::Result<Self> {
         let with_bounds: Vec<_> = sources.into_iter().map(|s| (s.bounds(), s)).collect();
-        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b))
-            .ok_or_else(|| anyhow::anyhow!("imagery mosaic requires at least one source"))?;
+        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b)).ok_or_else(|| anyhow::anyhow!("imagery mosaic requires at least one source"))?;
         Ok(Self { sources: with_bounds, bounds })
     }
 }
@@ -916,8 +892,7 @@ pub struct DemMosaic {
 impl DemMosaic {
     pub fn new(grids: Vec<DemGrid>) -> anyhow::Result<Self> {
         let with_bounds: Vec<_> = grids.into_iter().map(|g| (g.bounds(), g)).collect();
-        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b))
-            .ok_or_else(|| anyhow::anyhow!("DEM mosaic requires at least one grid"))?;
+        let bounds = union_bounds(with_bounds.iter().map(|(b, _)| *b)).ok_or_else(|| anyhow::anyhow!("DEM mosaic requires at least one grid"))?;
         Ok(Self { grids: with_bounds, bounds })
     }
 }

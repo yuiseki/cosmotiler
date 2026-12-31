@@ -1,10 +1,10 @@
 use std::time::Instant;
 
 use cosmotiler::archive;
+use cosmotiler::equaltiles::{self as schema, LANDUSE};
 use cosmotiler::geom::{Pt, Rect, clip_polygon, simplify};
 use cosmotiler::osm::{Feature, Geom};
 use cosmotiler::project::{TOL, project_line, project_polygon};
-use cosmotiler::equaltiles::{self as schema, LANDUSE};
 use cosmotiler::schema::Props;
 use cosmotiler::tiler::{self, FaceFeature, FaceGeom};
 
@@ -58,14 +58,7 @@ fn main() {
         std::hint::black_box(out);
     });
 
-    let ff = FaceFeature {
-        face: 1,
-        layer: LANDUSE,
-        props: 0,
-        min: 4,
-        max: 9,
-        geom: FaceGeom::Polygons(vec![(face_ring.clone(), vec![])]),
-    };
+    let ff = FaceFeature { face: 1, layer: LANDUSE, props: 0, min: 4, max: 9, geom: FaceGeom::Polygons(vec![(face_ring.clone(), vec![])]) };
     bench("tiler::cut z=8 (2000-pt poly)", 20, || {
         let out = tiler::cut(&ff, 8);
         std::hint::black_box(out);

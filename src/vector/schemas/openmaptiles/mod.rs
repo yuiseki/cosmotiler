@@ -24,10 +24,10 @@ mod place;
 mod poi;
 mod transportation;
 mod transportation_name;
+pub mod util;
 mod water;
 pub mod water_name;
 mod waterway;
-pub mod util;
 
 use std::sync::{Mutex, OnceLock};
 
@@ -217,7 +217,13 @@ fn tag_mask(t: &[(&str, &str)]) -> u32 {
         m |= match k {
             "aeroway" => K_AEROWAY,
             "area:aeroway" => K_AREA_AEROWAY,
-            "building" => if val == "dormitory" { K_BUILDING | K_POI_BUILDING } else { K_BUILDING },
+            "building" => {
+                if val == "dormitory" {
+                    K_BUILDING | K_POI_BUILDING
+                } else {
+                    K_BUILDING
+                }
+            }
             "building:part" => K_BUILDING,
             "addr:housenumber" => K_ADDR_HN,
             "landuse" => K_LANDUSE,
@@ -474,13 +480,7 @@ impl Schema for OpenMapTiles {
         if (mask & (1 << L_TRANSPORTATION_NAME)) != 0 {
             fs = transportation_name::tile(zoom, fs, props, tolerance);
         }
-        const POST_MASK: u16 = (1 << L_BOUNDARY)
-            | (1 << L_TRANSPORTATION)
-            | (1 << L_WATERWAY)
-            | (1 << L_WATER)
-            | (1 << L_LANDUSE)
-            | (1 << L_BUILDING)
-            | (1 << L_PARK);
+        const POST_MASK: u16 = (1 << L_BOUNDARY) | (1 << L_TRANSPORTATION) | (1 << L_WATERWAY) | (1 << L_WATER) | (1 << L_LANDUSE) | (1 << L_BUILDING) | (1 << L_PARK);
         if (mask & POST_MASK) != 0 {
             fs = post_process(zoom, mask, fs, props, tolerance, min_size);
         }

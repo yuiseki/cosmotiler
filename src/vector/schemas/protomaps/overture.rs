@@ -283,9 +283,27 @@ fn name_zoom(subtype: &str, class: Option<&str>, link: bool) -> u8 {
         ("rail" | "water", _) => 12,
         (_, "motorway") => 11,
         (_, "trunk") => 12,
-        (_, "primary") => if link { 13 } else { 12 },
-        (_, "secondary") => if link { 14 } else { 12 },
-        (_, "tertiary") => if link { 14 } else { 13 },
+        (_, "primary") => {
+            if link {
+                13
+            } else {
+                12
+            }
+        }
+        (_, "secondary") => {
+            if link {
+                14
+            } else {
+                12
+            }
+        }
+        (_, "tertiary") => {
+            if link {
+                14
+            } else {
+                13
+            }
+        }
         _ => 14,
     }
 }
@@ -352,8 +370,7 @@ fn segment(r: &Record<'_>) -> Vec<Part> {
             let mut p = base.clone();
             // Closed to those who go backward: one way.
             let one_way = |rule: &Field| {
-                child(rule, "access_type").and_then(as_str) == Some("denied")
-                    && child(rule, "when").and_then(|w| child(w, "heading")).and_then(as_str) == Some("backward")
+                child(rule, "access_type").and_then(as_str) == Some("denied") && child(rule, "when").and_then(|w| child(w, "heading")).and_then(as_str) == Some("backward")
             };
             if rules("access_restrictions").iter().any(|x| one_way(x) && holds(x)) {
                 p.set("oneway", "yes", 14);

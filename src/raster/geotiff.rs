@@ -18,8 +18,8 @@ use crate::core::projection::{MAX_LAT, TileProjection, WebMercator};
 use crate::raster::bands::{Bands, Tiff, TiffFile, read_mask};
 use crate::raster::crs::{Keys, Projection};
 use crate::raster::grid::{
-    DemGrid, GeoTransform, GridCrs, ImagerySource, LonLatBounds, Resampling, RgbaGrid,
-    WEB_MERCATOR_HALF_WORLD, lon_lat_to_mercator_m, mercator_lon_lats, mercator_m_to_lon_lat, mercator_tile_bounds, precompute_mercator_col_row,
+    DemGrid, GeoTransform, GridCrs, ImagerySource, LonLatBounds, Resampling, RgbaGrid, WEB_MERCATOR_HALF_WORLD, lon_lat_to_mercator_m, mercator_lon_lats, mercator_m_to_lon_lat,
+    mercator_tile_bounds, precompute_mercator_col_row,
 };
 
 /// Read raw affine transform in the file's native CRS units (degrees or metres).
@@ -41,12 +41,7 @@ fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>)
             bail!("rotated or sheared GeoTIFFs are not supported: warp it to a north-up raster first (gdalwarp)");
         }
         if m.len() >= 16 && m[0] != 0.0 && m[5] != 0.0 {
-            return Ok(GeoTransform {
-                origin_lon: m[3],
-                origin_lat: m[7],
-                pixel_lon: m[0],
-                pixel_lat: m[5],
-            });
+            return Ok(GeoTransform { origin_lon: m[3], origin_lat: m[7], pixel_lon: m[0], pixel_lat: m[5] });
         }
     }
     bail!("GeoTIFF is missing ModelPixelScale/ModelTiepoint (33550/33922) or ModelTransformation (34264)")
@@ -61,12 +56,7 @@ fn read_raw_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>)
 ///   `fallback_body`.
 /// Also normalizes `[180..360]` eastern-hemisphere tiles (common in PDS planetary mosaics) into
 /// `[-180..0]`.
-fn read_geotransform<R: std::io::Read + std::io::Seek>(
-    dec: &mut Decoder<R>,
-    width: usize,
-    height: usize,
-    fallback_body: &dyn ReferenceBody,
-) -> Result<(GeoTransform, GridCrs)> {
+fn read_geotransform<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>, width: usize, height: usize, fallback_body: &dyn ReferenceBody) -> Result<(GeoTransform, GridCrs)> {
     let mut tf = read_raw_geotransform(dec)?;
     let mut crs = GridCrs::Geographic;
 
@@ -89,13 +79,7 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
 
         if keys.len() >= 4 {
             let nkeys = keys[3] as usize;
-            let get_double = |loc: u16, offset: u16| -> Option<f64> {
-                if loc == 34736 {
-                    doubles.get(offset as usize).copied()
-                } else {
-                    None
-                }
-            };
+            let get_double = |loc: u16, offset: u16| -> Option<f64> { if loc == 34736 { doubles.get(offset as usize).copied() } else { None } };
             for k in 0..nkeys {
                 let base = 4 + k * 4;
                 if base + 3 >= keys.len() {
@@ -103,25 +87,57 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
                 }
                 let (key_id, loc, count, val) = (keys[base], keys[base + 1], keys[base + 2], keys[base + 3]);
                 match key_id {
-                    1024 if loc == 0 => model_type = Some(val),   // GTModelTypeGeoKey
+                    1024 if loc == 0 => model_type = Some(val),    // GTModelTypeGeoKey
                     1025 if loc == 0 => pixel_is_point = val == 2, // GTRasterTypeGeoKey
-                    3072 if loc == 0 => projected_cs = Some(val), // ProjectedCSTypeGeoKey
-                    3075 if loc == 0 => coord_trans = Some(val),  // ProjCoordTransGeoKey
-                    2057 => if let Some(v) = get_double(loc, val) { semi_major = Some(v); }, // GeogSemiMajorAxisGeoKey
-                    2058 => if let Some(v) = get_double(loc, val) { semi_minor = Some(v); }, // GeogSemiMinorAxisGeoKey
-                    2059 => if let Some(v) = get_double(loc, val) { inv_flattening = Some(v); }, // GeogInvFlatteningGeoKey
+                    3072 if loc == 0 => projected_cs = Some(val),  // ProjectedCSTypeGeoKey
+                    3075 if loc == 0 => coord_trans = Some(val),   // ProjCoordTransGeoKey
+                    2057 => {
+                        if let Some(v) = get_double(loc, val) {
+                            semi_major = Some(v);
+                        }
+                    } // GeogSemiMajorAxisGeoKey
+                    2058 => {
+                        if let Some(v) = get_double(loc, val) {
+                            semi_minor = Some(v);
+                        }
+                    } // GeogSemiMinorAxisGeoKey
+                    2059 => {
+                        if let Some(v) = get_double(loc, val) {
+                            inv_flattening = Some(v);
+                        }
+                    } // GeogInvFlatteningGeoKey
                     2048 if loc == 0 => params.geographic = Some(val), // GeographicTypeGeoKey
                     2054 if loc == 0 => params.angular_unit = Some(val), // GeogAngularUnitsGeoKey
                     2062 if loc == 34736 => shifted = (0..count).any(|i| get_double(loc, val + i).is_some_and(|v| v != 0.0)), // GeogTOWGS84GeoKey
                     3074 if loc == 0 => params.projection = Some(val), // ProjectionGeoKey
-                    3076 if loc == 0 => unit = Some(val), // ProjLinearUnitsGeoKey
-                    3081 => if let Some(v) = get_double(loc, val) { params.origin_lat = v; }, // ProjNatOriginLatGeoKey
-                    3092 => params.scale = get_double(loc, val), // ProjScaleAtNatOriginGeoKey
+                    3076 if loc == 0 => unit = Some(val),          // ProjLinearUnitsGeoKey
+                    3081 => {
+                        if let Some(v) = get_double(loc, val) {
+                            params.origin_lat = v;
+                        }
+                    } // ProjNatOriginLatGeoKey
+                    3092 => params.scale = get_double(loc, val),   // ProjScaleAtNatOriginGeoKey
                     3095 => params.pole_lon = get_double(loc, val), // ProjStraightVertPoleLongGeoKey
-                    3078 => if let Some(v) = get_double(loc, val) { std_parallel_1_deg = v; }, // ProjStdParallel1GeoKey
-                    3080 | 3088 => if let Some(v) = get_double(loc, val) { center_lon_deg = v; }, // ProjNatOriginLong / ProjCenterLong
-                    3082 => if let Some(v) = get_double(loc, val) { false_easting = v; }, // ProjFalseEastingGeoKey
-                    3083 => if let Some(v) = get_double(loc, val) { false_northing = v; }, // ProjFalseNorthingGeoKey
+                    3078 => {
+                        if let Some(v) = get_double(loc, val) {
+                            std_parallel_1_deg = v;
+                        }
+                    } // ProjStdParallel1GeoKey
+                    3080 | 3088 => {
+                        if let Some(v) = get_double(loc, val) {
+                            center_lon_deg = v;
+                        }
+                    } // ProjNatOriginLong / ProjCenterLong
+                    3082 => {
+                        if let Some(v) = get_double(loc, val) {
+                            false_easting = v;
+                        }
+                    } // ProjFalseEastingGeoKey
+                    3083 => {
+                        if let Some(v) = get_double(loc, val) {
+                            false_northing = v;
+                        }
+                    } // ProjFalseNorthingGeoKey
                     _ => {}
                 }
             }
@@ -151,14 +167,8 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
                         if r <= 0.0 || cos_phi1.abs() < 1e-12 {
                             bail!("invalid Equirectangular projection parameters (R={r}, phi1={std_parallel_1_deg})");
                         }
-                        let (origin_lon, origin_lat) = ref_body.equirectangular_to_lon_lat(
-                            tf.origin_lon,
-                            tf.origin_lat,
-                            std_parallel_1_deg,
-                            center_lon_deg,
-                            false_easting,
-                            false_northing,
-                        );
+                        let (origin_lon, origin_lat) =
+                            ref_body.equirectangular_to_lon_lat(tf.origin_lon, tf.origin_lat, std_parallel_1_deg, center_lon_deg, false_easting, false_northing);
                         let (lon1, lat1) = ref_body.equirectangular_to_lon_lat(
                             tf.origin_lon + tf.pixel_lon,
                             tf.origin_lat + tf.pixel_lat,
@@ -167,12 +177,7 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
                             false_easting,
                             false_northing,
                         );
-                        tf = GeoTransform {
-                            origin_lon,
-                            origin_lat,
-                            pixel_lon: lon1 - origin_lon,
-                            pixel_lat: lat1 - origin_lat,
-                        };
+                        tf = GeoTransform { origin_lon, origin_lat, pixel_lon: lon1 - origin_lon, pixel_lat: lat1 - origin_lat };
                     }
                     _ => {
                         const USER_DEFINED: u16 = 32767;
@@ -196,7 +201,12 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
                                 };
                                 params.easting *= metres;
                                 params.northing *= metres;
-                                tf = GeoTransform { origin_lon: tf.origin_lon * metres, origin_lat: tf.origin_lat * metres, pixel_lon: tf.pixel_lon * metres, pixel_lat: tf.pixel_lat * metres };
+                                tf = GeoTransform {
+                                    origin_lon: tf.origin_lon * metres,
+                                    origin_lat: tf.origin_lat * metres,
+                                    pixel_lon: tf.pixel_lon * metres,
+                                    pixel_lat: tf.pixel_lat * metres,
+                                };
                                 let name = code.map_or("without an EPSG code".to_string(), |c| format!("EPSG:{c}"));
                                 if coord_trans.is_none() && params.projection.is_none() {
                                     bail!("unsupported projected GeoTIFF CRS {name} ({help})");
@@ -226,9 +236,7 @@ fn read_geotransform<R: std::io::Read + std::io::Seek>(
 }
 
 fn read_nodata<R: std::io::Read + std::io::Seek>(dec: &mut Decoder<R>) -> Option<f32> {
-    dec.get_tag_ascii_string(Tag::GdalNodata)
-        .ok()
-        .and_then(|s| s.trim().trim_end_matches('\0').parse::<f32>().ok())
+    dec.get_tag_ascii_string(Tag::GdalNodata).ok().and_then(|s| s.trim().trim_end_matches('\0').parse::<f32>().ok())
 }
 
 /// Read an imagery raster file using the default reference body as fallback when GeoKeys omit one.
@@ -273,12 +281,7 @@ pub fn read_imagery_file_on(path: &Path, fallback_body: &dyn ReferenceBody) -> R
     if w == 0 || h == 0 {
         bail!("empty image: {}", path.display());
     }
-    let transform = GeoTransform {
-        origin_lon: -180.0,
-        origin_lat: 90.0,
-        pixel_lon: 360.0 / w as f64,
-        pixel_lat: -180.0 / h as f64,
-    };
+    let transform = GeoTransform { origin_lon: -180.0, origin_lat: 90.0, pixel_lon: 360.0 / w as f64, pixel_lat: -180.0 / h as f64 };
     Ok(RgbaGrid::new(w as usize, h as usize, transform, img.into_raw()))
 }
 
@@ -315,10 +318,7 @@ impl OverviewTarget {
     /// Target resolution at Web Mercator zoom `max_zoom` with `tile_size`-pixel tiles.
     pub fn for_zoom(max_zoom: u8, tile_size: u32) -> Self {
         let total_px = (1u64 << max_zoom) as f64 * tile_size.max(1) as f64;
-        Self {
-            deg_per_px: 360.0 / total_px,
-            m_per_px: (2.0 * WEB_MERCATOR_HALF_WORLD) / total_px,
-        }
+        Self { deg_per_px: 360.0 / total_px, m_per_px: (2.0 * WEB_MERCATOR_HALF_WORLD) / total_px }
     }
 }
 
@@ -402,18 +402,9 @@ fn select_overview_ifd<R: std::io::Read + std::io::Seek>(
 }
 
 /// Convert a decoded TIFF buffer (`n` pixels) into RGBA8 bytes, applying optional nodata masking.
-fn decoding_result_to_rgba(
-    color: ColorType,
-    img: DecodingResult,
-    n: usize,
-    nodata_u8: Option<u8>,
-    nodata_f32: Option<f32>,
-    f32_scale_override: Option<f32>,
-) -> Result<Vec<u8>> {
+fn decoding_result_to_rgba(color: ColorType, img: DecodingResult, n: usize, nodata_u8: Option<u8>, nodata_f32: Option<f32>, f32_scale_override: Option<f32>) -> Result<Vec<u8>> {
     let mut rgba = Vec::with_capacity(n * 4);
-    let is_f32_nodata = |x: f32| -> bool {
-        !x.is_finite() || nodata_f32.is_some_and(|nd| (x - nd).abs() <= nd.abs().max(1.0) * 1e-5)
-    };
+    let is_f32_nodata = |x: f32| -> bool { !x.is_finite() || nodata_f32.is_some_and(|nd| (x - nd).abs() <= nd.abs().max(1.0) * 1e-5) };
     let f32_scale = |vals: &[f32]| -> f32 {
         if let Some(s) = f32_scale_override {
             return s;
@@ -483,12 +474,7 @@ fn decoding_result_to_rgba(
                 if is_f32_nodata(c[0]) || is_f32_nodata(c[1]) || is_f32_nodata(c[2]) {
                     rgba.extend_from_slice(&[0, 0, 0, 0]);
                 } else {
-                    rgba.extend_from_slice(&[
-                        f32_to_u8(c[0], scale),
-                        f32_to_u8(c[1], scale),
-                        f32_to_u8(c[2], scale),
-                        255,
-                    ]);
+                    rgba.extend_from_slice(&[f32_to_u8(c[0], scale), f32_to_u8(c[1], scale), f32_to_u8(c[2], scale), 255]);
                 }
             }
         }
@@ -498,12 +484,7 @@ fn decoding_result_to_rgba(
                 if is_f32_nodata(c[0]) || is_f32_nodata(c[1]) || is_f32_nodata(c[2]) || is_f32_nodata(c[3]) {
                     rgba.extend_from_slice(&[0, 0, 0, 0]);
                 } else {
-                    rgba.extend_from_slice(&[
-                        f32_to_u8(c[0], scale),
-                        f32_to_u8(c[1], scale),
-                        f32_to_u8(c[2], scale),
-                        f32_to_u8(c[3], scale),
-                    ]);
+                    rgba.extend_from_slice(&[f32_to_u8(c[0], scale), f32_to_u8(c[1], scale), f32_to_u8(c[2], scale), f32_to_u8(c[3], scale)]);
                 }
             }
         }
@@ -527,11 +508,7 @@ fn decoding_result_to_rgba(
 }
 
 /// Read an imagery raster file on `fallback_body`, optionally selecting a matching local COG overview IFD.
-pub fn read_imagery_file_for_zoom_on(
-    path: &Path,
-    fallback_body: &dyn ReferenceBody,
-    target: Option<OverviewTarget>,
-) -> Result<RgbaGrid> {
+pub fn read_imagery_file_for_zoom_on(path: &Path, fallback_body: &dyn ReferenceBody, target: Option<OverviewTarget>) -> Result<RgbaGrid> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if matches!(ext.as_str(), "tif" | "tiff") {
         return read_imagery_geotiff_for_zoom_on(path, fallback_body, target);
@@ -546,23 +523,13 @@ pub fn read_imagery_geotiff_on(path: &Path, fallback_body: &dyn ReferenceBody) -
 }
 
 /// Read a GeoTIFF as an RGBA8 imagery grid, optionally selecting a local COG overview IFD for `target`.
-pub fn read_imagery_geotiff_for_zoom_on(
-    path: &Path,
-    fallback_body: &dyn ReferenceBody,
-    target: Option<OverviewTarget>,
-) -> Result<RgbaGrid> {
+pub fn read_imagery_geotiff_for_zoom_on(path: &Path, fallback_body: &dyn ReferenceBody, target: Option<OverviewTarget>) -> Result<RgbaGrid> {
     let tiff = Tiff::open(path)?;
     let mut dec = tiff.decoder(0)?;
     let (base_w, base_h) = dec.dimensions()?;
     let (base_tf, crs) = read_geotransform(&mut dec, base_w as usize, base_h as usize, fallback_body)?;
     let nodata_f32 = read_nodata(&mut dec);
-    let nodata_u8 = nodata_f32.and_then(|v| {
-        if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
-            Some(v as u8)
-        } else {
-            None
-        }
-    });
+    let nodata_u8 = nodata_f32.and_then(|v| if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 { Some(v as u8) } else { None });
     let (ifd, w, h, transform) = select_overview_ifd(&mut dec, base_w as usize, base_h as usize, base_tf, crs, target)?;
     if !tiff.bands(ifd, &mut dec)?.is_plain() || tiff.mask_of(ifd, w, h)?.is_some() {
         drop(dec);
@@ -591,13 +558,7 @@ struct ChunkLru {
 
 impl ChunkLru {
     fn new(max_bytes: usize) -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: BTreeMap::new(),
-            tick: 0,
-            bytes: 0,
-            max_bytes: max_bytes.max(1 << 20),
-        }
+        Self { entries: HashMap::new(), order: BTreeMap::new(), tick: 0, bytes: 0, max_bytes: max_bytes.max(1 << 20) }
     }
 
     fn get(&mut self, key: u64) -> Option<Arc<CachedChunk>> {
@@ -681,47 +642,23 @@ impl TiledGeoTiff {
 
     /// Open a GeoTIFF for on-demand chunk decoding, optionally selecting a local COG overview IFD
     /// matching `target`.
-    pub fn open_for_zoom_on(
-        path: &Path,
-        fallback_body: &dyn ReferenceBody,
-        cache_bytes: usize,
-        target: Option<OverviewTarget>,
-    ) -> Result<Self> {
+    pub fn open_for_zoom_on(path: &Path, fallback_body: &dyn ReferenceBody, cache_bytes: usize, target: Option<OverviewTarget>) -> Result<Self> {
         Self::open_with(path, fallback_body, SharedChunkCache::new(cache_bytes), 0, target, false)
     }
 
     /// Open a GeoTIFF sharing a [`SharedChunkCache`] across multiple mosaic panels.
-    pub fn open_for_zoom_shared_on(
-        path: &Path,
-        fallback_body: &dyn ReferenceBody,
-        shared: &SharedChunkCache,
-        source_id: u32,
-        target: Option<OverviewTarget>,
-    ) -> Result<Self> {
+    pub fn open_for_zoom_shared_on(path: &Path, fallback_body: &dyn ReferenceBody, shared: &SharedChunkCache, source_id: u32, target: Option<OverviewTarget>) -> Result<Self> {
         Self::open_with(path, fallback_body, shared.clone(), u64::from(source_id) << 32, target, false)
     }
 
     /// `whole_scale` looks at every chunk of Float32 imagery for its largest value, not at a few.
-    fn open_with(
-        path: &Path,
-        fallback_body: &dyn ReferenceBody,
-        shared: SharedChunkCache,
-        source_id: u64,
-        target: Option<OverviewTarget>,
-        whole_scale: bool,
-    ) -> Result<Self> {
+    fn open_with(path: &Path, fallback_body: &dyn ReferenceBody, shared: SharedChunkCache, source_id: u64, target: Option<OverviewTarget>, whole_scale: bool) -> Result<Self> {
         let tiff = Tiff::open(path)?;
         let mut dec = tiff.decoder(0)?;
         let (base_w, base_h) = dec.dimensions()?;
         let (base_tf, crs) = read_geotransform(&mut dec, base_w as usize, base_h as usize, fallback_body)?;
         let nodata_f32 = read_nodata(&mut dec);
-        let nodata_u8 = nodata_f32.and_then(|v| {
-            if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
-                Some(v as u8)
-            } else {
-                None
-            }
-        });
+        let nodata_u8 = nodata_f32.and_then(|v| if v.is_finite() && (0.0..=255.0).contains(&v) && v.fract() == 0.0 { Some(v as u8) } else { None });
         let (ifd_index, w, h, transform) = select_overview_ifd(&mut dec, base_w as usize, base_h as usize, base_tf, crs, target)?;
         let bands = tiff.bands(ifd_index, &mut dec)?;
         let mask = tiff.mask_of(ifd_index, w, h)?;
@@ -741,9 +678,7 @@ impl TiledGeoTiff {
             let sample_step = if whole_scale { 1 } else { (total_chunks / 8).max(1) };
             let mut max_v = 0.0f32;
             let mut any_valid = false;
-            let is_f32_nodata = |x: f32| -> bool {
-                !x.is_finite() || nodata_f32.is_some_and(|nd| (x - nd).abs() <= nd.abs().max(1.0) * 1e-5)
-            };
+            let is_f32_nodata = |x: f32| -> bool { !x.is_finite() || nodata_f32.is_some_and(|nd| (x - nd).abs() <= nd.abs().max(1.0) * 1e-5) };
             let mut ci = 0u32;
             while ci < total_chunks {
                 if let Ok(DecodingResult::F32(vals)) = dec.read_chunk(ci) {
@@ -912,10 +847,7 @@ impl TiledGeoTiff {
                 }
             }
         }
-        Ok(Arc::new(CachedChunk {
-            width: dw as usize,
-            data: Arc::from(rgba),
-        }))
+        Ok(Arc::new(CachedChunk { width: dw as usize, data: Arc::from(rgba) }))
     }
 
     /// The whole image as RGBA8, its chunks decoded in parallel and not kept.

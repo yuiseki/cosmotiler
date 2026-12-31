@@ -35,10 +35,7 @@ pub fn group_gpu_verts(verts: &[OutVert]) -> BTreeMap<u64, BTreeMap<u32, Vec<Vec
     let mut cur_lid: u32 = u32::MAX;
     let mut cur_poly: Vec<[i16; 2]> = Vec::new();
 
-    let flush = |tiles: &mut BTreeMap<u64, BTreeMap<u32, Vec<Vec<[i16; 2]>>>>,
-                 tk: u64,
-                 lid: u32,
-                 poly: &mut Vec<[i16; 2]>| {
+    let flush = |tiles: &mut BTreeMap<u64, BTreeMap<u32, Vec<Vec<[i16; 2]>>>>, tk: u64, lid: u32, poly: &mut Vec<[i16; 2]>| {
         if poly.len() >= 2 {
             tiles.entry(tk).or_default().entry(lid).or_default().push(std::mem::take(poly));
         } else {
@@ -76,25 +73,10 @@ pub fn compare_cpu_gpu(cpu: &CpuRunResult, gpu_verts: &[OutVert]) -> ParityRepor
     let common_keys: BTreeSet<u64> = cpu_keys.intersection(&gpu_keys).copied().collect();
     let union_len = cpu_keys.union(&gpu_keys).count();
 
-    let tile_jaccard_pct = if union_len == 0 {
-        100.0
-    } else {
-        100.0 * (common_keys.len() as f64) / (union_len as f64)
-    };
+    let tile_jaccard_pct = if union_len == 0 { 100.0 } else { 100.0 * (common_keys.len() as f64) / (union_len as f64) };
 
-    let cpu_total_verts: usize = cpu
-        .tiles
-        .values()
-        .flat_map(|m| m.values())
-        .flat_map(|ps| ps.iter())
-        .map(|p| p.len())
-        .sum();
-    let gpu_total_verts: usize = gpu_tiles_map
-        .values()
-        .flat_map(|m| m.values())
-        .flat_map(|ps| ps.iter())
-        .map(|p| p.len())
-        .sum();
+    let cpu_total_verts: usize = cpu.tiles.values().flat_map(|m| m.values()).flat_map(|ps| ps.iter()).map(|p| p.len()).sum();
+    let gpu_total_verts: usize = gpu_tiles_map.values().flat_map(|m| m.values()).flat_map(|ps| ps.iter()).map(|p| p.len()).sum();
 
     let mut compared_pairs = 0usize;
     let mut exact_match_pairs = 0usize;

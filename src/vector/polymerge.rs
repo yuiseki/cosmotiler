@@ -18,8 +18,8 @@ use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use rayon::prelude::*;
 
-use crate::vector::tiler::round;
 use crate::vector::offset::{Offset, Rings, Tracer, rings_are_apart, twice_area};
+use crate::vector::tiler::round;
 
 /// A polygon: its outer ring, then its holes.
 pub type Poly = Vec<Vec<[i32; 2]>>;
@@ -184,7 +184,8 @@ fn within(a: &[Vec<P>], ba: [f64; 4], b: &[Vec<P>], bb: [f64; 4], d: f64) -> boo
         return false;
     }
     let d2 = d * d;
-    let close = |(p, q): (P, P), (r, s): (P, P)| segs_cross(p, q, r, s) || seg_dist2(p, r, s) <= d2 || seg_dist2(q, r, s) <= d2 || seg_dist2(r, p, q) <= d2 || seg_dist2(s, p, q) <= d2;
+    let close =
+        |(p, q): (P, P), (r, s): (P, P)| segs_cross(p, q, r, s) || seg_dist2(p, r, s) <= d2 || seg_dist2(q, r, s) <= d2 || seg_dist2(r, p, q) <= d2 || seg_dist2(s, p, q) <= d2;
     if ea.len() * eb.len() <= 256 {
         return ea.iter().any(|&e| eb.iter().any(|&f| close(e, f)));
     }
@@ -193,12 +194,7 @@ fn within(a: &[Vec<P>], ba: [f64; 4], b: &[Vec<P>], bb: [f64; 4], d: f64) -> boo
     let (w, h) = (((x1 - x0) / g as f64).max(f64::MIN_POSITIVE), ((y1 - y0) / g as f64).max(f64::MIN_POSITIVE));
     let cell = |v: f64, v0: f64, size: f64| (((v - v0) / size).floor().max(0.0) as usize).min(g - 1);
     let span = |(p, q): (P, P), grow: f64| {
-        (
-            cell(p[0].min(q[0]) - grow, x0, w),
-            cell(p[0].max(q[0]) + grow, x0, w),
-            cell(p[1].min(q[1]) - grow, y0, h),
-            cell(p[1].max(q[1]) + grow, y0, h),
-        )
+        (cell(p[0].min(q[0]) - grow, x0, w), cell(p[0].max(q[0]) + grow, x0, w), cell(p[1].min(q[1]) - grow, y0, h), cell(p[1].max(q[1]) + grow, y0, h))
     };
     // Counting sort into cells: starts, then the edges of each cell one after another.
     let mut starts = vec![0u32; g * g + 1];
@@ -430,10 +426,18 @@ fn grow_and_union_chunk(polys: &[Poly], indices: &[usize], offset: i32) -> Optio
 fn bbox_int(r: &[IntPoint<i32>]) -> [i32; 4] {
     let mut b = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
     for p in r {
-        if p.x < b[0] { b[0] = p.x; }
-        if p.y < b[1] { b[1] = p.y; }
-        if p.x > b[2] { b[2] = p.x; }
-        if p.y > b[3] { b[3] = p.y; }
+        if p.x < b[0] {
+            b[0] = p.x;
+        }
+        if p.y < b[1] {
+            b[1] = p.y;
+        }
+        if p.x > b[2] {
+            b[2] = p.x;
+        }
+        if p.y > b[3] {
+            b[3] = p.y;
+        }
     }
     b
 }
@@ -472,7 +476,10 @@ fn union_batch(batch: &[Rings]) -> Rings {
     if let [one] = batch {
         return one.clone();
     }
-    let boxes: Vec<[i32; 4]> = batch.iter().map(|rings| rings.iter().map(bbox_int).fold([i32::MAX, i32::MAX, i32::MIN, i32::MIN], |b, r| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])])).collect();
+    let boxes: Vec<[i32; 4]> = batch
+        .iter()
+        .map(|rings| rings.iter().map(bbox_int).fold([i32::MAX, i32::MAX, i32::MIN, i32::MIN], |b, r| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])]))
+        .collect();
     SCRATCH.with(|cell| {
         let Scratch { tracer, soup, .. } = &mut *cell.borrow_mut();
         soup.clear();
@@ -544,7 +551,11 @@ fn grow_and_union(polys: &[Poly], boxes_i: &[[i32; 4]], group_indices: &[usize],
     };
     level.retain(|s| !s.is_empty());
     while level.len() > 1 {
-        level = if level.len() >= PAR_MERGE_THRESHOLD { level.par_chunks(MERGE_FANIN).with_min_len(2).map(union_batch).collect() } else { level.chunks(MERGE_FANIN).map(union_batch).collect() };
+        level = if level.len() >= PAR_MERGE_THRESHOLD {
+            level.par_chunks(MERGE_FANIN).with_min_len(2).map(union_batch).collect()
+        } else {
+            level.chunks(MERGE_FANIN).map(union_batch).collect()
+        };
         level.retain(|s| !s.is_empty());
     }
     Some(level.pop().unwrap_or_default())
@@ -603,15 +614,7 @@ fn shrink(polygon: &[Ring], offset: i32) -> Vec<Vec<Ring>> {
 
 /// Merge a group of several polygons in whole numbers, finer than the grid ([`INT_SCALE`]). `false`
 /// if a coordinate is too large for that.
-fn merge_group_int(
-    polys: &[Poly],
-    boxes_i: &[[i32; 4]],
-    group_indices: &[usize],
-    min_area: f64,
-    min_hole_area: f64,
-    buffer: f64,
-    out: &mut Vec<Poly>,
-) -> bool {
+fn merge_group_int(polys: &[Poly], boxes_i: &[[i32; 4]], group_indices: &[usize], min_area: f64, min_hole_area: f64, buffer: f64, out: &mut Vec<Poly>) -> bool {
     let int_offset = (buffer * PX * INT_SCALE as f64).round() as i32;
     if buffer > 0.0 && int_offset == 0 {
         return false;
@@ -631,11 +634,7 @@ fn merge_group_int(
             return false;
         };
         let grown = polygons_of(&grown);
-        if grown.len() >= 4 {
-            grown.par_iter().flat_map_iter(|p| shrink(p, int_offset)).collect()
-        } else {
-            grown.iter().flat_map(|p| shrink(p, int_offset)).collect()
-        }
+        if grown.len() >= 4 { grown.par_iter().flat_map_iter(|p| shrink(p, int_offset)).collect() } else { grown.iter().flat_map(|p| shrink(p, int_offset)).collect() }
     };
     if merged.is_empty() {
         return true;
@@ -645,10 +644,18 @@ fn merge_group_int(
     for s in &merged {
         if let Some(outer) = s.first() {
             for p in outer {
-                if p.x < gb[0] { gb[0] = p.x; }
-                if p.y < gb[1] { gb[1] = p.y; }
-                if p.x > gb[2] { gb[2] = p.x; }
-                if p.y > gb[3] { gb[3] = p.y; }
+                if p.x < gb[0] {
+                    gb[0] = p.x;
+                }
+                if p.y < gb[1] {
+                    gb[1] = p.y;
+                }
+                if p.x > gb[2] {
+                    gb[2] = p.x;
+                }
+                if p.y > gb[3] {
+                    gb[3] = p.y;
+                }
             }
         }
     }
@@ -716,9 +723,7 @@ fn inside_i32(r: &[[i32; 2]], p: [i32; 2]) -> bool {
 
 #[inline]
 fn segs_cross_i64(a: [i32; 2], b: [i32; 2], c: [i32; 2], d: [i32; 2]) -> bool {
-    let o = |p: [i32; 2], q: [i32; 2], r: [i32; 2]| {
-        (q[0] as i64 - p[0] as i64) * (r[1] as i64 - p[1] as i64) - (q[1] as i64 - p[1] as i64) * (r[0] as i64 - p[0] as i64)
-    };
+    let o = |p: [i32; 2], q: [i32; 2], r: [i32; 2]| (q[0] as i64 - p[0] as i64) * (r[1] as i64 - p[1] as i64) - (q[1] as i64 - p[1] as i64) * (r[0] as i64 - p[0] as i64);
     let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
     ((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0))
 }
@@ -728,11 +733,7 @@ fn seg_dist2_i32(p: [i32; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
     let dx = (b[0] - a[0]) as f64;
     let dy = (b[1] - a[1]) as f64;
     let l = dx * dx + dy * dy;
-    let t = if l == 0.0 {
-        0.0
-    } else {
-        (((p[0] - a[0]) as f64 * dx + (p[1] - a[1]) as f64 * dy) / l).clamp(0.0, 1.0)
-    };
+    let t = if l == 0.0 { 0.0 } else { (((p[0] - a[0]) as f64 * dx + (p[1] - a[1]) as f64 * dy) / l).clamp(0.0, 1.0) };
     let x = a[0] as f64 + t * dx - p[0] as f64;
     let y = a[1] as f64 + t * dy - p[1] as f64;
     x * x + y * y
@@ -797,12 +798,7 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
     let mut parent: Vec<usize> = (0..n).collect();
     // Lazy float rings: only materialize for large or holed polygons when bboxes overlap.
     let mut rings_cache: Vec<Option<(Vec<Vec<P>>, [f64; 4])>> = Vec::new();
-    let check_and_union = |i: usize,
-                           j: usize,
-                           bi: [i32; 4],
-                           bj: [i32; 4],
-                           parent: &mut [usize],
-                           rings_cache: &mut Vec<Option<(Vec<Vec<P>>, [f64; 4])>>| {
+    let check_and_union = |i: usize, j: usize, bi: [i32; 4], bj: [i32; 4], parent: &mut [usize], rings_cache: &mut Vec<Option<(Vec<Vec<P>>, [f64; 4])>>| {
         if find(parent, i) == find(parent, j) {
             return;
         }
@@ -857,10 +853,18 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
         let mut gx1 = i32::MIN;
         let mut gy1 = i32::MIN;
         for b in &boxes_i {
-            if b[0] < gx0 { gx0 = b[0]; }
-            if b[1] < gy0 { gy0 = b[1]; }
-            if b[2] > gx1 { gx1 = b[2]; }
-            if b[3] > gy1 { gy1 = b[3]; }
+            if b[0] < gx0 {
+                gx0 = b[0];
+            }
+            if b[1] < gy0 {
+                gy0 = b[1];
+            }
+            if b[2] > gx1 {
+                gx1 = b[2];
+            }
+            if b[3] > gy1 {
+                gy1 = b[3];
+            }
         }
         let span_x = (gx1 as i64 - gx0 as i64).max(1);
         let span_y = (gy1 as i64 - gy0 as i64).max(1);
@@ -978,10 +982,18 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
         let mut gb = boxes_i[g[0]];
         for &i in &g[1..] {
             let b = boxes_i[i];
-            if b[0] < gb[0] { gb[0] = b[0]; }
-            if b[1] < gb[1] { gb[1] = b[1]; }
-            if b[2] > gb[2] { gb[2] = b[2]; }
-            if b[3] > gb[3] { gb[3] = b[3]; }
+            if b[0] < gb[0] {
+                gb[0] = b[0];
+            }
+            if b[1] < gb[1] {
+                gb[1] = b[1];
+            }
+            if b[2] > gb[2] {
+                gb[2] = b[2];
+            }
+            if b[3] > gb[3] {
+                gb[3] = b[3];
+            }
         }
         if box_area_px2(gb) < min_area {
             return;
@@ -1022,10 +1034,7 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
         }
     };
 
-    let (multi_groups, multi_polys): (usize, usize) = groups
-        .iter()
-        .filter(|g| g.len() > 1)
-        .fold((0, 0), |(c, p), g| (c + 1, p + g.len()));
+    let (multi_groups, multi_polys): (usize, usize) = groups.iter().filter(|g| g.len() > 1).fold((0, 0), |(c, p), g| (c + 1, p + g.len()));
     let mut out = Vec::with_capacity(groups.len());
     if multi_groups >= 4 && multi_polys >= 256 {
         // Parallelize multi-polygon groups across cores while preserving exact group output order.

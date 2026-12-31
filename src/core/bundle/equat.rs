@@ -25,27 +25,18 @@ struct Entry {
 
 impl FaceWriters {
     pub fn finish_equat(mut self, output: &Path, source: &str) -> Result<u64> {
-        ensure!(
-            self.xyz.is_none(),
-            ".equat needs EqualTiles face coordinates"
-        );
+        ensure!(self.xyz.is_none(), ".equat needs EqualTiles face coordinates");
         let TileKind::VectorMlt { layers, extent } = &self.spec.kind else {
             anyhow::bail!(".equat output currently supports vector MLT");
         };
-        ensure!(
-            self.spec.authalic.is_some(),
-            ".equat holds tiles cut by authalic latitude only"
-        );
+        ensure!(self.spec.authalic.is_some(), ".equat holds tiles cut by authalic latitude only");
         ensure!(!self.open.is_empty(), ".equat output has no tiles");
 
         let mut summaries = Vec::new();
         let mut reusable = HashMap::new();
         for (&face, scratch) in &mut self.open {
             scratch.out.flush()?;
-            for (off, _) in std::mem::take(&mut scratch.dedup)
-                .into_values()
-                .chain(std::mem::take(&mut scratch.ptr_dedup).into_values())
-            {
+            for (off, _) in std::mem::take(&mut scratch.dedup).into_values().chain(std::mem::take(&mut scratch.ptr_dedup).into_values()) {
                 reusable.insert((face, off), None);
             }
             scratch.chunks.par_iter_mut().try_for_each(|chunk| -> Result<()> {
@@ -56,12 +47,7 @@ impl FaceWriters {
                 chunk.sort_unstable_by_key(|entry| entry.id);
                 Ok(())
             })?;
-            summaries.push(FaceSummary {
-                face,
-                file: String::new(),
-                tiles: scratch.tile_count,
-                bytes: scratch.len,
-            });
+            summaries.push(FaceSummary { face, file: String::new(), tiles: scratch.tile_count, bytes: scratch.len });
         }
 
         let mut dirs = Directory::new(&self.scratch)?;
@@ -79,10 +65,7 @@ impl FaceWriters {
                 while let Some((chunk, i)) = merge.next(&scratch.chunks) {
                     let tile = &mut scratch.chunks[chunk][i];
                     let (id, offset, len) = (tile.id, tile.off() as u64, tile.len() as u32);
-                    ensure!(
-                        previous.is_none_or(|last| id > last),
-                        "duplicate .equat tile {id}"
-                    );
+                    ensure!(previous.is_none_or(|last| id > last), "duplicate .equat tile {id}");
                     previous = Some(id);
                     min_order.get_or_insert(order);
                     max_order = order;
@@ -91,12 +74,7 @@ impl FaceWriters {
 
                     let slot = reusable.get_mut(&(face, offset));
                     let data_offset = slot.as_ref().and_then(|slot| **slot);
-                    let entry = Entry {
-                        id,
-                        offset: data_offset.unwrap_or(data_len),
-                        len,
-                        run: 1,
-                    };
+                    let entry = Entry { id, offset: data_offset.unwrap_or(data_len), len, run: 1 };
                     if data_offset.is_some() {
                         tile.off_len &= !TILE_LEN_MASK; // Length 0: this record refers to payload already written by an earlier tile.
                     } else {
@@ -108,11 +86,7 @@ impl FaceWriters {
                     }
 
                     if let Some(last) = pending.as_mut() {
-                        if last.id + u64::from(last.run) == entry.id
-                            && last.offset == entry.offset
-                            && last.len == entry.len
-                            && last.run < u32::MAX
-                        {
+                        if last.id + u64::from(last.run) == entry.id && last.offset == entry.offset && last.len == entry.len && last.run < u32::MAX {
                             last.run += 1;
                             continue;
                         }
@@ -123,21 +97,13 @@ impl FaceWriters {
                 }
             }
         }
-        ensure!(
-            tile_count == summaries.iter().map(|face| face.tiles).sum::<u64>(),
-            "a tile falls outside the .equat bundle's order range"
-        );
+        ensure!(tile_count == summaries.iter().map(|face| face.tiles).sum::<u64>(), "a tile falls outside the .equat bundle's order range");
         dirs.push(pending.context("no tile in the requested order range")?)?;
         let min_order = min_order.unwrap();
         let root = dirs.finish()?;
 
         let mut metadata = catalog(&summaries, &self.spec, source)?;
-        metadata["faces"] = json!(
-            summaries
-                .iter()
-                .map(|f| json!({"face": f.face, "tiles": f.tiles, "bytes": f.bytes}))
-                .collect::<Vec<_>>()
-        );
+        metadata["faces"] = json!(summaries.iter().map(|f| json!({"face": f.face, "tiles": f.tiles, "bytes": f.bytes})).collect::<Vec<_>>());
         metadata["minOrder"] = json!(min_order);
         metadata["maxOrder"] = json!(max_order);
         metadata["vector_layers"] = json!(
@@ -157,39 +123,22 @@ impl FaceWriters {
         let meta_offset = (HEADER_LEN + root.len()) as u64;
         let leaf_offset = meta_offset + metadata.len() as u64;
         let data_offset = leaf_offset + dirs.leaf_len;
-        for (i, value) in [
-            HEADER_LEN as u64,
-            root.len() as u64,
-            meta_offset,
-            metadata.len() as u64,
-            leaf_offset,
-            dirs.leaf_len,
-            data_offset,
-            data_len,
-            tile_count,
-            dirs.entries,
-            content_count,
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, value) in
+            [HEADER_LEN as u64, root.len() as u64, meta_offset, metadata.len() as u64, leaf_offset, dirs.leaf_len, data_offset, data_len, tile_count, dirs.entries, content_count]
+                .into_iter()
+                .enumerate()
         {
             header[8 + i * 8..16 + i * 8].copy_from_slice(&value.to_le_bytes());
         }
         // Clustered, gzip directories and tile data, MLT.
         header[96..102].copy_from_slice(&[1, 2, 2, 6, min_order, max_order]);
-        for (i, bound) in [-1_800_000_000i32, -900_000_000, 1_800_000_000, 900_000_000]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, bound) in [-1_800_000_000i32, -900_000_000, 1_800_000_000, 900_000_000].into_iter().enumerate() {
             header[102 + i * 4..106 + i * 4].copy_from_slice(&bound.to_le_bytes());
         }
         header[118] = min_order;
         header[127..129].copy_from_slice(&mask.to_le_bytes());
 
-        let parent = output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let mut builder = tempfile::Builder::new();
         builder.prefix(".equat-output-");
         // A temporary file is its owner's alone, which persisting keeps: ask for the permissions
@@ -216,15 +165,12 @@ impl FaceWriters {
             for order in min_order..=max_order {
                 for (face, scratch) in &self.open {
                     let mut merge = Merge::new(&scratch.chunks, *face, order);
-                    let (reader, position) =
-                        readers.get_mut(face).expect("scratch reader for each face");
+                    let (reader, position) = readers.get_mut(face).expect("scratch reader for each face");
                     while let Some((chunk, i)) = merge.next(&scratch.chunks) {
                         let tile = scratch.chunks[chunk][i];
                         let (offset, len) = (tile.off() as u64, tile.len());
                         if len > 0 {
-                            reader.seek_relative(
-                                i64::try_from(offset)? - i64::try_from(*position)?,
-                            )?;
+                            reader.seek_relative(i64::try_from(offset)? - i64::try_from(*position)?)?;
                             payload.resize(len, 0);
                             reader.read_exact(&mut payload)?;
                             out.write_all(&payload)?;
@@ -244,13 +190,7 @@ impl FaceWriters {
 fn tile_id(face: u8, order: u8, x: u32, y: u32) -> u64 {
     fn spread(value: u32) -> u64 {
         let mut v = u64::from(value);
-        for (shift, mask) in [
-            (16, 0x0000_ffff_0000_ffff),
-            (8, 0x00ff_00ff_00ff_00ff),
-            (4, 0x0f0f_0f0f_0f0f_0f0f),
-            (2, 0x3333_3333_3333_3333),
-            (1, 0x5555_5555_5555_5555),
-        ] {
+        for (shift, mask) in [(16, 0x0000_ffff_0000_ffff), (8, 0x00ff_00ff_00ff_00ff), (4, 0x0f0f_0f0f_0f0f_0f0f), (2, 0x3333_3333_3333_3333), (1, 0x5555_5555_5555_5555)] {
             v = (v | (v << shift)) & mask;
         }
         v
@@ -270,21 +210,8 @@ impl Merge {
     fn new(chunks: &[Vec<TileEntry>], face: u8, order: u8) -> Self {
         let first = tile_id(face, order, 0, 0);
         let end = first + (1u64 << (2 * order));
-        let ranges: Vec<_> = chunks
-            .iter()
-            .map(|chunk| {
-                (
-                    chunk.partition_point(|entry| entry.id < first),
-                    chunk.partition_point(|entry| entry.id < end),
-                )
-            })
-            .collect();
-        let heap = ranges
-            .iter()
-            .enumerate()
-            .filter(|(_, (next, end))| next < end)
-            .map(|(chunk, (next, _))| Reverse((chunks[chunk][*next].id, chunk)))
-            .collect();
+        let ranges: Vec<_> = chunks.iter().map(|chunk| (chunk.partition_point(|entry| entry.id < first), chunk.partition_point(|entry| entry.id < end))).collect();
+        let heap = ranges.iter().enumerate().filter(|(_, (next, end))| next < end).map(|(chunk, (next, _))| Reverse((chunks[chunk][*next].id, chunk))).collect();
         Self { ranges, heap }
     }
 
@@ -314,9 +241,7 @@ impl Directory {
         Ok(Self {
             buffer: Vec::with_capacity(LEAF_ENTRIES),
             pointers: Vec::new(),
-            leaves: tempfile::Builder::new()
-                .prefix("equat-leaves-")
-                .tempfile_in(scratch)?,
+            leaves: tempfile::Builder::new().prefix("equat-leaves-").tempfile_in(scratch)?,
             leaf_len: 0,
             entries: 0,
         })
@@ -332,12 +257,7 @@ impl Directory {
     }
 
     fn append_leaf(&mut self, id: u64, bytes: &[u8]) -> Result<()> {
-        self.pointers.push(Entry {
-            id,
-            offset: self.leaf_len,
-            len: u32::try_from(bytes.len())?,
-            run: 0,
-        });
+        self.pointers.push(Entry { id, offset: self.leaf_len, len: u32::try_from(bytes.len())?, run: 0 });
         self.leaves.write_all(bytes)?;
         self.leaf_len += bytes.len() as u64;
         Ok(())
@@ -394,14 +314,7 @@ fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
     }
     let mut end = None;
     for entry in entries {
-        varint(
-            &mut bytes,
-            if end == Some(entry.offset) {
-                0
-            } else {
-                entry.offset + 1
-            },
-        );
+        varint(&mut bytes, if end == Some(entry.offset) { 0 } else { entry.offset + 1 });
         end = Some(entry.offset + u64::from(entry.len));
     }
     gzip(&bytes)
@@ -468,8 +381,7 @@ mod tests {
         assert_eq!(&bytes[value(56) as usize..], [first, second].concat());
 
         let mut metadata = String::new();
-        GzDecoder::new(&bytes[value(24) as usize..value(40) as usize])
-            .read_to_string(&mut metadata)?;
+        GzDecoder::new(&bytes[value(24) as usize..value(40) as usize]).read_to_string(&mut metadata)?;
         let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
         assert_eq!(metadata["maxOrder"], 1);
         assert_eq!(metadata["equaltiles"]["tileY"], "up");
@@ -515,13 +427,7 @@ mod tests {
         let mut writer = writers(dir.path(), 0, &HealpixAuthalic::new(&Grs80))?;
         writer.add(0, 0, 0, 0, b"one")?;
         writer.add(0, 0, 0, 0, b"two")?;
-        assert!(
-            writer
-                .finish_equat(&output, "test")
-                .unwrap_err()
-                .to_string()
-                .contains("duplicate")
-        );
+        assert!(writer.finish_equat(&output, "test").unwrap_err().to_string().contains("duplicate"));
         assert_eq!(std::fs::read(&output)?, b"existing");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
         Ok(())

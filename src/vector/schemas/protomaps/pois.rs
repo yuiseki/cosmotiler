@@ -152,25 +152,132 @@ fn point_zoom(kind: &str, t: &[(&str, &str)]) -> i64 {
         z = 17;
     }
     if k(&[
-        "clinic", "dentist", "doctors", "social_facility", "baby_hatch", "childcare", "car_sharing", "bureau_de_change", "emergency_phone",
-        "karaoke", "karaoke_box", "money_transfer", "car_wash", "hunting_stand", "studio", "boat_storage", "gambling",
-        "adult_gaming_centre", "sanitary_dump_station", "animal", "roller_coaster", "summer_toboggan", "carousel", "amusement_ride",
-        "maze", "memorial", "district", "pitch", "playground", "slipway", "scuba_diving", "atv", "motorcycle", "snowmobile", "art",
-        "bakery", "beauty", "bookmaker", "books", "butcher", "car", "car_parts", "car_repair", "clothes", "computer", "convenience",
-        "fashion", "florist", "garden_centre", "gift", "golf", "greengrocer", "grocery", "hairdresser", "hifi", "jewelry", "lottery",
-        "mobile_phone", "newsagent", "optician", "perfumery", "ship_chandler", "stationery", "tobacco", "travel_agency", "artwork",
-        "hanami", "trail_riding_station", "bed_and_breakfast", "chalet", "guest_house", "hostel",
+        "clinic",
+        "dentist",
+        "doctors",
+        "social_facility",
+        "baby_hatch",
+        "childcare",
+        "car_sharing",
+        "bureau_de_change",
+        "emergency_phone",
+        "karaoke",
+        "karaoke_box",
+        "money_transfer",
+        "car_wash",
+        "hunting_stand",
+        "studio",
+        "boat_storage",
+        "gambling",
+        "adult_gaming_centre",
+        "sanitary_dump_station",
+        "animal",
+        "roller_coaster",
+        "summer_toboggan",
+        "carousel",
+        "amusement_ride",
+        "maze",
+        "memorial",
+        "district",
+        "pitch",
+        "playground",
+        "slipway",
+        "scuba_diving",
+        "atv",
+        "motorcycle",
+        "snowmobile",
+        "art",
+        "bakery",
+        "beauty",
+        "bookmaker",
+        "books",
+        "butcher",
+        "car",
+        "car_parts",
+        "car_repair",
+        "clothes",
+        "computer",
+        "convenience",
+        "fashion",
+        "florist",
+        "garden_centre",
+        "gift",
+        "golf",
+        "greengrocer",
+        "grocery",
+        "hairdresser",
+        "hifi",
+        "jewelry",
+        "lottery",
+        "mobile_phone",
+        "newsagent",
+        "optician",
+        "perfumery",
+        "ship_chandler",
+        "stationery",
+        "tobacco",
+        "travel_agency",
+        "artwork",
+        "hanami",
+        "trail_riding_station",
+        "bed_and_breakfast",
+        "chalet",
+        "guest_house",
+        "hostel",
     ]) {
         z = 16;
     }
     if v(t, "name").is_none()
         && k(&[
-            "atm", "bbq", "bench", "bicycle_parking", "bicycle_rental", "bicycle_repair_station", "boat_storage", "bureau_de_change",
-            "car_rental", "car_sharing", "car_wash", "charging_station", "customs", "drinking_water", "fuel", "harbourmaster",
-            "hunting_stand", "karaoke_box", "life_ring", "money_transfer", "motorcycle_parking", "parking", "picnic_table", "post_box",
-            "ranger_station", "recycling", "sanitary_dump_station", "shelter", "shower", "taxi", "telephone", "toilets",
-            "waste_basket", "waste_disposal", "water_point", "watering_place", "landmark", "wayside_cross", "dog_park", "firepit",
-            "fishing", "pitch", "playground", "slipway", "swimming_area", "alpine_hut", "information", "picnic_site", "viewpoint",
+            "atm",
+            "bbq",
+            "bench",
+            "bicycle_parking",
+            "bicycle_rental",
+            "bicycle_repair_station",
+            "boat_storage",
+            "bureau_de_change",
+            "car_rental",
+            "car_sharing",
+            "car_wash",
+            "charging_station",
+            "customs",
+            "drinking_water",
+            "fuel",
+            "harbourmaster",
+            "hunting_stand",
+            "karaoke_box",
+            "life_ring",
+            "money_transfer",
+            "motorcycle_parking",
+            "parking",
+            "picnic_table",
+            "post_box",
+            "ranger_station",
+            "recycling",
+            "sanitary_dump_station",
+            "shelter",
+            "shower",
+            "taxi",
+            "telephone",
+            "toilets",
+            "waste_basket",
+            "waste_disposal",
+            "water_point",
+            "watering_place",
+            "landmark",
+            "wayside_cross",
+            "dog_park",
+            "firepit",
+            "fishing",
+            "pitch",
+            "playground",
+            "slipway",
+            "swimming_area",
+            "alpine_hut",
+            "information",
+            "picnic_site",
+            "viewpoint",
             "wilderness_hut",
         ])
     {
@@ -214,9 +321,7 @@ fn polygon_zoom(kind: &str, t: &[(&str, &str)], area: f64, height: f64) -> i64 {
         if within(height, 100.0, None) {
             z = 11;
         }
-        if k(&["hotel", "hostel", "parking", "bank", "place_of_worship", "jewelry", "yes", "restaurant", "coworking_space", "clothes", "art", "school"])
-            && h(20.0, 100.0)
-        {
+        if k(&["hotel", "hostel", "parking", "bank", "place_of_worship", "jewelry", "yes", "restaurant", "coworking_space", "clothes", "art", "school"]) && h(20.0, 100.0) {
             z = 13;
         }
         if kind == "storage_rental" {
@@ -338,14 +443,7 @@ pub fn overture(r: &Record<'_>, name: Option<&str>, cx: &Ctx<'_>) -> Option<Part
 }
 
 /// Columnar fast path for [`overture`].
-pub fn overture_fields(
-    category: &str,
-    primary_cat: Option<&str>,
-    confidence: f64,
-    wikidata: Option<&str>,
-    name: Option<&str>,
-    cx: &Ctx<'_>,
-) -> Option<Part> {
+pub fn overture_fields(category: &str, primary_cat: Option<&str>, confidence: f64, wikidata: Option<&str>, name: Option<&str>, cx: &Ctx<'_>) -> Option<Part> {
     let kind = match category {
         "accommodation" if primary_cat == Some("hostel") => "hostel",
         "airport" => "aerodrome",
@@ -389,7 +487,13 @@ pub fn make(t: &[(&str, &str)], s: Shape, cx: &Ctx<'_>, out: &mut Made) {
             }
             if z < 14 {
                 let n = name.encode_utf16().count();
-                z += if n > 45 { 2 } else if n > 30 { 1 } else { 0 };
+                z += if n > 45 {
+                    2
+                } else if n > 30 {
+                    1
+                } else {
+                    0
+                };
             }
             z
         }

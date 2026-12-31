@@ -3,8 +3,7 @@ use cosmotiler::hpx::{to_face, to_lon_lat};
 
 #[test]
 fn face_coordinates_match_the_reference() {
-    let fx: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/face-xy.json")).unwrap();
+    let fx: serde_json::Value = serde_json::from_str(include_str!("fixtures/face-xy.json")).unwrap();
     let points = fx["points"].as_array().unwrap();
     assert!(points.len() > 300);
     let mut bad = vec![];

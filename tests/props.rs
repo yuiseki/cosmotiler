@@ -17,11 +17,14 @@ fn props_come_back_from_their_bytes() {
     let mut b = vec![];
     props::encode(&p, &mut b);
     assert_eq!(props::decode(&b), p);
-    assert_eq!(props::decode(&{
-        let mut b = vec![];
-        props::encode(&Props::new(), &mut b);
-        b
-    }), Props::new());
+    assert_eq!(
+        props::decode(&{
+            let mut b = vec![];
+            props::encode(&Props::new(), &mut b);
+            b
+        }),
+        Props::new()
+    );
 }
 
 #[test]
@@ -40,9 +43,7 @@ fn the_interner_numbers_distinct_props_in_the_order_seen() {
     let mut i = PropsInterner::default();
     let a = sample();
     let b = Props::new().with("kind", "water");
-    let ids: Vec<u32> = (0..3000)
-        .map(|n| if n % 2 == 0 { i.intern(&a) } else { i.intern(&b.clone().with("population", n as i64 / 2)) })
-        .collect();
+    let ids: Vec<u32> = (0..3000).map(|n| if n % 2 == 0 { i.intern(&a) } else { i.intern(&b.clone().with("population", n as i64 / 2)) }).collect();
     assert_eq!(ids[0], 0);
     assert_eq!(ids[2], 0);
     assert_eq!(ids[1], 1);

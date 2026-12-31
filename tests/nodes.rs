@@ -41,12 +41,7 @@ fn dense_nodes_are_compact_and_handle_large_gaps_and_negative_ids() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = NodeStore::create(dir.path()).unwrap();
     // Negative IDs, dense consecutive run, and a >u32::MAX chunk gap.
-    let mut input = vec![
-        (-1000i64, -100, -200),
-        (-65, -65, 65),
-        (-64, -64, 64),
-        (-1, -1, 1),
-    ];
+    let mut input = vec![(-1000i64, -100, -200), (-65, -65, 65), (-64, -64, 64), (-1, -1, 1)];
     for i in 0..5000i64 {
         input.push((i, (i as i32) * 3, -(i as i32) * 5));
     }
@@ -60,14 +55,7 @@ fn dense_nodes_are_compact_and_handle_large_gaps_and_negative_ids() {
     assert_eq!(s.len(), input.len() as u64);
 
     // Verify file size is well below the old 16 bytes/node for dense data (expect ~8.5 B/node).
-    let file_size = std::fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .metadata()
-        .unwrap()
-        .len();
+    let file_size = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().metadata().unwrap().len();
     assert!(
         file_size < (input.len() as u64) * 10,
         "expected <10 B/node for dense nodes, got {} bytes for {} nodes ({:.2} B/node)",
@@ -89,14 +77,7 @@ fn delta_zigzag_handles_extreme_i32_jumps_and_compresses_dense_coords() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = NodeStore::create(dir.path()).unwrap();
     // Extreme wrapping deltas inside one 64-ID chunk.
-    let extreme = vec![
-        (0i64, i32::MIN, i32::MAX),
-        (1, i32::MAX, i32::MIN),
-        (2, -1_800_000_000, 900_000_000),
-        (3, 1_800_000_000, -900_000_000),
-        (4, 0, 0),
-        (63, 0, 0),
-    ];
+    let extreme = vec![(0i64, i32::MIN, i32::MAX), (1, i32::MAX, i32::MIN), (2, -1_800_000_000, 900_000_000), (3, 1_800_000_000, -900_000_000), (4, 0, 0), (63, 0, 0)];
     w.append(&extreme).unwrap();
     // Dense realistic urban coordinates (small ~10m steps = 1000 decimicro degrees) across 640 nodes.
     let mut dense = Vec::with_capacity(640);
@@ -113,10 +94,7 @@ fn delta_zigzag_handles_extreme_i32_jumps_and_compresses_dense_coords() {
         assert_eq!(s.get_raw(id), Some([lo, la]), "mismatch at id {id}");
     }
     let file_size = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().metadata().unwrap().len();
-    assert!(
-        file_size < (dense.len() as u64) * 5,
-        "expected <5 B/node for dense delta-compressed nodes, got {file_size} bytes"
-    );
+    assert!(file_size < (dense.len() as u64) * 5, "expected <5 B/node for dense delta-compressed nodes, got {file_size} bytes");
 
     // Test get_raw_into with ascending, repeated (closed ring), descending, and cross-chunk IDs.
     let query = vec![1000, 1001, 1005, 1005, 1002, 1063, 1064, 1070, 1000];
@@ -164,15 +142,15 @@ fn cursor_matches_single_lookups_across_pages_descending_closed_rings_and_thread
     let queries: Vec<(Vec<i64>, bool)> = vec![
         (vec![], true),
         (vec![0], true),
-        (vec![0, 1, 2, 3, 0], true),                              // closed ring in 1 chunk
-        (vec![63, 62, 61, 60, 10, 5, 0], true),                   // descending in 1 chunk
-        (vec![10, 64, 128, 63, 10], true),                        // closed ring across chunks
-        (vec![500, 501, 4_500, 4_501, 500], true),                // closed ring across pages
-        (vec![100_000, 100_019, 100_038, 100_000], true),         // sparse closed ring
-        (vec![7_999, 100_000, 156_981, 0], true),                 // page boundary extremes
-        (vec![99_999, 100_000, 99_999], false),                   // closed ring, missing first node
-        (vec![10, 99_999, 10], false),                            // closed ring, missing interior node
-        (vec![100_000, 100_001, 100_019], false),                 // missing bit inside existing sparse chunk
+        (vec![0, 1, 2, 3, 0], true),                      // closed ring in 1 chunk
+        (vec![63, 62, 61, 60, 10, 5, 0], true),           // descending in 1 chunk
+        (vec![10, 64, 128, 63, 10], true),                // closed ring across chunks
+        (vec![500, 501, 4_500, 4_501, 500], true),        // closed ring across pages
+        (vec![100_000, 100_019, 100_038, 100_000], true), // sparse closed ring
+        (vec![7_999, 100_000, 156_981, 0], true),         // page boundary extremes
+        (vec![99_999, 100_000, 99_999], false),           // closed ring, missing first node
+        (vec![10, 99_999, 10], false),                    // closed ring, missing interior node
+        (vec![100_000, 100_001, 100_019], false),         // missing bit inside existing sparse chunk
     ];
 
     // Single cursor reused across all queries (verifies failed lookups don't corrupt cursor state).

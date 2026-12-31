@@ -46,12 +46,7 @@ pub struct CpuRunResult {
 ///
 /// `tolerance_px`: `0.0` for exact parity with the unsimplified GPU Monoid-Scan PoC, or
 /// `tiler::SIMPLIFY_PX` (0.5) to measure production simplification overhead.
-pub fn run_cpu_reference(
-    soa: &SoaLines,
-    num_threads: Option<usize>,
-    tolerance_px: f64,
-    collect_output: bool,
-) -> CpuRunResult {
+pub fn run_cpu_reference(soa: &SoaLines, num_threads: Option<usize>, tolerance_px: f64, collect_output: bool) -> CpuRunResult {
     let exec = || {
         let t0 = Instant::now();
         let n_lines = soa.num_lines();
@@ -64,33 +59,17 @@ pub fn run_cpu_reference(
                     let s = soa.line_offsets[l] as usize;
                     let e = soa.line_offsets[l + 1] as usize;
                     let line_id = soa.line_ids[l];
-                    let pts: Vec<Pt> = (s..e)
-                        .map(|i| [soa.coords_x[i] as f64 * 1e-7, soa.coords_y[i] as f64 * 1e-7])
-                        .collect();
-                    let projected: Vec<Vec<Pt>> = wm
-                        .project_line(&pts, TOL)
-                        .into_iter()
-                        .map(|(_, p)| p)
-                        .collect();
+                    let pts: Vec<Pt> = (s..e).map(|i| [soa.coords_x[i] as f64 * 1e-7, soa.coords_y[i] as f64 * 1e-7]).collect();
+                    let projected: Vec<Vec<Pt>> = wm.project_line(&pts, TOL).into_iter().map(|(_, p)| p).collect();
                     if projected.is_empty() {
                         return (line_id, Vec::new());
                     }
-                    let ff = FaceFeature {
-                        face: 0,
-                        layer: 0,
-                        props: line_id,
-                        min: ZOOM_Z14,
-                        max: ZOOM_Z14,
-                        geom: FaceGeom::Lines(projected),
-                    };
+                    let ff = FaceFeature { face: 0, layer: 0, props: line_id, min: ZOOM_Z14, max: ZOOM_Z14, geom: FaceGeom::Lines(projected) };
                     let pieces = tiler::cut_simplified(&ff, ZOOM_Z14, 0.0, Some(0.0), 0.0, tolerance_px);
                     let mut out = Vec::with_capacity(pieces.len());
                     for ((z, _face, ix, iy), geom) in pieces {
                         if let TileGeom::Lines(ls) = geom {
-                            let converted: Vec<Vec<[i16; 2]>> = ls
-                                .into_iter()
-                                .map(|poly| poly.into_iter().map(|[x, y]| [x as i16, y as i16]).collect())
-                                .collect();
+                            let converted: Vec<Vec<[i16; 2]>> = ls.into_iter().map(|poly| poly.into_iter().map(|[x, y]| [x as i16, y as i16]).collect()).collect();
                             out.push((pack_tile_key(z, ix, iy), converted));
                         }
                     }
@@ -111,12 +90,7 @@ pub fn run_cpu_reference(
                     tiles.entry(tk).or_default().entry(line_id).or_default().extend(ls);
                 }
             }
-            CpuRunResult {
-                elapsed,
-                total_tile_pieces,
-                total_output_vertices,
-                tiles,
-            }
+            CpuRunResult { elapsed, total_tile_pieces, total_output_vertices, tiles }
         } else {
             // Benchmark mode: avoid BTreeMap aggregation overhead, measure pure projection + clip + quantize.
             let (total_tile_pieces, total_output_vertices): (usize, usize) = (0..n_lines)
@@ -131,22 +105,11 @@ pub fn run_cpu_reference(
                         for i in s..e {
                             pts.push([soa.coords_x[i] as f64 * 1e-7, soa.coords_y[i] as f64 * 1e-7]);
                         }
-                        let projected: Vec<Vec<Pt>> = wm
-                            .project_line(pts, TOL)
-                            .into_iter()
-                            .map(|(_, p)| p)
-                            .collect();
+                        let projected: Vec<Vec<Pt>> = wm.project_line(pts, TOL).into_iter().map(|(_, p)| p).collect();
                         if projected.is_empty() {
                             return (0usize, 0usize);
                         }
-                        let ff = FaceFeature {
-                            face: 0,
-                            layer: 0,
-                            props: line_id,
-                            min: ZOOM_Z14,
-                            max: ZOOM_Z14,
-                            geom: FaceGeom::Lines(projected),
-                        };
+                        let ff = FaceFeature { face: 0, layer: 0, props: line_id, min: ZOOM_Z14, max: ZOOM_Z14, geom: FaceGeom::Lines(projected) };
                         let pieces = tiler::cut_simplified(&ff, ZOOM_Z14, 0.0, Some(0.0), 0.0, tolerance_px);
                         let mut p_cnt = 0usize;
                         let mut v_cnt = 0usize;
@@ -164,21 +127,13 @@ pub fn run_cpu_reference(
                 .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
 
             let elapsed = t0.elapsed();
-            CpuRunResult {
-                elapsed,
-                total_tile_pieces,
-                total_output_vertices,
-                tiles: BTreeMap::new(),
-            }
+            CpuRunResult { elapsed, total_tile_pieces, total_output_vertices, tiles: BTreeMap::new() }
         }
     };
 
     match num_threads {
         Some(n) => {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(n)
-                .build()
-                .expect("failed to build rayon pool");
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build().expect("failed to build rayon pool");
             pool.install(exec)
         }
         None => exec(),

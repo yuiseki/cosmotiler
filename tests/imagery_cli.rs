@@ -97,7 +97,9 @@ fn unknown_options_are_refused() {
 
 #[test]
 fn zooms_and_tile_sizes_out_of_range_are_refused() {
-    for (args, says) in [(["--tile-size", "0"], "--tile-size"), (["--tile-size", "255"], "--tile-size"), (["--tile-size", "8192"], "--tile-size"), (["--max-zoom", "30"], "--max-zoom")] {
+    for (args, says) in
+        [(["--tile-size", "0"], "--tile-size"), (["--tile-size", "255"], "--tile-size"), (["--tile-size", "8192"], "--tile-size"), (["--max-zoom", "30"], "--max-zoom")]
+    {
         let e = error(&["in.tif", "out.pmtiles", args[0], args[1]]);
         assert!(e.contains(says) && !e.contains("opening"), "{args:?}: {e}");
     }
@@ -160,7 +162,11 @@ fn entries(archive: &Path) -> Vec<(u64, u64, u64, u64)> {
     let b = std::fs::read(archive).unwrap();
     let (at, len) = (u64_at(&b, 8) as usize, u64_at(&b, 16) as usize);
     let mut d = vec![];
-    if b[97] == 2 { flate2::read::GzDecoder::new(&b[at..at + len]).read_to_end(&mut d).unwrap(); } else { d.extend(&b[at..at + len]); }
+    if b[97] == 2 {
+        flate2::read::GzDecoder::new(&b[at..at + len]).read_to_end(&mut d).unwrap();
+    } else {
+        d.extend(&b[at..at + len]);
+    }
     let mut at = 0;
     let mut next = || {
         let (mut v, mut shift) = (0u64, 0);
@@ -169,7 +175,9 @@ fn entries(archive: &Path) -> Vec<(u64, u64, u64, u64)> {
             at += 1;
             v |= u64::from(byte & 0x7f) << shift;
             shift += 7;
-            if byte < 0x80 { return v; }
+            if byte < 0x80 {
+                return v;
+            }
         }
     };
     let n = next() as usize;

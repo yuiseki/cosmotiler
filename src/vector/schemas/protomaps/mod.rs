@@ -40,10 +40,10 @@ mod water;
 
 use std::sync::OnceLock;
 
+use crate::vector::linemerge::LineMerge;
 use crate::vector::props::{Props, TileProps};
 use crate::vector::schema::{Class, Drawn, Made, Member, Schema, Shape, planetiler_tolerance_px};
 use crate::vector::sources::qrank::QRank;
-use crate::vector::linemerge::LineMerge;
 use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// The Protomaps basemap's layers, in the order of its profile.
@@ -116,32 +116,9 @@ const K_BOUNDARY: u32 = 1 << 19;
 const K_AREA_AEROWAY: u32 = 1 << 20;
 const K_NAME: u32 = 1 << 21;
 
-const K_LANDUSE_ANY: u32 = K_AMENITY
-    | K_LANDUSE
-    | K_AEROWAY
-    | K_LEISURE
-    | K_MAN_MADE
-    | K_NATURAL
-    | K_HIGHWAY
-    | K_WATERWAY
-    | K_RAILWAY
-    | K_TOURISM
-    | K_AREA_AEROWAY
-    | K_PLACE
-    | K_BOUNDARY;
-const K_POIS_ANY: u32 = K_AEROWAY
-    | K_AMENITY
-    | K_ATTRACTION
-    | K_BOUNDARY
-    | K_CRAFT
-    | K_HIGHWAY
-    | K_HISTORIC
-    | K_LANDUSE
-    | K_LEISURE
-    | K_NATURAL
-    | K_RAILWAY
-    | K_SHOP
-    | K_TOURISM;
+const K_LANDUSE_ANY: u32 =
+    K_AMENITY | K_LANDUSE | K_AEROWAY | K_LEISURE | K_MAN_MADE | K_NATURAL | K_HIGHWAY | K_WATERWAY | K_RAILWAY | K_TOURISM | K_AREA_AEROWAY | K_PLACE | K_BOUNDARY;
+const K_POIS_ANY: u32 = K_AEROWAY | K_AMENITY | K_ATTRACTION | K_BOUNDARY | K_CRAFT | K_HIGHWAY | K_HISTORIC | K_LANDUSE | K_LEISURE | K_NATURAL | K_RAILWAY | K_SHOP | K_TOURISM;
 const K_ROADS_ANY: u32 = K_HIGHWAY | K_RAILWAY | K_AERIALWAY | K_MAN_MADE | K_ROUTE | K_AEROWAY;
 const K_WATER_ANY: u32 = K_NATURAL | K_WATERWAY | K_AMENITY | K_LEISURE | K_LANDUSE | K_PLACE;
 

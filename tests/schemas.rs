@@ -113,8 +113,8 @@ fn shortbread_keeps_every_place_label_at_every_zoom_as_planetiler_does() {
 
 #[test]
 fn openmaptiles_reads_lengths_names_and_house_numbers_as_planetiler_does() {
-    use cosmotiler::openmaptiles::util::{meters, names, only_latin, remove_latin};
     use cosmotiler::openmaptiles::housenumber::display;
+    use cosmotiler::openmaptiles::util::{meters, names, only_latin, remove_latin};
     assert_eq!(meters("12"), Some(12.0));
     assert_eq!(meters("12 m"), Some(12.0));
     assert_eq!(meters("1.5km"), Some(1500.0));

@@ -16,14 +16,14 @@ use anyhow::{Result, bail};
 use osmpbf::{Blob, BlobReader, BlobType, ByteOffset, PrimitiveBlock, RelMemberType};
 use rayon::prelude::*;
 
-pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_closed, assemble_open, contains, group_rings};
-use crate::vector::geom::{Pt, Rect, clip_polygon_with_tol, signed_area};
 use crate::members::{CoastStore, CoastWriter, MemberStore, MemberWriter};
 use crate::nodes::{EncodedNodeBlock, NodeStore};
-use crate::spill::Spill;
 use crate::schema::{Draw, Drawn, Made, Member, Props, PropsInterner, PropsTable, Schema, Shape, Tags};
-use crate::vector::geom::{area_m2, area_world, bbox_area_world, length_world, centroid, centroid_if_convex, point_on_surface};
+use crate::spill::Spill;
 use crate::tiler::Piece;
+pub use crate::vector::geom::{Feature, Geom, Polygon, assemble, assemble_closed, assemble_open, contains, group_rings};
+use crate::vector::geom::{Pt, Rect, clip_polygon_with_tol, signed_area};
+use crate::vector::geom::{area_m2, area_world, bbox_area_world, centroid, centroid_if_convex, length_world, point_on_surface};
 
 #[derive(Debug, Default)]
 pub struct Timings {
@@ -567,13 +567,7 @@ fn read_ahead(path: &Path, start: Option<ByteOffset>) -> Result<Receiver<Result<
                     return;
                 }
                 Ok((batch, pos)) => {
-                    let do_dec = || {
-                        batch
-                            .par_iter()
-                            .map(|b| b.to_primitiveblock())
-                            .collect::<std::result::Result<Vec<_>, _>>()
-                            .map_err(anyhow::Error::from)
-                    };
+                    let do_dec = || batch.par_iter().map(|b| b.to_primitiveblock()).collect::<std::result::Result<Vec<_>, _>>().map_err(anyhow::Error::from);
                     let decoded = match &pool {
                         Some(p) => p.install(do_dec),
                         None => do_dec(),
@@ -684,7 +678,15 @@ pub(crate) fn cut_features(schema: &dyn Schema, proj: &dyn crate::core::projecti
 
 /// [`cut_features`], for no more than the Web Mercator tiles that meet a box (west, south, east,
 /// north) when one is given.
-pub(crate) fn cut_features_within(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, features: &[Feature], min: u8, max: u8, within: Option<[f64; 4]>, o: &mut BlockOut) {
+pub(crate) fn cut_features_within(
+    schema: &dyn Schema,
+    proj: &dyn crate::core::projection::TileProjection,
+    features: &[Feature],
+    min: u8,
+    max: u8,
+    within: Option<[f64; 4]>,
+    o: &mut BlockOut,
+) {
     let mut seen: FastMap<&Props, u32> = FastMap::with_capacity_and_hasher(features.len().min(4096), Default::default());
     let mut few_of: FastMap<u32, Option<(usize, u8, u8, fn(u8) -> f64, u32)>> = FastMap::default();
     let mut ffs = Vec::with_capacity(2);
@@ -724,7 +726,16 @@ pub(crate) fn cut_features_within(schema: &dyn Schema, proj: &dyn crate::core::p
                 crate::tiler::FaceGeom::Lines(_) => Drawn::Line,
                 crate::tiler::FaceGeom::Polygons(_) => Drawn::Polygon,
             };
-            crate::tiler::pieces_of_buffered_into(ff, min, max, f.class.min_px, |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 }, |k| schema.tolerance_px(ff.layer, k, max, &f.class.props, drawn), &mut simp_buf, &mut o.pieces);
+            crate::tiler::pieces_of_buffered_into(
+                ff,
+                min,
+                max,
+                f.class.min_px,
+                |k| if buffers { schema.buffer_px_of(ff.layer, k, drawn) } else { 0.0 },
+                |k| schema.tolerance_px(ff.layer, k, max, &f.class.props, drawn),
+                &mut simp_buf,
+                &mut o.pieces,
+            );
         }
         if let Some((below, lo, hi, tolerance_px, few_id)) = few
             && o.pieces.len() > from
@@ -738,7 +749,8 @@ pub(crate) fn cut_features_within(schema: &dyn Schema, proj: &dyn crate::core::p
                 if k < lo || k > hi {
                     continue;
                 }
-                let is_few = always || *counted[k as usize & 31].get_or_insert_with(|| ffs.iter().map(|ff| crate::tiler::simplified_points(ff, k, tolerance_px(k))).sum::<usize>() < below);
+                let is_few =
+                    always || *counted[k as usize & 31].get_or_insert_with(|| ffs.iter().map(|ff| crate::tiler::simplified_points(ff, k, tolerance_px(k))).sum::<usize>() < below);
                 if is_few {
                     piece.props = few_id;
                 }
@@ -1053,11 +1065,7 @@ pub fn read_schema_with_ocean(
             }
             let s = store.as_ref().unwrap();
             let t_wc = Instant::now();
-            let (ns_lookup, ns_classify, ns_cut) = (
-                std::sync::atomic::AtomicU64::new(0),
-                std::sync::atomic::AtomicU64::new(0),
-                std::sync::atomic::AtomicU64::new(0),
-            );
+            let (ns_lookup, ns_classify, ns_cut) = (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0));
             let outs: Vec<BlockOut> = decoded
                 .par_iter()
                 .map(|block| {
@@ -1095,9 +1103,8 @@ pub fn read_schema_with_ocean(
                                 }
                             }
                             // The relations the schema reads this way with.
-                            let rel_tags: Vec<Vec<(&str, &str)>> = in_rels
-                                .map(|rs| rs.iter().map(|(i, _)| read_rels[*i as usize].1.iter().map(|(k, v)| (&**k, &**v)).collect()).collect())
-                                .unwrap_or_default();
+                            let rel_tags: Vec<Vec<(&str, &str)>> =
+                                in_rels.map(|rs| rs.iter().map(|(i, _)| read_rels[*i as usize].1.iter().map(|(k, v)| (&**k, &**v)).collect()).collect()).unwrap_or_default();
                             let rel_members: Vec<Member<'_>> = in_rels
                                 .map(|rs| rs.iter().zip(&rel_tags).map(|((i, role), tags)| Member { id: read_rels[*i as usize].0, role, tags }).collect())
                                 .unwrap_or_default();
@@ -1140,7 +1147,11 @@ pub fn read_schema_with_ocean(
                                     // Re-classify with the computed area, length and place only when the schema needs it.
                                     let made = if schema.needs_area_for(&made) {
                                         let (m2, world, bbox) = if polys.is_empty() { (0.0, 0.0, 0.0) } else { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) };
-                                        schema.way_in(&t, Shape { area_world: world, bbox_world: bbox, length_world: length_world(&pts), at: pts.first().copied(), ..shape(m2) }, &rel_members)
+                                        schema.way_in(
+                                            &t,
+                                            Shape { area_world: world, bbox_world: bbox, length_world: length_world(&pts), at: pts.first().copied(), ..shape(m2) },
+                                            &rel_members,
+                                        )
                                     } else {
                                         made
                                     };
@@ -1342,11 +1353,7 @@ pub fn read_schema_with_ocean(
                         return if meets { vec![(o, h)] } else { vec![] };
                     }
                     let inside = o.iter().all(|p| p[0] >= b.x0 && p[0] <= b.x1 && p[1] >= b.y0 && p[1] <= b.y1);
-                    if inside {
-                        vec![(o, h)]
-                    } else {
-                        clip_polygon_with_tol(&o, &h, &b, 0.0)
-                    }
+                    if inside { vec![(o, h)] } else { clip_polygon_with_tol(&o, &h, &b, 0.0) }
                 })
                 .collect(),
             _ if from_coast && any_coast => crate::coast::water_from(chains, &land, &b, crate::coast::GAP),
@@ -1473,24 +1480,9 @@ mod tests {
     fn rel_store_round_trip_and_cleanup() {
         let dir = tempfile::tempdir().unwrap();
         let rels = vec![
-            Relation {
-                id: 7,
-                tags: vec![("type".into(), "multipolygon".into()), ("natural".into(), "water".into())],
-                outer: vec![10, 20, 30],
-                inner: vec![40],
-            },
-            Relation {
-                id: 9_876_543_210,
-                tags: vec![("name".into(), "琵琶湖".into())],
-                outer: vec![100],
-                inner: vec![],
-            },
-            Relation {
-                id: -3,
-                tags: vec![],
-                outer: vec![],
-                inner: vec![-5, 999_999_999_999],
-            },
+            Relation { id: 7, tags: vec![("type".into(), "multipolygon".into()), ("natural".into(), "water".into())], outer: vec![10, 20, 30], inner: vec![40] },
+            Relation { id: 9_876_543_210, tags: vec![("name".into(), "琵琶湖".into())], outer: vec![100], inner: vec![] },
+            Relation { id: -3, tags: vec![], outer: vec![], inner: vec![-5, 999_999_999_999] },
         ];
         let store = RelStore::write(dir.path(), &rels).unwrap();
         let path = store.path.clone();

@@ -86,7 +86,8 @@ fn the_ends_of_the_world_are_in_tiles() {
     for lon in [-180.0, -179.999_999_999_999, 0.0, 90.0, 179.999_999_999_999, 180.0, 180.000_000_000_001] {
         for lat in [-90.0, -85.051_128_8, 0.0, 85.051_128_8, 90.0] {
             let p = WebMercator.to_face(lon, lat);
-            let near: Vec<_> = tiles(FaceGeom::Point([p.x, p.y])).into_iter().filter(|(_, g)| matches!(g[0], TileGeom::Point(q) if q.iter().all(|v| (0..=4096).contains(v)))).collect();
+            let near: Vec<_> =
+                tiles(FaceGeom::Point([p.x, p.y])).into_iter().filter(|(_, g)| matches!(g[0], TileGeom::Point(q) if q.iter().all(|v| (0..=4096).contains(v)))).collect();
             assert!(!near.is_empty(), "{lon}, {lat}");
             assert!(near.iter().all(|((x, y), _)| *x < 16 && *y < 16), "{lon}, {lat}: {near:?}");
         }

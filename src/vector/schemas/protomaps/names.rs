@@ -40,8 +40,7 @@ pub fn script(text: &str) -> &'static str {
 
 /// Java's `Character.isWhitespace`, as `String.strip` uses it.
 fn java_space(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{1C}'..='\u{1F}')
-        || (c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{2007}' | '\u{202F}' | '\u{85}'))
+    matches!(c, '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{1C}'..='\u{1F}') || (c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{2007}' | '\u{202F}' | '\u{85}'))
 }
 
 fn strip(s: &str) -> &str {
@@ -150,10 +149,47 @@ pub fn segments(input: &str) -> Vec<String> {
 
 /// The languages Protomaps writes `name:xx` for.
 pub const LANGUAGE_KEYS: [&str; 41] = [
-    "name:ar", "name:cs", "name:bg", "name:da", "name:de", "name:el", "name:en", "name:es", "name:et", "name:fa", "name:fi",
-    "name:fr", "name:ga", "name:he", "name:hi", "name:hr", "name:hu", "name:id", "name:it", "name:ja", "name:ko", "name:lt",
-    "name:lv", "name:ne", "name:nl", "name:no", "name:mr", "name:mt", "name:pl", "name:pt", "name:ro", "name:ru", "name:sk",
-    "name:sl", "name:sv", "name:tr", "name:uk", "name:ur", "name:vi", "name:zh-Hans", "name:zh-Hant",
+    "name:ar",
+    "name:cs",
+    "name:bg",
+    "name:da",
+    "name:de",
+    "name:el",
+    "name:en",
+    "name:es",
+    "name:et",
+    "name:fa",
+    "name:fi",
+    "name:fr",
+    "name:ga",
+    "name:he",
+    "name:hi",
+    "name:hr",
+    "name:hu",
+    "name:id",
+    "name:it",
+    "name:ja",
+    "name:ko",
+    "name:lt",
+    "name:lv",
+    "name:ne",
+    "name:nl",
+    "name:no",
+    "name:mr",
+    "name:mt",
+    "name:pl",
+    "name:pt",
+    "name:ro",
+    "name:ru",
+    "name:sk",
+    "name:sl",
+    "name:sv",
+    "name:tr",
+    "name:uk",
+    "name:ur",
+    "name:vi",
+    "name:zh-Hans",
+    "name:zh-Hant",
 ];
 
 const NAME_KEYS: [(&str, &str); 3] = [("name", "script"), ("name2", "script2"), ("name3", "script3")];

@@ -16,8 +16,8 @@ pub fn class(subclass: &str) -> Option<&'static str> {
         "glacier" | "ice_shelf" => "ice",
         "wood" | "forest" => "wood",
         "bare_rock" | "scree" => "rock",
-        "fell" | "flowerbed" | "grassland" | "heath" | "scrub" | "shrubbery" | "tundra" | "grass" | "meadow" | "allotments" | "park"
-        | "village_green" | "recreation_ground" | "garden" | "golf_course" => "grass",
+        "fell" | "flowerbed" | "grassland" | "heath" | "scrub" | "shrubbery" | "tundra" | "grass" | "meadow" | "allotments" | "park" | "village_green" | "recreation_ground"
+        | "garden" | "golf_course" => "grass",
         "wetland" | "bog" | "swamp" | "wet_meadow" | "marsh" | "reedbed" | "saltern" | "tidalflat" | "saltmarsh" | "mangrove" => "wetland",
         "beach" | "sand" | "dune" => "sand",
         _ => return None,
@@ -33,13 +33,31 @@ fn subclass<'a>(t: &[(&'a str, &'a str)]) -> Option<&'a str> {
     for &(k, val) in t {
         match k {
             "landuse" => {
-                if matches!(val, "allotments" | "farm" | "farmland" | "orchard" | "flowerbed" | "plant_nursery" | "vineyard" | "grass" | "grassland" | "meadow" | "forest" | "village_green" | "recreation_ground") {
+                if matches!(
+                    val,
+                    "allotments"
+                        | "farm"
+                        | "farmland"
+                        | "orchard"
+                        | "flowerbed"
+                        | "plant_nursery"
+                        | "vineyard"
+                        | "grass"
+                        | "grassland"
+                        | "meadow"
+                        | "forest"
+                        | "village_green"
+                        | "recreation_ground"
+                ) {
                     return Some(val);
                 }
             }
             "natural" => {
                 if nat.is_none()
-                    && matches!(val, "wood" | "wetland" | "fell" | "grassland" | "heath" | "scrub" | "shrubbery" | "tundra" | "glacier" | "bare_rock" | "scree" | "beach" | "sand" | "dune")
+                    && matches!(
+                        val,
+                        "wood" | "wetland" | "fell" | "grassland" | "heath" | "scrub" | "shrubbery" | "tundra" | "glacier" | "bare_rock" | "scree" | "beach" | "sand" | "dune"
+                    )
                 {
                     nat = Some(val);
                 }

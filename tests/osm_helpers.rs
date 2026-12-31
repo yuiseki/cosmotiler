@@ -31,17 +31,7 @@ fn assemble_open_separates_closed_and_open_chains() {
 #[test]
 fn contains_handles_concave_polygon() {
     // C-shaped concave polygon.
-    let ring = vec![
-        [0.0, 0.0],
-        [4.0, 0.0],
-        [4.0, 1.0],
-        [1.0, 1.0],
-        [1.0, 3.0],
-        [4.0, 3.0],
-        [4.0, 4.0],
-        [0.0, 4.0],
-        [0.0, 0.0],
-    ];
+    let ring = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 1.0], [1.0, 1.0], [1.0, 3.0], [4.0, 3.0], [4.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
     assert!(contains(&ring, [0.5, 2.0]));
     assert!(contains(&ring, [3.0, 0.5]));
     assert!(!contains(&ring, [2.5, 2.0])); // in the notch

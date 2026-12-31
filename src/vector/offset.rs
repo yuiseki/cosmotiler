@@ -210,7 +210,13 @@ impl Offset {
         let first_on = on;
         for i in 0..m {
             let (prev, next) = (&edges[i], &edges[(i + 1) % m]);
-            let after = if i + 1 == m { mitre(&edges[0], &edges[1]) } else if i + 2 == m { first } else { mitre(next, &edges[i + 2]) };
+            let after = if i + 1 == m {
+                mitre(&edges[0], &edges[1])
+            } else if i + 2 == m {
+                first
+            } else {
+                mitre(next, &edges[i + 2])
+            };
             let next_on = if i + 1 == m { first_on } else { short && goes_on(i + 1, here, after) };
             let cross = prev.ux * next.uy - prev.uy * next.ux;
             let parts = if cross.abs() > 1e-12 { (cross > 0.0) == (offset > 0) } else { prev.ux * next.ux + prev.uy * next.uy < 0.0 };
@@ -599,7 +605,12 @@ mod tests {
                     done[kind] += 1;
                     let want = outline(&r, d);
                     let off = differ(&[out.clone()], &want);
-                    assert!(off == 0.0, "case {case}, by {d}: {off} differ\n{:?}\n{:?}\n{want:?}", r.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(), out.iter().map(|r| r.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()).collect::<Vec<_>>());
+                    assert!(
+                        off == 0.0,
+                        "case {case}, by {d}: {off} differ\n{:?}\n{:?}\n{want:?}",
+                        r.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(),
+                        out.iter().map(|r| r.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()).collect::<Vec<_>>()
+                    );
                 }
                 // The raw one, filled, always is.
                 let raw = o.raw(&r, d).to_vec();
@@ -634,7 +645,9 @@ mod tests {
                 // One that does not cross itself, some with a hole.
                 let Some(moved) = o.ring(&r, 64) else { continue };
                 let mut own: Vec<Vec<Q>> = moved.iter().map(<[Q]>::to_vec).collect();
-                if case % 5 == 0 && let Some(inner) = o.ring(&r, -700) {
+                if case % 5 == 0
+                    && let Some(inner) = o.ring(&r, -700)
+                {
                     own.extend(inner.iter().map(|r| r.iter().rev().copied().collect()));
                 }
                 for r in own {
@@ -649,7 +662,11 @@ mod tests {
                 let want = filled.overlay(OverlayRule::Subject, FillRule::Positive);
                 let got = vec![out.iter().map(<[Q]>::to_vec).collect::<Vec<_>>()];
                 let off = differ(&got, &want);
-                assert!(off == 0.0, "case {case}: {off} differ\n{:?}\n{got:?}\n{want:?}", rings.iter().map(|r| r.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()).collect::<Vec<_>>());
+                assert!(
+                    off == 0.0,
+                    "case {case}: {off} differ\n{:?}\n{got:?}\n{want:?}",
+                    rings.iter().map(|r| r.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()).collect::<Vec<_>>()
+                );
             }
         }
         eprintln!("told {told} of 20,000, {meeting} of them with meetings");

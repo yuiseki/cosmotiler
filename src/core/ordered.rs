@@ -70,7 +70,8 @@ mod tests {
                 ordered(n, 5, square, |v| {
                     got.push(v);
                     Ok::<_, ()>(())
-                }).unwrap();
+                })
+                .unwrap();
                 assert_eq!(got, (0..n).map(|i| i * i).collect::<Vec<_>>());
             }
         };

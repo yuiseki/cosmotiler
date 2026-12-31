@@ -203,10 +203,10 @@ fn bbox_of(gs: &[Geom]) -> Option<Rect> {
     };
     for g in gs {
         match g {
-        Geom::Point(p) => add(p),
-        Geom::Line(l) => l.iter().for_each(&mut add),
-        Geom::Lines(ls) => ls.iter().flatten().for_each(&mut add),
-        Geom::Area(ps) => ps.iter().flat_map(|(o, _)| o).for_each(&mut add),
+            Geom::Point(p) => add(p),
+            Geom::Line(l) => l.iter().for_each(&mut add),
+            Geom::Lines(ls) => ls.iter().flatten().for_each(&mut add),
+            Geom::Area(ps) => ps.iter().flat_map(|(o, _)| o).for_each(&mut add),
         }
     }
     (r.x0 <= r.x1).then_some(r)

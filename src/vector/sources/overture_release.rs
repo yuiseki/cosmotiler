@@ -66,7 +66,11 @@ pub fn items(index: &Path, types: Option<&[&str]>, within: Rect) -> Result<Vec<I
         if x0 > within.x1 || x1 < within.x0 || y0 > within.y1 || y1 < within.y0 {
             continue;
         }
-        let url = get("assets").and_then(|a| child(a, "aws")).and_then(|a| child(a, "href")).and_then(as_str).with_context(|| format!("the index has no address for a file of {kind}"))?;
+        let url = get("assets")
+            .and_then(|a| child(a, "aws"))
+            .and_then(|a| child(a, "href"))
+            .and_then(as_str)
+            .with_context(|| format!("the index has no address for a file of {kind}"))?;
         // .../theme=base/type=water/part-00000.parquet
         let parts: Vec<&str> = url.rsplitn(4, '/').collect();
         match parts[..] {
@@ -193,7 +197,8 @@ pub fn fetch(dir: &Path, release: &str, types: Option<&[&str]>, within: Rect) ->
     }
     let dir = dir.join("overture").join(&release);
     let index = dir.join("collections.parquet");
-    download::fetch(&format!("{STAC}/{release}/collections.parquet"), &index).with_context(|| format!("release {release} of Overture Maps (only the newest ones are kept there)"))?;
+    download::fetch(&format!("{STAC}/{release}/collections.parquet"), &index)
+        .with_context(|| format!("release {release} of Overture Maps (only the newest ones are kept there)"))?;
     let all = items(&index, types, within)?;
     let whole = dir.join(format!("{},{},{},{}", within.x0, within.y0, within.x1, within.y1));
     // Beside it, so that what is read never holds half a type.

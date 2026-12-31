@@ -62,10 +62,7 @@ fn a_junction_has_the_class_of_the_highest_road_through_it() {
 
 #[test]
 fn a_junction_has_its_ref_its_length_and_its_layer() {
-    assert_eq!(
-        junctions(14, &["ref", "ref_length", "layer"]),
-        vec![vec!["-", "-", "-", "-"], vec!["Crossing", "-", "-", "-"], vec!["Exit North", "12", "2", "1"]]
-    );
+    assert_eq!(junctions(14, &["ref", "ref_length", "layer"]), vec![vec!["-", "-", "-", "-"], vec!["Crossing", "-", "-", "-"], vec!["Exit North", "12", "2", "1"]]);
 }
 
 #[test]

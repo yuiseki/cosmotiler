@@ -11,15 +11,7 @@ fn geojson(path: &Path) {
 fn run(dir: &Path, out: &str, extra: &[&str]) -> Output {
     let input = dir.join("a.geojson");
     geojson(&input);
-    Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
-        .arg("vector")
-        .arg(&input)
-        .arg(dir.join(out))
-        .arg("--cache")
-        .arg(dir.join("cache"))
-        .args(extra)
-        .output()
-        .unwrap()
+    Command::new(env!("CARGO_BIN_EXE_cosmotiler")).arg("vector").arg(&input).arg(dir.join(out)).arg("--cache").arg(dir.join("cache")).args(extra).output().unwrap()
 }
 
 fn max_order(dir: &Path) -> u64 {

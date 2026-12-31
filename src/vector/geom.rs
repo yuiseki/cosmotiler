@@ -87,11 +87,7 @@ pub fn area_within(ring: &[Pt], r: &Rect) -> f64 {
             let x_at = |y: f64| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
             let (xa, xb) = (if ya == a[1] { a[0] } else { x_at(ya) }, if yb == b[1] { b[0] } else { x_at(yb) });
             let inside = |x: f64| x >= r.x0 && x <= r.x1;
-            if inside(xa) && inside(xb) || (xb - xa).abs() < 1e-9 * width {
-                (left_of(xa) + left_of(xb)) / 2.0
-            } else {
-                (integral(xb) - integral(xa)) / (xb - xa)
-            }
+            if inside(xa) && inside(xb) || (xb - xa).abs() < 1e-9 * width { (left_of(xa) + left_of(xb)) / 2.0 } else { (integral(xb) - integral(xa)) / (xb - xa) }
         };
         area += (yb - ya) * mean;
     }
@@ -242,7 +238,15 @@ fn clip_segment(a: Pt, b: Pt, r: &Rect) -> Option<(Pt, Pt, bool)> {
     if t0 > t1 || (t0 == t1 && (dx != 0.0 || dy != 0.0)) {
         return None;
     }
-    let at = |t: f64| if t == 0.0 { a } else if t == 1.0 { b } else { [a[0] + t * dx, a[1] + t * dy] };
+    let at = |t: f64| {
+        if t == 0.0 {
+            a
+        } else if t == 1.0 {
+            b
+        } else {
+            [a[0] + t * dx, a[1] + t * dy]
+        }
+    };
     Some((at(t0), at(t1), t1 < 1.0))
 }
 
@@ -636,8 +640,7 @@ fn clip_polygon_chains(outer: &[Pt], holes: &[Vec<Pt>], r: &Rect, small: f64) ->
         // No ring crosses the edge: the rectangle is all inside the polygon or all outside it, but
         // for the rings that lie in it.
         let probe = [r.x0 + 0.3137 * (r.x1 - r.x0), r.y0 + 1e-6 * (r.y1 - r.y0)];
-        let covered = contains(outer, probe)
-            && !holes.iter().zip(&hole_bboxes).any(|(h, hb)| hb.as_ref().is_some_and(|b| point_in_rect(probe, b)) && contains(h, probe));
+        let covered = contains(outer, probe) && !holes.iter().zip(&hole_bboxes).any(|(h, hb)| hb.as_ref().is_some_and(|b| point_in_rect(probe, b)) && contains(h, probe));
         if covered {
             let box_ring = vec![[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1], [r.x0, r.y0]];
             // A ring of the polygon inside a covered rectangle can only be a hole.
@@ -751,8 +754,12 @@ fn clip_segment_closed(a: Pt, b: Pt, r: &Rect) -> Option<(Pt, Pt)> {
         let mut p = [a[0] + t * dx, a[1] + t * dy];
         // onto the edge it was cut at
         for (v, lo, hi) in [(0, r.x0, r.x1), (1, r.y0, r.y1)] {
-            if (p[v] - lo).abs() < 1e-9 * (hi - lo) { p[v] = lo }
-            if (p[v] - hi).abs() < 1e-9 * (hi - lo) { p[v] = hi }
+            if (p[v] - lo).abs() < 1e-9 * (hi - lo) {
+                p[v] = lo
+            }
+            if (p[v] - hi).abs() < 1e-9 * (hi - lo) {
+                p[v] = hi
+            }
         }
         p
     };
@@ -835,9 +842,7 @@ impl RingIndex {
         }
         let nbands = (n_edges / 16).clamp(64, 4096);
         let inv_dy = nbands as f64 / (bb.y1 - bb.y0);
-        let band_of = |y: f64| -> usize {
-            (((y - bb.y0) * inv_dy).floor() as isize).clamp(0, nbands as isize - 1) as usize
-        };
+        let band_of = |y: f64| -> usize { (((y - bb.y0) * inv_dy).floor() as isize).clamp(0, nbands as isize - 1) as usize };
         let mut counts = vec![0u32; nbands];
         for i in 0..n_edges {
             let (ay, by) = (ring[i][1], ring[i + 1][1]);
@@ -908,11 +913,7 @@ impl RingIndex {
 /// holes and at even depth shells again. Shells are counter-clockwise, holes clockwise; the
 /// largest shell comes first.
 pub fn group_rings(rings: Vec<Vec<Pt>>) -> Vec<Polygon> {
-    let mut rings: Vec<(f64, Rect, Vec<Pt>)> = rings
-        .into_iter()
-        .filter(|r| r.len() >= 4)
-        .filter_map(|r| Some((signed_area(&r).abs(), ring_bbox(&r)?, r)))
-        .collect();
+    let mut rings: Vec<(f64, Rect, Vec<Pt>)> = rings.into_iter().filter(|r| r.len() >= 4).filter_map(|r| Some((signed_area(&r).abs(), ring_bbox(&r)?, r))).collect();
     if rings.len() <= 1 {
         return rings.into_iter().map(|(_, _, r)| (orient(r, true), vec![])).collect();
     }

@@ -20,7 +20,6 @@ use crate::raster::hpxd;
 
 mod equat;
 
-
 /// Encoded image format for imagery tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -93,11 +92,24 @@ impl DemEncoding {
 /// Tile payload kind stored in an EqualTiles bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TileKind {
-    VectorMlt { layers: Vec<String>, extent: u32 },
-    Imagery { format: ImageFormat, tile_size: u32 },
-    Dem { encoding: DemEncoding, format: DemFormat, tile_size: u32 },
+    VectorMlt {
+        layers: Vec<String>,
+        extent: u32,
+    },
+    Imagery {
+        format: ImageFormat,
+        tile_size: u32,
+    },
+    Dem {
+        encoding: DemEncoding,
+        format: DemFormat,
+        tile_size: u32,
+    },
     /// EqualTiles' own elevation tiles, in every `gap`-th order from `min_order`.
-    Hpxd { options: hpxd::Options, tile_size: u32 },
+    Hpxd {
+        options: hpxd::Options,
+        tile_size: u32,
+    },
 }
 
 impl TileKind {
@@ -186,10 +198,7 @@ impl BundleSpec {
     pub fn vector_mlt_layers(min_order: u8, max_order: u8, attribution: impl Into<String>, layers: &[&str]) -> Self {
         Self {
             name: "EqualTiles Vector".to_string(),
-            kind: TileKind::VectorMlt {
-                layers: layers.iter().map(|s| (*s).to_string()).collect(),
-                extent: 4096,
-            },
+            kind: TileKind::VectorMlt { layers: layers.iter().map(|s| (*s).to_string()).collect(), extent: 4096 },
             min_order,
             max_order,
             order_step: 1,
@@ -281,10 +290,7 @@ impl Default for GzipCompressor {
 
 impl GzipCompressor {
     pub fn new() -> Self {
-        Self {
-            comp: libdeflater::Compressor::new(libdeflater::CompressionLvl::new(6).expect("level 6 is valid")),
-            buf: Vec::with_capacity(64 * 1024),
-        }
+        Self { comp: libdeflater::Compressor::new(libdeflater::CompressionLvl::new(6).expect("level 6 is valid")), buf: Vec::with_capacity(64 * 1024) }
     }
 
     pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>> {
@@ -419,13 +425,7 @@ impl FaceWriters {
     pub fn with_spec(dir: &Path, scratch: &Path, spec: BundleSpec) -> Result<FaceWriters> {
         std::fs::create_dir_all(dir)?;
         std::fs::create_dir_all(scratch)?;
-        Ok(FaceWriters {
-            dir: dir.to_path_buf(),
-            scratch: scratch.to_path_buf(),
-            spec,
-            open: BTreeMap::new(),
-            xyz: None,
-        })
+        Ok(FaceWriters { dir: dir.to_path_buf(), scratch: scratch.to_path_buf(), spec, open: BTreeMap::new(), xyz: None })
     }
 
     /// One archive of XYZ tiles at `path` (z, x, y with the row from the top), for a projection of
@@ -600,11 +600,7 @@ impl FaceWriters {
     /// An archive of tiles from zoom `min` to zoom `max`.
     fn create(&self, face: u8, (min, max): (u8, u8)) -> Result<PmTilesStreamWriter<BufWriter<File>, CallerKey<u128>>> {
         let path = self.dir.join(self.file_name(face));
-        let mut writer = PmTilesWriter::new(self.spec.kind.tile_type())
-            .min_zoom(min)
-            .max_zoom(max)
-            .center_zoom(min)
-            .metadata(self.metadata_of(face, (min, max)).to_string());
+        let mut writer = PmTilesWriter::new(self.spec.kind.tile_type()).min_zoom(min).max_zoom(max).center_zoom(min).metadata(self.metadata_of(face, (min, max)).to_string());
         if self.xyz.is_some() {
             let mut default_cz = min;
             if let Some([min_lon, min_lat, max_lon, max_lat]) = self.spec.bounds {
@@ -614,15 +610,10 @@ impl FaceWriters {
                 let max_lat = max_lat.clamp(-85.05112878, 85.05112878);
                 let span = (max_lon - min_lon).abs().max((max_lat - min_lat).abs()).max(1e-6);
                 default_cz = ((360.0 / span).log2().floor().max(0.0) as u8).clamp(min, max);
-                writer = writer
-                    .bounds(min_lon, min_lat, max_lon, max_lat)
-                    .center((min_lon + max_lon) * 0.5, (min_lat + max_lat) * 0.5)
-                    .center_zoom(default_cz);
+                writer = writer.bounds(min_lon, min_lat, max_lon, max_lat).center((min_lon + max_lon) * 0.5, (min_lat + max_lat) * 0.5).center_zoom(default_cz);
             }
             if let Some((lon, lat, cz)) = self.spec.center {
-                writer = writer
-                    .center(lon.clamp(-180.0, 180.0), lat.clamp(-85.05112878, 85.05112878))
-                    .center_zoom(cz.unwrap_or(default_cz).clamp(min, max));
+                writer = writer.center(lon.clamp(-180.0, 180.0), lat.clamp(-85.05112878, 85.05112878)).center_zoom(cz.unwrap_or(default_cz).clamp(min, max));
             }
         }
         if self.spec.kind.compression() != Compression::None {
@@ -872,10 +863,7 @@ fn catalog(faces: &[FaceSummary], spec: &BundleSpec, source: &str) -> Result<Val
             index.insert("units".into(), Value::Object(units));
         }
     }
-    index.insert(
-        "faces".into(),
-        json!(faces.iter().map(|f| json!({"face": f.face, "file": f.file, "tiles": f.tiles, "bytes": f.bytes})).collect::<Vec<_>>()),
-    );
+    index.insert("faces".into(), json!(faces.iter().map(|f| json!({"face": f.face, "file": f.file, "tiles": f.tiles, "bytes": f.bytes})).collect::<Vec<_>>()));
     index.insert("tiles".into(), json!(faces.iter().map(|f| f.tiles).sum::<u64>()));
     index.insert("bytes".into(), json!(faces.iter().map(|f| f.bytes).sum::<u64>()));
     Ok(Value::Object(index))

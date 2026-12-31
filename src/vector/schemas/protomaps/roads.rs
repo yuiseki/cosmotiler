@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use super::{ANY_SIZE, TWO_PX, class, is, layer, merge_lines, v};
 use crate::vector::linemerge::LineMerge;
 use crate::vector::props::{Props, TileProps};
-use crate::vector::tiler::{TileFeature, TileGeom};
 use crate::vector::schema::{Draw, Made, Member, Shape};
+use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// The relations whose ways the layer reads: road routes.
 pub fn reads(t: &[(&str, &str)]) -> bool {
@@ -133,12 +133,8 @@ fn highway(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], out: &mut Made) {
     }
     let is_major_us = matches!(hw, "motorway" | "motorway_link" | "trunk" | "trunk_link");
     let has_road_rels = !rels.is_empty() && rels.iter().any(|r| reads(r.tags));
-    let needs_country = is_major_us
-        || (has_road_rels
-            && rels
-                .iter()
-                .filter(|r| reads(r.tags))
-                .any(|r| v(r.tags, "network").is_some_and(|n| n.starts_with("US:") || n.starts_with("NL:"))));
+    let needs_country =
+        is_major_us || (has_road_rels && rels.iter().filter(|r| reads(r.tags)).any(|r| v(r.tags, "network").is_some_and(|n| n.starts_with("US:") || n.starts_with("NL:"))));
     let country = if needs_country { s.at.and_then(|p| Countries::shipped().code(p)) } else { None };
     let mut networks = vec![];
     let mut routes = vec![];
@@ -247,9 +243,7 @@ fn highway(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], out: &mut Made) {
 }
 
 fn other(t: &[(&str, &str)], out: &mut Made) {
-    if v(t, "building").is_some()
-        || is(t, "railway", &["abandoned", "razed", "demolished", "removed", "construction", "platform", "platform_edge", "proposed"])
-    {
+    if v(t, "building").is_some() || is(t, "railway", &["abandoned", "razed", "demolished", "removed", "construction", "platform", "platform_edge", "proposed"]) {
         return;
     }
     let mut matched = false;

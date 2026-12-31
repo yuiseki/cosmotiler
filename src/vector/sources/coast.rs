@@ -131,10 +131,7 @@ pub fn water_of(land: &[Polygon], b: &Rect) -> Vec<Polygon> {
         .par_iter()
         .map(|o| {
             let p0 = o[0];
-            (1..water.len())
-                .filter(|&k| indices[k - 1].contains(&water[k].0.0, p0))
-                .min_by(|&a, &c| water[a].1.total_cmp(&water[c].1))
-                .unwrap_or(0)
+            (1..water.len()).filter(|&k| indices[k - 1].contains(&water[k].0.0, p0)).min_by(|&a, &c| water[a].1.total_cmp(&water[c].1)).unwrap_or(0)
         })
         .collect();
     for (o, k) in non_full.into_iter().zip(owners) {
@@ -227,7 +224,15 @@ pub fn land_from_water(water: &[Polygon], b: &Rect) -> Vec<Polygon> {
             // tile's edges are put back on them, so that pieces of neighbouring tiles meet.
             let eps = 1e-7;
             let snap = |p: Pt| -> Pt {
-                let on = |v: f64, lo: f64, hi: f64| if (v - lo).abs() < eps { lo } else if (v - hi).abs() < eps { hi } else { v.clamp(lo, hi) };
+                let on = |v: f64, lo: f64, hi: f64| {
+                    if (v - lo).abs() < eps {
+                        lo
+                    } else if (v - hi).abs() < eps {
+                        hi
+                    } else {
+                        v.clamp(lo, hi)
+                    }
+                };
                 [on(p[0], c.x0, c.x1), on(p[1], c.y0, c.y1)]
             };
             whole
@@ -297,11 +302,7 @@ fn land_parts(chains: Vec<Vec<Pt>>, b: &Rect, gap: f64) -> (Vec<Polygon>, usize,
             .par_iter()
             .map(|h| {
                 let p0 = h[0];
-                polys
-                    .iter()
-                    .enumerate()
-                    .find(|&(idx, (o, _))| indices[idx].contains(o, p0))
-                    .map(|(idx, _)| idx)
+                polys.iter().enumerate().find(|&(idx, (o, _))| indices[idx].contains(o, p0)).map(|(idx, _)| idx)
             })
             .collect();
         for (h, owner) in holes.into_iter().zip(owners) {
@@ -463,20 +464,18 @@ fn close_along_box(open: Vec<Vec<Pt>>, b: &Rect) -> Vec<Vec<Pt>> {
         loop {
             let te = perimeter(*ring.last().unwrap(), b);
             // The next chain start counter-clockwise from here, this ring's own start included.
-            let next = (0..open.len())
-                .filter(|&i| !used[i] || i == first)
-                .min_by(|&i, &j| ccw(te, perimeter(open[i][0], b)).total_cmp(&ccw(te, perimeter(open[j][0], b))))
-                .unwrap();
+            let next =
+                (0..open.len()).filter(|&i| !used[i] || i == first).min_by(|&i, &j| ccw(te, perimeter(open[i][0], b)).total_cmp(&ccw(te, perimeter(open[j][0], b)))).unwrap();
             let ts = perimeter(open[next][0], b);
             let d = ccw(te, ts);
-            let mut passed: Vec<(f64, Pt)> = corners
-                .iter()
-                .map(|&(t, p)| (ccw(te, t.rem_euclid(total)), p))
-                .filter(|&(dt, _)| dt > 0.0 && dt < d)
-                .collect();
+            let mut passed: Vec<(f64, Pt)> = corners.iter().map(|&(t, p)| (ccw(te, t.rem_euclid(total)), p)).filter(|&(dt, _)| dt > 0.0 && dt < d).collect();
             passed.sort_by(|a, b| a.0.total_cmp(&b.0));
             // Out to the edge, along it, and in to the next chain's start.
-            let push = |ring: &mut Vec<Pt>, p: Pt| if ring.last() != Some(&p) { ring.push(p) };
+            let push = |ring: &mut Vec<Pt>, p: Pt| {
+                if ring.last() != Some(&p) {
+                    ring.push(p)
+                }
+            };
             let out = onto_edge(*ring.last().unwrap(), b);
             push(&mut ring, out);
             for (_, p) in passed {

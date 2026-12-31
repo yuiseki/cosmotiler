@@ -1,13 +1,13 @@
 //! `transportation_name`: the names and refs of roads, aerial ways and ferries.
 
-use super::transportation::{Route, highway_class, highway_subclass, min_zoom, routes, NETWORKS};
+use super::natural_earth::Index;
+use super::transportation::{NETWORKS, Route, highway_class, highway_subclass, min_zoom, routes};
 use super::util::{names, truthy, v};
 use super::{Geom, L_TRANSPORTATION_NAME};
-use crate::vector::props::{Props, TileProps, Val};
 use crate::vector::linemerge::LineMerge;
-use crate::vector::tiler::{TileFeature, TileGeom};
-use super::natural_earth::Index;
+use crate::vector::props::{Props, TileProps, Val};
 use crate::vector::schema::{Class, Draw, Made, Member, Shape};
+use crate::vector::tiler::{TileFeature, TileGeom};
 
 /// The most routes a road's attributes list (`route_1_*` to `route_6_*`).
 pub const ROUTES: usize = 6;

@@ -125,12 +125,7 @@ pub fn encode_dem(elevs: &[Option<f32>], size: u32, encoding: DemEncoding) -> Re
 /// Encode a DEM tile (`size * size` optional elevations) as lossless WebP (Mapterhorn) or PNG.
 /// Missing (`None`) pixels are encoded as transparent (`alpha = 0`, 0m RGB); if all pixels are
 /// valid, writes compact RGB8.
-pub fn encode_dem_with_format(
-    elevs: &[Option<f32>],
-    size: u32,
-    encoding: DemEncoding,
-    format: DemFormat,
-) -> Result<Vec<u8>> {
+pub fn encode_dem_with_format(elevs: &[Option<f32>], size: u32, encoding: DemEncoding, format: DemFormat) -> Result<Vec<u8>> {
     let has_nodata = elevs.iter().any(Option::is_none);
     let mut out = Vec::with_capacity((size * size) as usize);
     if has_nodata {

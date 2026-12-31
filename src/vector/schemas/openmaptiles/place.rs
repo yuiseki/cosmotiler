@@ -5,10 +5,10 @@
 //! yet: countries get rank 6, states are left out (it keeps only those in Natural Earth), cities
 //! have no rank and are thinned by the label grid.
 
+use super::natural_earth::Index;
 use super::util::{is, names, v};
 use super::{Geom, layer};
 use crate::vector::props::Props;
-use super::natural_earth::Index;
 use crate::vector::schema::{Class, Draw, Made, Shape};
 
 /// A rank from an area in Web Mercator (the world 1 by 1): 1 for the largest.
@@ -119,7 +119,13 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, shape: Shape, ne: &Index, out: &
         Geom::Polygon if named => {
             if is(t, "place", &["island"]).is_some() {
                 let rank = area_rank(shape.area_world);
-                let min = if rank <= 3 { 8 } else if rank <= 4 { 9 } else { 10 };
+                let min = if rank <= 3 {
+                    8
+                } else if rank <= 4 {
+                    9
+                } else {
+                    10
+                };
                 let mut p = Props::new();
                 names(&mut p, t);
                 p.set("class", "island", 0);

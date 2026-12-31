@@ -9,7 +9,12 @@ fn vector(input: &Path, out: &Path, args: &[&str]) -> Output {
 
 fn input(dir: &Path) -> std::path::PathBuf {
     let path = dir.join("in.geojsonl");
-    let line = |lon: f64, name: &str| format!(r#"{{"type":"Feature","geometry":{{"type":"LineString","coordinates":[[{lon},35.6],[{},35.7]]}},"properties":{{"layer":"streets","kind":"primary","name":"{name}"}}}}"#, lon + 0.2);
+    let line = |lon: f64, name: &str| {
+        format!(
+            r#"{{"type":"Feature","geometry":{{"type":"LineString","coordinates":[[{lon},35.6],[{},35.7]]}},"properties":{{"layer":"streets","kind":"primary","name":"{name}"}}}}"#,
+            lon + 0.2
+        )
+    };
     std::fs::write(&path, [line(139.7, "a"), line(134.9, "b")].join("\n")).unwrap();
     path
 }

@@ -156,8 +156,8 @@ fn build_regional_dem_bundle_prunes_empty_faces_and_writes_terrarium() {
 #[test]
 fn read_imagery_geotiff_parses_standard_geotiff_tags() {
     use cosmotiler::raster::geotiff::read_imagery_geotiff;
-    use tiff::encoder::colortype::RGB8;
     use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::RGB8;
     use tiff::tags::Tag;
 
     let dir = tempfile::tempdir().unwrap();
@@ -224,15 +224,8 @@ fn build_imagery_with_web_mercator_writes_single_xyz_pmtiles() {
     let out = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let archive_path = out.path().join("moon.pmtiles");
-    let opts = RasterOptions {
-        min_order: 0,
-        max_order: 1,
-        tile_size: 32,
-        resampling: Resampling::Bilinear,
-        attribution: "NASA LRO".into(),
-        source: "moon".into(),
-        ..Default::default()
-    };
+    let opts =
+        RasterOptions { min_order: 0, max_order: 1, tile_size: 32, resampling: Resampling::Bilinear, attribution: "NASA LRO".into(), source: "moon".into(), ..Default::default() };
     let st = build_imagery_with(&WebMercator, true, &grid, ImageFormat::Webp, &opts, &archive_path, cache.path()).unwrap();
     // Web Mercator z=0 (1 tile) + z=1 (4 tiles) = 5 tiles in 1 archive.
     assert_eq!(st.faces.len(), 1);
@@ -266,21 +259,12 @@ fn projected_equirectangular_moon_geotiff_converts_meters_to_lon_lat_and_applies
         img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, origin_x, origin_y, 0.0][..]).unwrap();
         // GeoKeyDirectory: header(1,1,0,4), GTModelType=1(Projected), ProjCoordTrans=17(Equirectangular),
         // GeogSemiMajorAxis(2057) -> GeoDoubleParams[0], ProjStdParallel1(3078) -> GeoDoubleParams[1]
-        let geo_keys: [u16; 20] = [
-            1, 1, 0, 4,
-            1024, 0, 1, 1,
-            3075, 0, 1, 17,
-            2057, 34736, 1, 0,
-            3078, 34736, 1, 1,
-        ];
+        let geo_keys: [u16; 20] = [1, 1, 0, 4, 1024, 0, 1, 1, 3075, 0, 1, 17, 2057, 34736, 1, 0, 3078, 34736, 1, 1];
         img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &geo_keys[..]).unwrap();
         img.encoder().write_tag(Tag::GeoDoubleParamsTag, &[r_moon, 0.0f64][..]).unwrap();
         img.encoder().write_tag(Tag::GdalNodata, "0").unwrap();
         // Top-left pixel is (0,0,0) = nodata; remaining pixels are valid gray.
-        let pixels = vec![
-            0u8, 0, 0,   120, 125, 130,
-            80, 85, 90,  200, 205, 210,
-        ];
+        let pixels = vec![0u8, 0, 0, 120, 125, 130, 80, 85, 90, 200, 205, 210];
         img.write_data(&pixels).unwrap();
     }
 
@@ -347,13 +331,7 @@ fn imagery_pmtiles_header_center_default_and_explicit_override() {
 
     // Default center = midpoint of bounds.
     let default_path = out.path().join("default.pmtiles");
-    let opts_default = RasterOptions {
-        min_order: 0,
-        max_order: 2,
-        tile_size: 32,
-        resampling: Resampling::Nearest,
-        ..Default::default()
-    };
+    let opts_default = RasterOptions { min_order: 0, max_order: 2, tile_size: 32, resampling: Resampling::Nearest, ..Default::default() };
     build_imagery_with(&WebMercator, true, &grid, ImageFormat::Png, &opts_default, &default_path, cache.path()).unwrap();
     let (dlon, dlat, _dz) = read_pmtiles_center(&default_path);
     assert!((dlon - 146.45).abs() < 1e-4, "expected default midpoint ~146.45, got {dlon}");
@@ -361,24 +339,10 @@ fn imagery_pmtiles_header_center_default_and_explicit_override() {
 
     // Explicit center override (lon, lat, zoom).
     let custom_path = out.path().join("custom.pmtiles");
-    let opts_custom = RasterOptions {
-        min_order: 0,
-        max_order: 12,
-        tile_size: 16,
-        resampling: Resampling::Nearest,
-        center: Some((139.69, 35.69, Some(11))),
-        ..Default::default()
-    };
+    let opts_custom = RasterOptions { min_order: 0, max_order: 12, tile_size: 16, resampling: Resampling::Nearest, center: Some((139.69, 35.69, Some(11))), ..Default::default() };
     // Build only z0..2 with center zoom clamped or z0..11? Keep test fast with z0..2 and center zoom 2,
     // plus test unclamped zoom <= max_order.
-    let opts_fast = RasterOptions {
-        min_order: 0,
-        max_order: 2,
-        tile_size: 16,
-        resampling: Resampling::Nearest,
-        center: Some((139.69, 35.69, Some(2))),
-        ..Default::default()
-    };
+    let opts_fast = RasterOptions { min_order: 0, max_order: 2, tile_size: 16, resampling: Resampling::Nearest, center: Some((139.69, 35.69, Some(2))), ..Default::default() };
     let _ = opts_custom;
     build_imagery_with(&WebMercator, true, &grid, ImageFormat::Png, &opts_fast, &custom_path, cache.path()).unwrap();
     let (clon, clat, cz) = read_pmtiles_center(&custom_path);
@@ -460,11 +424,7 @@ fn epsg3857_geotiff_with_alpha_builds_aligned_mercator_pmtiles_and_skips_transpa
         img.encoder().write_tag(Tag::ModelPixelScaleTag, &[scale_x, scale_y, 0.0][..]).unwrap();
         img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, x0, y1, 0.0][..]).unwrap();
         // GTModelTypeGeoKey(1024)=1 (Projected), ProjectedCSTypeGeoKey(3072)=3857
-        let geo_keys: [u16; 12] = [
-            1, 1, 0, 2,
-            1024, 0, 1, 1,
-            3072, 0, 1, 3857,
-        ];
+        let geo_keys: [u16; 12] = [1, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, 3857];
         img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &geo_keys[..]).unwrap();
         // Left half opaque green, right half fully transparent (alpha = 0).
         let mut pixels = Vec::with_capacity(4 * 4 * 4);
@@ -495,13 +455,7 @@ fn epsg3857_geotiff_with_alpha_builds_aligned_mercator_pmtiles_and_skips_transpa
     let out = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let archive = out.path().join("tokyo.pmtiles");
-    let opts = RasterOptions {
-        min_order: 0,
-        max_order: 6,
-        tile_size: 32,
-        resampling: Resampling::Bilinear,
-        ..Default::default()
-    };
+    let opts = RasterOptions { min_order: 0, max_order: 6, tile_size: 32, resampling: Resampling::Bilinear, ..Default::default() };
     let st = build_imagery_with(&WebMercator, true, &grid, ImageFormat::Webp, &opts, &archive, cache.path()).unwrap();
     assert!(archive.exists());
     assert!(st.tiles >= 7, "expected tiles across z0..=6, got {}", st.tiles);
@@ -547,14 +501,7 @@ fn tiled_geotiff_streaming_matches_in_memory_exact_output() {
     let cache_b = tempfile::tempdir().unwrap();
     let p_mem = out_a.path().join("same.pmtiles");
     let p_tiled = out_b.path().join("same.pmtiles");
-    let opts = RasterOptions {
-        min_order: 0,
-        max_order: 5,
-        tile_size: 16,
-        resampling: Resampling::Bilinear,
-        lossless: true,
-        ..Default::default()
-    };
+    let opts = RasterOptions { min_order: 0, max_order: 5, tile_size: 16, resampling: Resampling::Bilinear, lossless: true, ..Default::default() };
 
     let st_mem = build_imagery_with(&WebMercator, true, &in_mem, ImageFormat::Png, &opts, &p_mem, cache_a.path()).unwrap();
     let st_tiled = build_imagery_with(&WebMercator, true, &tiled, ImageFormat::Png, &opts, &p_tiled, cache_b.path()).unwrap();

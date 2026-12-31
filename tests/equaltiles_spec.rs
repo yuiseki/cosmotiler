@@ -221,7 +221,18 @@ fn row_0_of_a_raster_tile_is_on_the_south_side() {
     let opts = RasterOptions { min_order: 0, max_order: 4, tile_size: 16, ..Default::default() };
 
     let slope = |lon: f64, lat: f64| lon + 4.0 * lat;
-    let grid = DemGrid::new(360, 180, tf, (0..360 * 180).map(|i| { let (x, y) = centre(i); slope(x, y) as f32 }).collect(), None);
+    let grid = DemGrid::new(
+        360,
+        180,
+        tf,
+        (0..360 * 180)
+            .map(|i| {
+                let (x, y) = centre(i);
+                slope(x, y) as f32
+            })
+            .collect(),
+        None,
+    );
     build_dem_with(&proj, false, &grid, DemEncoding::Terrarium, DemFormat::Webp, &opts, &out, &cache).unwrap();
     let metres = |p: [u8; 4]| decode_dem_pixel([p[0], p[1], p[2]], DemEncoding::Terrarium) as f64;
     // Upside down, a tile of order 4 is off by up to 14 degrees-times-four, of order 0 by over 200.
@@ -231,7 +242,12 @@ fn row_0_of_a_raster_tile_is_on_the_south_side() {
     }
 
     let grey = |_: f64, lat: f64| (lat + 90.0) * 255.0 / 180.0;
-    let rgba = (0..360 * 180).flat_map(|i| { let v = grey(0.0, centre(i).1).round() as u8; [v, v, v, 255] }).collect();
+    let rgba = (0..360 * 180)
+        .flat_map(|i| {
+            let v = grey(0.0, centre(i).1).round() as u8;
+            [v, v, v, 255]
+        })
+        .collect();
     let out = dir.path().join("images");
     build_imagery_with(&proj, false, &RgbaGrid::new(360, 180, tf, rgba), ImageFormat::Png, &opts, &out, &cache).unwrap();
     for z in 0..=4 {

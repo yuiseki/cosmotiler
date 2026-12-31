@@ -79,22 +79,13 @@ fn multiple_add_calls_and_boundary_coords_roundtrip() {
     assert_eq!(DEFAULT_BLOCK_BITS, 5);
     let edge = (1u32 << s.block_bits()) - 1;
     let next = 1u32 << s.block_bits();
-    let batch1 = vec![
-        piece(12, 1, 0, 0, TileGeom::Point([0, 4096])),
-        piece(12, 1, edge, edge, TileGeom::Lines(vec![vec![[0, 0], [4096, 4096], [2048, 0]]])),
-    ];
-    let batch2 = vec![
-        piece(12, 1, 0, 0, TileGeom::Polygons(vec![vec![vec![[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]]]])),
-        piece(12, 1, next, 0, TileGeom::Point([123, 456])),
-    ];
+    let batch1 = vec![piece(12, 1, 0, 0, TileGeom::Point([0, 4096])), piece(12, 1, edge, edge, TileGeom::Lines(vec![vec![[0, 0], [4096, 4096], [2048, 0]]]))];
+    let batch2 =
+        vec![piece(12, 1, 0, 0, TileGeom::Polygons(vec![vec![vec![[0, 0], [4096, 0], [4096, 4096], [0, 4096], [0, 0]]]])), piece(12, 1, next, 0, TileGeom::Point([123, 456]))];
     s.add(batch1.clone()).unwrap();
     s.add(batch2.clone()).unwrap();
     let buckets = s.finish().unwrap();
-    assert_eq!(
-        buckets.len(),
-        2,
-        "tiles (0,0)/({edge},{edge}) share bucket 0, ({next},0) is bucket 1"
-    );
+    assert_eq!(buckets.len(), 2, "tiles (0,0)/({edge},{edge}) share bucket 0, ({next},0) is bucket 1");
 
     let mut got: Vec<_> = buckets.iter().flat_map(|b| b.read().unwrap()).collect();
     let mut exp = [batch1, batch2].concat();
@@ -116,11 +107,7 @@ fn runtime_block_bits_controls_bucket_granularity_and_roundtrips() {
         assert_eq!(s.block_bits(), bits);
         let edge = (1u32 << bits) - 1;
         let next = 1u32 << bits;
-        let batch = vec![
-            piece(12, 2, 0, 0, TileGeom::Point([1, 2])),
-            piece(12, 2, edge, edge, TileGeom::Point([3, 4])),
-            piece(12, 2, next, 0, TileGeom::Point([5, 6])),
-        ];
+        let batch = vec![piece(12, 2, 0, 0, TileGeom::Point([1, 2])), piece(12, 2, edge, edge, TileGeom::Point([3, 4])), piece(12, 2, next, 0, TileGeom::Point([5, 6]))];
         s.add(batch.clone()).unwrap();
         let buckets = s.finish().unwrap();
         assert_eq!(buckets.len(), 2, "bits={bits}: (0,0) and ({edge},{edge}) in bucket 0, ({next},0) in bucket 1");

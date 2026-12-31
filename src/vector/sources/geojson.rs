@@ -13,10 +13,10 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use serde_json::Value;
 
-use crate::vector::geom::{Feature, Geom, Polygon, Pt, signed_area};
 use crate::schema::{self, Class, Props, PropsInterner, PropsTable, Schema};
 use crate::spill::Spill;
 use crate::tiler::{self, Piece};
+use crate::vector::geom::{Feature, Geom, Polygon, Pt, signed_area};
 
 const BATCH: usize = 4096;
 
@@ -98,7 +98,15 @@ fn cut_features(proj: &dyn crate::core::projection::TileProjection, fs: &[Featur
     }
 }
 
-fn flush_batch(proj: &dyn crate::core::projection::TileProjection, batch: &mut Vec<Feature>, min: u8, max: u8, interner: &mut PropsInterner, out: &mut Spill, stats: &mut Stats) -> Result<()> {
+fn flush_batch(
+    proj: &dyn crate::core::projection::TileProjection,
+    batch: &mut Vec<Feature>,
+    min: u8,
+    max: u8,
+    interner: &mut PropsInterner,
+    out: &mut Spill,
+    stats: &mut Stats,
+) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
@@ -180,14 +188,10 @@ pub fn read_with(proj: &dyn crate::core::projection::TileProjection, path: &Path
         // Re-open and parse as standard GeoJSON (FeatureCollection or single Feature).
         drop(reader);
         let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let root: Value = serde_json::from_reader(BufReader::with_capacity(1 << 20, file))
-            .with_context(|| format!("parsing GeoJSON {}", path.display()))?;
+        let root: Value = serde_json::from_reader(BufReader::with_capacity(1 << 20, file)).with_context(|| format!("parsing GeoJSON {}", path.display()))?;
         match root.get("type").and_then(Value::as_str) {
             Some("FeatureCollection") => {
-                let features = root
-                    .get("features")
-                    .and_then(Value::as_array)
-                    .context("GeoJSON FeatureCollection missing 'features' array")?;
+                let features = root.get("features").and_then(Value::as_array).context("GeoJSON FeatureCollection missing 'features' array")?;
                 for feat in features {
                     ingest_feature(feat, min, max, opts, &mut batch, &mut stats);
                     if batch.len() >= BATCH {
@@ -243,12 +247,8 @@ fn ingest_feature(val: &Value, min: u8, max: u8, opts: &Options, batch: &mut Vec
 /// Daylight Landcover / ESA WorldCover `tree` -> `forest`, `shrub`/`grass` -> `grass`, etc.),
 /// `name`/`NAME`, `ref`, `min_order`, and `max_order`.
 pub fn classify(props: Option<&serde_json::Map<String, Value>>, min: u8, max: u8, opts: &Options) -> Class {
-    let get_str = |k: &str| -> Option<&str> {
-        props.and_then(|m| m.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty())
-    };
-    let get_u8 = |k: &str| -> Option<u8> {
-        props.and_then(|m| m.get(k)).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok())
-    };
+    let get_str = |k: &str| -> Option<&str> { props.and_then(|m| m.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty()) };
+    let get_u8 = |k: &str| -> Option<u8> { props.and_then(|m| m.get(k)).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok()) };
 
     let layer = get_str("layer").and_then(|l| layer_id(opts.layers, l)).unwrap_or(opts.layer);
     let (kind, kind_detail) = if let Some(k) = get_str("kind") {
@@ -280,13 +280,7 @@ pub fn classify(props: Option<&serde_json::Map<String, Value>>, min: u8, max: u8
         p.set("layer", l, 0);
     }
 
-    Class {
-        layer,
-        props: p,
-        min: feat_min,
-        max: feat_max,
-        min_px: None,
-    }
+    Class { layer, props: p, min: feat_min, max: feat_max, min_px: None }
 }
 
 /// Normalize common landcover class names (e.g., Daylight Landcover / ESA WorldCover) to the
@@ -367,35 +361,15 @@ pub fn parse_geometry(v: &Value) -> Vec<Geom> {
             let pts = v.get("coordinates").map(parse_pts).unwrap_or_default();
             if pts.len() >= 2 { vec![Geom::Line(pts)] } else { vec![] }
         }
-        "MultiLineString" => v
-            .get("coordinates")
-            .and_then(Value::as_array)
-            .map(|ls| {
-                ls.iter()
-                    .map(parse_pts)
-                    .filter(|pts| pts.len() >= 2)
-                    .map(Geom::Line)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        "Polygon" => v
-            .get("coordinates")
-            .and_then(parse_polygon)
-            .map(|p| vec![Geom::Area(vec![p])])
-            .unwrap_or_default(),
+        "MultiLineString" => {
+            v.get("coordinates").and_then(Value::as_array).map(|ls| ls.iter().map(parse_pts).filter(|pts| pts.len() >= 2).map(Geom::Line).collect()).unwrap_or_default()
+        }
+        "Polygon" => v.get("coordinates").and_then(parse_polygon).map(|p| vec![Geom::Area(vec![p])]).unwrap_or_default(),
         "MultiPolygon" => {
-            let polys: Vec<Polygon> = v
-                .get("coordinates")
-                .and_then(Value::as_array)
-                .map(|ps| ps.iter().filter_map(parse_polygon).collect())
-                .unwrap_or_default();
+            let polys: Vec<Polygon> = v.get("coordinates").and_then(Value::as_array).map(|ps| ps.iter().filter_map(parse_polygon).collect()).unwrap_or_default();
             if polys.is_empty() { vec![] } else { vec![Geom::Area(polys)] }
         }
-        "GeometryCollection" => v
-            .get("geometries")
-            .and_then(Value::as_array)
-            .map(|gs| gs.iter().flat_map(parse_geometry).collect())
-            .unwrap_or_default(),
+        "GeometryCollection" => v.get("geometries").and_then(Value::as_array).map(|gs| gs.iter().flat_map(parse_geometry).collect()).unwrap_or_default(),
         _ => vec![],
     }
 }

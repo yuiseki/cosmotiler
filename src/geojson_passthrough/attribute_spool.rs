@@ -16,25 +16,18 @@ pub(super) struct AttributeSpool {
 impl AttributeSpool {
     pub(super) fn new(cache: &Path) -> Result<Self> {
         std::fs::create_dir_all(cache)?;
-        Ok(Self {
-            file: BufWriter::with_capacity(1 << 20, tempfile::tempfile_in(cache)?),
-            offsets: Vec::new(),
-            end: 0,
-            row: Vec::new(),
-        })
+        Ok(Self { file: BufWriter::with_capacity(1 << 20, tempfile::tempfile_in(cache)?), offsets: Vec::new(), end: 0, row: Vec::new() })
     }
 
     pub(super) fn append(&mut self, attributes: &Attributes) -> Result<u32> {
         let id = u32::try_from(self.offsets.len()).context("too many input features")?;
         self.row.clear();
         for (key, value) in attributes {
-            self.row
-                .extend_from_slice(&u32::try_from(*key)?.to_le_bytes());
+            self.row.extend_from_slice(&u32::try_from(*key)?.to_le_bytes());
             match value {
                 Scalar::String(value) => {
                     self.row.push(0);
-                    self.row
-                        .extend_from_slice(&u32::try_from(value.len())?.to_le_bytes());
+                    self.row.extend_from_slice(&u32::try_from(value.len())?.to_le_bytes());
                     self.row.extend_from_slice(value.as_bytes());
                 }
                 Scalar::Bool(value) => self.row.push(if *value { 2 } else { 1 }),
@@ -75,8 +68,7 @@ impl AttributeSpool {
             let value = match tag {
                 0 => {
                     let len = u32::from_le_bytes(take(&mut row)?) as usize;
-                    let (text, remaining) =
-                        row.split_at_checked(len).context("truncated string")?;
+                    let (text, remaining) = row.split_at_checked(len).context("truncated string")?;
                     row = remaining;
                     Scalar::String(std::str::from_utf8(text)?.into())
                 }
@@ -92,9 +84,7 @@ impl AttributeSpool {
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N]> {
-    let (value, rest) = bytes
-        .split_first_chunk()
-        .context("truncated scratch attribute")?;
+    let (value, rest) = bytes.split_first_chunk().context("truncated scratch attribute")?;
     *bytes = rest;
     Ok(*value)
 }

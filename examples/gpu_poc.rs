@@ -44,23 +44,14 @@ fn main() -> Result<()> {
 
     let gpu = GpuMonoidPipeline::new()?;
     println!("=== GPU Adapter ===");
-    println!(
-        "Name: {} | Backend: {:?} | Type: {:?}",
-        gpu.adapter_info.name, gpu.adapter_info.backend, gpu.adapter_info.device_type
-    );
+    println!("Name: {} | Backend: {:?} | Type: {:?}", gpu.adapter_info.name, gpu.adapter_info.backend, gpu.adapter_info.device_type);
 
     // Load base real dataset (or synthetic fallback)
     let base_soa = if let Some(ref pbf) = pbf_path {
         let t0 = Instant::now();
         println!("\nExtracting real line ways from {} ...", pbf.display());
         let soa = SoaLines::from_osm_pbf(pbf, Some(10_500_000))?;
-        println!(
-            "Extracted {} lines, {} vertices ({} edges) in {:.2?}",
-            soa.num_lines(),
-            soa.num_vertices(),
-            soa.num_edges(),
-            t0.elapsed()
-        );
+        println!("Extracted {} lines, {} vertices ({} edges) in {:.2?}", soa.num_lines(), soa.num_vertices(), soa.num_edges(), t0.elapsed());
         soa
     } else {
         println!("\nGenerating synthetic Tokyo line dataset ...");
@@ -80,28 +71,17 @@ fn main() -> Result<()> {
     println!("Input: {} lines, {} vertices", parity_soa.num_lines(), parity_soa.num_vertices());
     println!(
         "Tiles: CPU={}, GPU={}, Common={}, Jaccard={:.4}% (CPU-only={}, GPU-only={})",
-        report.cpu_tiles,
-        report.gpu_tiles,
-        report.common_tiles,
-        report.tile_jaccard_pct,
-        report.cpu_only_tiles,
-        report.gpu_only_tiles
+        report.cpu_tiles, report.gpu_tiles, report.common_tiles, report.tile_jaccard_pct, report.cpu_only_tiles, report.gpu_only_tiles
     );
     println!(
         "Output vertices: CPU={}, GPU={} (raw_before_compact={}, compacted={})",
-        report.cpu_total_verts,
-        report.gpu_total_verts,
-        gpu_parity.total_raw_verts,
-        gpu_parity.total_compacted_verts
+        report.cpu_total_verts, report.gpu_total_verts, gpu_parity.total_raw_verts, gpu_parity.total_compacted_verts
     );
     let exact_v_pct = 100.0 * report.exact_match_verts as f64 / report.compared_verts.max(1) as f64;
     let w1_v_pct = 100.0 * report.within_1px_verts as f64 / report.compared_verts.max(1) as f64;
     println!(
         "Compared (tile, line) pairs: {} | exact={} | within +-1px={} | vert-count-mismatch={}",
-        report.compared_pairs,
-        report.exact_match_pairs,
-        report.within_1px_pairs,
-        report.vertex_count_mismatch_pairs
+        report.compared_pairs, report.exact_match_pairs, report.within_1px_pairs, report.vertex_count_mismatch_pairs
     );
     println!(
         "Compared vertices: {} | exact={:.4}% | within +-1px={:.4}% | max |dx|={}, max |dy|={}",
@@ -170,7 +150,9 @@ fn main() -> Result<()> {
     }
 
     println!("\n=== GPU Timing Breakdown (last iteration) ===");
-    println!("| Scale | Vertices | Upload+Alloc12 (ms) | Stage1+2 Compute (ms) | Alloc34 (ms) | Stage3+4 Compute (ms) | Readback (ms) | Pure Compute (ms) | Total (ms) | Raw -> Compacted Verts |");
+    println!(
+        "| Scale | Vertices | Upload+Alloc12 (ms) | Stage1+2 Compute (ms) | Alloc34 (ms) | Stage3+4 Compute (ms) | Readback (ms) | Pure Compute (ms) | Total (ms) | Raw -> Compacted Verts |"
+    );
     println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for (label, n_verts, gt, raw, comp) in gpu_breakdowns {
         println!(

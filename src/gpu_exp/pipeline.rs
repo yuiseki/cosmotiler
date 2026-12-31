@@ -177,16 +177,9 @@ impl GpuMonoidPipeline {
     }
 
     async fn new_async() -> Result<Self> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL | wgpu::Backends::PRIMARY,
-            ..Default::default()
-        });
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::METAL | wgpu::Backends::PRIMARY, ..Default::default() });
         let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-            })
+            .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, force_fallback_adapter: false })
             .await
             .context("No suitable GPU adapter found")?;
 
@@ -206,10 +199,8 @@ impl GpuMonoidPipeline {
             .context("Failed to request wgpu device")?;
 
         // --- Stage 1 pipelines ---
-        let stage1_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("stage1_map"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stage1_map.wgsl").into()),
-        });
+        let stage1_sm = device
+            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("stage1_map"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stage1_map.wgsl").into()) });
         let stage1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stage1_bgl"),
             entries: &[
@@ -229,11 +220,8 @@ impl GpuMonoidPipeline {
             contents: bytemuck::cast_slice(&merc_y_table),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let stage1_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("stage1_pl_layout"),
-            bind_group_layouts: &[&stage1_bgl],
-            push_constant_ranges: &[],
-        });
+        let stage1_pl_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("stage1_pl_layout"), bind_group_layouts: &[&stage1_bgl], push_constant_ranges: &[] });
         let stage1_project_pl = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("stage1_project"),
             layout: Some(&stage1_pl_layout),
@@ -252,24 +240,14 @@ impl GpuMonoidPipeline {
         });
 
         // --- Stage 2 scan pipelines ---
-        let scan_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("stage2_scan"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stage2_scan.wgsl").into()),
-        });
+        let scan_sm = device
+            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("stage2_scan"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stage2_scan.wgsl").into()) });
         let scan_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scan_bgl"),
-            entries: &[
-                bgl_uniform(0),
-                bgl_storage(1, true),
-                bgl_storage(2, false),
-                bgl_storage(3, false),
-            ],
+            entries: &[bgl_uniform(0), bgl_storage(1, true), bgl_storage(2, false), bgl_storage(3, false)],
         });
-        let scan_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("scan_pl_layout"),
-            bind_group_layouts: &[&scan_bgl],
-            push_constant_ranges: &[],
-        });
+        let scan_pl_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("scan_pl_layout"), bind_group_layouts: &[&scan_bgl], push_constant_ranges: &[] });
         let scan_blocks_pl = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("scan_blocks"),
             layout: Some(&scan_pl_layout),
@@ -294,21 +272,10 @@ impl GpuMonoidPipeline {
         });
         let stage3_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stage3_bgl"),
-            entries: &[
-                bgl_uniform(0),
-                bgl_storage(1, true),
-                bgl_storage(2, true),
-                bgl_storage(3, true),
-                bgl_storage(4, true),
-                bgl_storage(5, true),
-                bgl_storage(6, false),
-            ],
+            entries: &[bgl_uniform(0), bgl_storage(1, true), bgl_storage(2, true), bgl_storage(3, true), bgl_storage(4, true), bgl_storage(5, true), bgl_storage(6, false)],
         });
-        let stage3_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("stage3_pl_layout"),
-            bind_group_layouts: &[&stage3_bgl],
-            push_constant_ranges: &[],
-        });
+        let stage3_pl_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("stage3_pl_layout"), bind_group_layouts: &[&stage3_bgl], push_constant_ranges: &[] });
         let stage3_scatter_pl = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("stage3_scatter"),
             layout: Some(&stage3_pl_layout),
@@ -325,19 +292,10 @@ impl GpuMonoidPipeline {
         });
         let stage4_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stage4_bgl"),
-            entries: &[
-                bgl_uniform(0),
-                bgl_storage(1, true),
-                bgl_storage(2, false),
-                bgl_storage(3, true),
-                bgl_storage(4, false),
-            ],
+            entries: &[bgl_uniform(0), bgl_storage(1, true), bgl_storage(2, false), bgl_storage(3, true), bgl_storage(4, false)],
         });
-        let stage4_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("stage4_pl_layout"),
-            bind_group_layouts: &[&stage4_bgl],
-            push_constant_ranges: &[],
-        });
+        let stage4_pl_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("stage4_pl_layout"), bind_group_layouts: &[&stage4_bgl], push_constant_ranges: &[] });
         let stage4_flag_pl = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("stage4_flag_unique"),
             layout: Some(&stage4_pl_layout),
@@ -377,13 +335,7 @@ impl GpuMonoidPipeline {
     /// Encode a multi-level exclusive prefix scan of `input_buf[0..n]` into `output_buf[0..n]`,
     /// returning the 4-byte GPU buffer holding the total sum `sum(input_buf[0..n])`.
     /// Supports up to `512^3 = 134,217,728` elements (3 levels, zero CPU roundtrips).
-    fn encode_exclusive_scan(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        input_buf: &wgpu::Buffer,
-        output_buf: &wgpu::Buffer,
-        n: u32,
-    ) -> Result<wgpu::Buffer> {
+    fn encode_exclusive_scan(&self, encoder: &mut wgpu::CommandEncoder, input_buf: &wgpu::Buffer, output_buf: &wgpu::Buffer, n: u32) -> Result<wgpu::Buffer> {
         let storage_rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
         let b0 = n.div_ceil(SCAN_BLOCK_SIZE).max(1);
         if b0 > MAX_WG_X {
@@ -395,12 +347,7 @@ impl GpuMonoidPipeline {
             contents: bytemuck::bytes_of(&ScanParams { n, _pad0: 0, _pad1: 0, _pad2: 0 }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let sums0 = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("scan_sums0"),
-            size: (b0 as u64) * 4,
-            usage: storage_rw,
-            mapped_at_creation: false,
-        });
+        let sums0 = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("scan_sums0"), size: (b0 as u64) * 4, usage: storage_rw, mapped_at_creation: false });
         let bg0 = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scan_bg0"),
             layout: &self.scan_bgl,
@@ -414,10 +361,7 @@ impl GpuMonoidPipeline {
 
         // Level 0 scan
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("scan_l0"),
-                timestamp_writes: None,
-            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scan_l0"), timestamp_writes: None });
             pass.set_pipeline(&self.scan_blocks_pl);
             pass.set_bind_group(0, &bg0, &[]);
             pass.dispatch_workgroups(b0, 1, 1);
@@ -434,18 +378,9 @@ impl GpuMonoidPipeline {
             contents: bytemuck::bytes_of(&ScanParams { n: b0, _pad0: 0, _pad1: 0, _pad2: 0 }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let sums0_scanned = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("scan_sums0_scanned"),
-            size: (b0 as u64) * 4,
-            usage: storage_rw,
-            mapped_at_creation: false,
-        });
-        let sums1 = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("scan_sums1"),
-            size: (b1 as u64) * 4,
-            usage: storage_rw,
-            mapped_at_creation: false,
-        });
+        let sums0_scanned =
+            self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("scan_sums0_scanned"), size: (b0 as u64) * 4, usage: storage_rw, mapped_at_creation: false });
+        let sums1 = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("scan_sums1"), size: (b1 as u64) * 4, usage: storage_rw, mapped_at_creation: false });
         let bg1 = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scan_bg1"),
             layout: &self.scan_bgl,
@@ -458,10 +393,7 @@ impl GpuMonoidPipeline {
         });
 
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("scan_l1"),
-                timestamp_writes: None,
-            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scan_l1"), timestamp_writes: None });
             pass.set_pipeline(&self.scan_blocks_pl);
             pass.set_bind_group(0, &bg1, &[]);
             pass.dispatch_workgroups(b1, 1, 1);
@@ -477,18 +409,9 @@ impl GpuMonoidPipeline {
                 contents: bytemuck::bytes_of(&ScanParams { n: b1, _pad0: 0, _pad1: 0, _pad2: 0 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-            let sums1_scanned = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("scan_sums1_scanned"),
-                size: (b1 as u64) * 4,
-                usage: storage_rw,
-                mapped_at_creation: false,
-            });
-            let total = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("scan_total"),
-                size: 4,
-                usage: storage_rw,
-                mapped_at_creation: false,
-            });
+            let sums1_scanned =
+                self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("scan_sums1_scanned"), size: (b1 as u64) * 4, usage: storage_rw, mapped_at_creation: false });
+            let total = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("scan_total"), size: 4, usage: storage_rw, mapped_at_creation: false });
             let bg2 = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("scan_bg2"),
                 layout: &self.scan_bgl,
@@ -510,10 +433,7 @@ impl GpuMonoidPipeline {
                 ],
             });
             {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("scan_l2_and_add1"),
-                    timestamp_writes: None,
-                });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scan_l2_and_add1"), timestamp_writes: None });
                 pass.set_pipeline(&self.scan_blocks_pl);
                 pass.set_bind_group(0, &bg2, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
@@ -537,10 +457,7 @@ impl GpuMonoidPipeline {
             ],
         });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("scan_add0"),
-                timestamp_writes: None,
-            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scan_add0"), timestamp_writes: None });
             pass.set_pipeline(&self.scan_add_pl);
             pass.set_bind_group(0, &bg_add0, &[]);
             pass.dispatch_workgroups(b0, 1, 1);
@@ -556,9 +473,7 @@ impl GpuMonoidPipeline {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("read_u32_enc"),
-        });
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("read_u32_enc") });
         enc.copy_buffer_to_buffer(src, 0, &staging, 0, 4);
         self.queue.submit(Some(enc.finish()));
         let slice = staging.slice(..);
@@ -648,12 +563,7 @@ impl GpuMonoidPipeline {
         });
         let stage1_params_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("stage1_params"),
-            contents: bytemuck::bytes_of(&Stage1Params {
-                num_verts,
-                num_lines,
-                table_len: TABLE_LEN as u32,
-                _pad1: 0,
-            }),
+            contents: bytemuck::bytes_of(&Stage1Params { num_verts, num_lines, table_len: TABLE_LEN as u32, _pad1: 0 }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let stage1_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -674,15 +584,10 @@ impl GpuMonoidPipeline {
 
         // --- Stage 1 (Map) + Stage 2 (Exclusive Prefix Scan) ---
         let t_s12 = Instant::now();
-        let mut enc12 = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("stage12_enc"),
-        });
+        let mut enc12 = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("stage12_enc") });
         let wg_verts = num_verts.div_ceil(256);
         {
-            let mut pass = enc12.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("stage1_map"),
-                timestamp_writes: None,
-            });
+            let mut pass = enc12.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("stage1_map"), timestamp_writes: None });
             pass.set_pipeline(&self.stage1_project_pl);
             pass.set_bind_group(0, &stage1_bg, &[]);
             pass.dispatch_workgroups(wg_verts, 1, 1);
@@ -744,12 +649,7 @@ impl GpuMonoidPipeline {
 
         let stage3_params_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("stage3_params"),
-            contents: bytemuck::bytes_of(&Stage3Params {
-                num_verts,
-                zoom: ZOOM_Z14 as u32,
-                _pad0: 0,
-                _pad1: 0,
-            }),
+            contents: bytemuck::bytes_of(&Stage3Params { num_verts, zoom: ZOOM_Z14 as u32, _pad0: 0, _pad1: 0 }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let stage3_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -777,12 +677,7 @@ impl GpuMonoidPipeline {
         };
         let stage4_params_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("stage4_params"),
-            contents: bytemuck::bytes_of(&Stage4Params {
-                num_raw_verts: total_raw_verts,
-                grid_x_elems: wg4_x * 256,
-                _pad1: 0,
-                _pad2: 0,
-            }),
+            contents: bytemuck::bytes_of(&Stage4Params { num_raw_verts: total_raw_verts, grid_x_elems: wg4_x * 256, _pad1: 0, _pad2: 0 }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let stage4_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -800,14 +695,9 @@ impl GpuMonoidPipeline {
 
         // --- Stage 3 (Scatter) + Stage 4 (Flag + Scan + Compact) in 1 submission ---
         let t_s34 = Instant::now();
-        let mut enc34 = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("stage34_enc"),
-        });
+        let mut enc34 = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("stage34_enc") });
         {
-            let mut pass = enc34.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("stage3_scatter_and_4a_flag"),
-                timestamp_writes: None,
-            });
+            let mut pass = enc34.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("stage3_scatter_and_4a_flag"), timestamp_writes: None });
             pass.set_pipeline(&self.stage3_scatter_pl);
             pass.set_bind_group(0, &stage3_bg, &[]);
             pass.dispatch_workgroups(wg_verts, 1, 1);
@@ -818,10 +708,7 @@ impl GpuMonoidPipeline {
         }
         let total_compacted_buf = self.encode_exclusive_scan(&mut enc34, &flags_buf, &compact_offsets_buf, total_raw_verts)?;
         {
-            let mut pass = enc34.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("stage4c_compact"),
-                timestamp_writes: None,
-            });
+            let mut pass = enc34.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("stage4c_compact"), timestamp_writes: None });
             pass.set_pipeline(&self.stage4_compact_pl);
             pass.set_bind_group(0, &stage4_bg, &[]);
             pass.dispatch_workgroups(wg4_x, wg4_y, 1);
@@ -841,9 +728,7 @@ impl GpuMonoidPipeline {
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("readback_enc"),
-            });
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback_enc") });
             enc.copy_buffer_to_buffer(&compacted_verts_buf, 0, &staging, 0, byte_len);
             self.queue.submit(Some(enc.finish()));
 
@@ -866,14 +751,7 @@ impl GpuMonoidPipeline {
         let total = t_total.elapsed();
 
         Ok(GpuRunResult {
-            timings: GpuTimings {
-                upload_and_alloc,
-                stage12_compute,
-                stage34_alloc,
-                stage34_compute,
-                readback,
-                total,
-            },
+            timings: GpuTimings { upload_and_alloc, stage12_compute, stage34_alloc, stage34_compute, readback, total },
             total_tile_slots,
             total_raw_verts,
             total_compacted_verts,
@@ -886,11 +764,7 @@ fn bgl_uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
         count: None,
     }
 }
@@ -899,11 +773,7 @@ fn bgl_storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None },
         count: None,
     }
 }

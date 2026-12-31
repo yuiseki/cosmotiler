@@ -129,10 +129,8 @@ fn near(a: &Shape, b: &Shape) -> bool {
 /// The groups of polygons near each other, each closed; and how many groups there are.
 fn reference(polys: &[Poly]) -> (Vec<Shape>, usize) {
     let shapes: Vec<Shape> = polys.iter().map(shape).collect();
-    let boxes: Vec<[f64; 4]> = shapes
-        .iter()
-        .map(|s| s[0].iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]))
-        .collect();
+    let boxes: Vec<[f64; 4]> =
+        shapes.iter().map(|s| s[0].iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])).collect();
     let mut group: Vec<usize> = (0..shapes.len()).collect();
     for i in 0..shapes.len() {
         for j in 0..i {

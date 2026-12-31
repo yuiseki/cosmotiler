@@ -41,15 +41,7 @@ pub trait ReferenceBody: Send + Sync {
     /// Inverse Equidistant Cylindrical (Equirectangular) projection from metres `(x, y)` to
     /// `(lon, lat)` in degrees, using `semi_major_axis()` as the projection sphere radius (as in
     /// GeoTIFF `CT_Equirectangular` / PROJ `+proj=eqc`).
-    fn equirectangular_to_lon_lat(
-        &self,
-        x: f64,
-        y: f64,
-        std_parallel_1_deg: f64,
-        center_lon_deg: f64,
-        false_easting: f64,
-        false_northing: f64,
-    ) -> (f64, f64) {
+    fn equirectangular_to_lon_lat(&self, x: f64, y: f64, std_parallel_1_deg: f64, center_lon_deg: f64, false_easting: f64, false_northing: f64) -> (f64, f64) {
         let r = self.semi_major_axis();
         let cos_phi1 = std_parallel_1_deg.to_radians().cos();
         let rad_to_deg = 180.0 / std::f64::consts::PI;
@@ -60,15 +52,7 @@ pub trait ReferenceBody: Send + Sync {
 
     /// Forward Equidistant Cylindrical (Equirectangular) projection from `(lon, lat)` in degrees
     /// to metres `(x, y)`.
-    fn lon_lat_to_equirectangular(
-        &self,
-        lon_deg: f64,
-        lat_deg: f64,
-        std_parallel_1_deg: f64,
-        center_lon_deg: f64,
-        false_easting: f64,
-        false_northing: f64,
-    ) -> (f64, f64) {
+    fn lon_lat_to_equirectangular(&self, lon_deg: f64, lat_deg: f64, std_parallel_1_deg: f64, center_lon_deg: f64, false_easting: f64, false_northing: f64) -> (f64, f64) {
         let r = self.semi_major_axis();
         let cos_phi1 = std_parallel_1_deg.to_radians().cos();
         let deg_to_rad = std::f64::consts::PI / 180.0;
@@ -262,11 +246,7 @@ impl CustomBody {
     }
 
     pub fn from_inv_flattening(name: impl Into<String>, semi_major: f64, inv_flattening: f64) -> Self {
-        let semi_minor = if inv_flattening > 0.0 && inv_flattening.is_finite() {
-            semi_major * (1.0 - 1.0 / inv_flattening)
-        } else {
-            semi_major
-        };
+        let semi_minor = if inv_flattening > 0.0 && inv_flattening.is_finite() { semi_major * (1.0 - 1.0 / inv_flattening) } else { semi_major };
         Self { name: name.into(), semi_major, semi_minor }
     }
 }

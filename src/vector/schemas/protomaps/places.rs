@@ -13,8 +13,7 @@ use crate::vector::schema::{Draw, Made, Shape};
 use crate::vector::sources::overture::{Part, Record, as_f64, as_str, child, entries};
 use crate::vector::tiler::TileFeature;
 
-const POP_BREAKS: [i64; 18] =
-    [0, 200, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000, 5000000, 10000000, 20000000, 50000000, 100000000, 1000000000];
+const POP_BREAKS: [i64; 18] = [0, 200, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000, 5000000, 10000000, 20000000, 50000000, 100000000, 1000000000];
 
 /// The countries whose states and provinces are places.
 const REGION_COUNTRIES: [&str; 6] = ["US", "CA", "BR", "IN", "CN", "AU"];
@@ -129,11 +128,8 @@ pub fn overture(r: &Record<'_>, name: &str) -> Option<Part> {
     if let Some(w) = wd {
         p.set("wikidata", w, 0);
     }
-    let common: Vec<(String, &str)> = r
-        .get("names")
-        .and_then(|n| child(n, "common"))
-        .map(|c| entries(c).filter_map(|(l, n)| Some((format!("name:{}", as_str(l)?), as_str(n)?))).collect())
-        .unwrap_or_default();
+    let common: Vec<(String, &str)> =
+        r.get("names").and_then(|n| child(n, "common")).map(|c| entries(c).filter_map(|(l, n)| Some((format!("name:{}", as_str(l)?), as_str(n)?))).collect()).unwrap_or_default();
     let names: Vec<(&str, &str)> = std::iter::once(("name", name)).chain(common.iter().map(|(k, n)| (k.as_str(), *n))).collect();
     set_names(&mut p, &names, 0);
     Some((class("places", p, min.clamp(0, 15) as u8, max.clamp(0, 15) as u8, &ONE_PX), None))
@@ -173,12 +169,7 @@ pub fn make(t: &[(&str, &str)], s: Shape, out: &mut Made) {
     let population = if population == 0 && has_fallback { fallback } else { population };
     let wd = v(t, "wikidata");
     let (min, max, rank) = ranked(kind, wd, population, min, max);
-    let mut p = Props::new()
-        .with("kind", kind)
-        .with("kind_detail", place)
-        .with("min_zoom", min + 1)
-        .with("population", population)
-        .with("population_rank", rank);
+    let mut p = Props::new().with("kind", kind).with("kind_detail", place).with("min_zoom", min + 1).with("population", population).with("population_rank", rank);
     if let Some(c) = v(t, "capital") {
         p.set("capital", c, 0);
     }

@@ -5,12 +5,7 @@ use flate2::read::GzDecoder;
 
 #[test]
 fn gzip_roundtrips() {
-    let cases: Vec<Vec<u8>> = vec![
-        vec![],
-        b"short".to_vec(),
-        b"hello equaltiles ".repeat(100),
-        (0u32..50_000).flat_map(|i| i.to_le_bytes()).collect(),
-    ];
+    let cases: Vec<Vec<u8>> = vec![vec![], b"short".to_vec(), b"hello equaltiles ".repeat(100), (0u32..50_000).flat_map(|i| i.to_le_bytes()).collect()];
     for raw in &cases {
         let gz = archive::gzip(raw).unwrap();
         let mut dec = GzDecoder::new(gz.as_slice());

@@ -36,8 +36,7 @@ impl PreadFile {
     pub(super) fn open_parquet(path: &Path) -> Result<SerializedFileReader<Self>> {
         let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let len = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
-        SerializedFileReader::new(Self { file: Arc::new(file), len })
-            .with_context(|| format!("reading {} as Parquet", path.display()))
+        SerializedFileReader::new(Self { file: Arc::new(file), len }).with_context(|| format!("reading {} as Parquet", path.display()))
     }
 
     #[inline]
@@ -84,10 +83,7 @@ impl ChunkReader for PreadFile {
     type T = BufReader<PreadReader>;
 
     fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
-        Ok(BufReader::with_capacity(
-            64 * 1024,
-            PreadReader { file: Arc::clone(&self.file), pos: start, len: self.len },
-        ))
+        Ok(BufReader::with_capacity(64 * 1024, PreadReader { file: Arc::clone(&self.file), pos: start, len: self.len }))
     }
 
     fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {

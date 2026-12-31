@@ -70,10 +70,15 @@ fn check(example: &Value) -> Vec<String> {
         .as_object()
         .map(|m| {
             m.iter()
-                .map(|(k, v)| (k.clone(), match v {
-                    Value::String(s) => s.clone(),
-                    v => v.to_string(),
-                }))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        match v {
+                            Value::String(s) => s.clone(),
+                            v => v.to_string(),
+                        },
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();

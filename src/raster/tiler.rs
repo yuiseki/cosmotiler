@@ -10,11 +10,11 @@ use anyhow::{Result, ensure};
 use rayon::prelude::*;
 
 use crate::core::bundle::{BundleSpec, DemEncoding, DemFormat, FaceSummary, FaceWriters, ImageFormat};
+use crate::core::equaltiles::{self, Spec};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::raster::encode::{ImageryEncodeOptions, encode_dem_with_format, encode_imagery_with};
-use crate::core::equaltiles::{self, Spec};
-use crate::raster::hpxd;
 use crate::raster::grid::{DemSource, ImagerySource, LonLatBounds, Resampling};
+use crate::raster::hpxd;
 
 /// Options for raster tiling (shared between Imagery and DEM).
 #[derive(Debug, Clone)]
@@ -109,11 +109,7 @@ fn tile_may_overlap_in(proj: &dyn TileProjection, face: u8, z: u8, ix: u32, iy: 
     let y1 = ((iy + 1) as f64 / n).clamp(0.0, 1.0 - eps);
     let xm = (x0 + x1) * 0.5;
     let ym = (y0 + y1) * 0.5;
-    let pts = [
-        (x0, y0), (xm, y0), (x1, y0),
-        (x0, ym), (xm, ym), (x1, ym),
-        (x0, y1), (xm, y1), (x1, y1),
-    ];
+    let pts = [(x0, y0), (xm, y0), (x1, y0), (x0, ym), (xm, ym), (x1, ym), (x0, y1), (xm, y1), (x1, y1)];
     let (mut min_lat, mut max_lat) = (90.0f64, -90.0f64);
     let mut lons = [0.0f64; 9];
     for (idx, (fx, fy)) in pts.into_iter().enumerate() {
@@ -145,13 +141,7 @@ fn tile_may_overlap_in(proj: &dyn TileProjection, face: u8, z: u8, ix: u32, iy: 
 }
 
 /// Render a HEALPix Imagery bundle (PNG/JPEG/WebP) from `src` into `out_dir`.
-pub fn build_imagery(
-    src: &dyn ImagerySource,
-    format: ImageFormat,
-    opts: &RasterOptions,
-    out_dir: &Path,
-    cache_dir: &Path,
-) -> Result<RasterStats> {
+pub fn build_imagery(src: &dyn ImagerySource, format: ImageFormat, opts: &RasterOptions, out_dir: &Path, cache_dir: &Path) -> Result<RasterStats> {
     build_imagery_with(&Healpix, false, src, format, opts, out_dir, cache_dir)
 }
 
@@ -174,11 +164,7 @@ pub fn build_imagery_with(
             spec = spec.with_center(lon, lat, cz);
         }
     }
-    let mut writers = if xyz {
-        FaceWriters::xyz(out, cache_dir, spec.clone())?
-    } else {
-        FaceWriters::with_spec(out, cache_dir, spec.clone())?
-    };
+    let mut writers = if xyz { FaceWriters::xyz(out, cache_dir, spec.clone())? } else { FaceWriters::with_spec(out, cache_dir, spec.clone())? };
     let size = opts.tile_size;
     let max_z = opts.max_order;
     let min_z = opts.min_order;
@@ -341,10 +327,8 @@ fn process_imagery_subtree(
         let mut level: BTreeMap<(u8, u32, u32), Vec<u8>> = rendered.into_iter().collect();
         for cur_z in (z..=max_z).rev() {
             if cur_z >= min_z {
-                let encoded: Vec<((u8, u32, u32), EncodedTile)> = level
-                    .par_iter()
-                    .map(|(&k, rgba)| Ok((k, encode_imagery_cached(rgba, xyz, size, format, enc_opts, uniform_cache)?)))
-                    .collect::<Result<_>>()?;
+                let encoded: Vec<((u8, u32, u32), EncodedTile)> =
+                    level.par_iter().map(|(&k, rgba)| Ok((k, encode_imagery_cached(rgba, xyz, size, format, enc_opts, uniform_cache)?))).collect::<Result<_>>()?;
                 let y_max = (1u32 << cur_z) - 1;
                 for ((f, cx, cy), tile) in encoded {
                     let y = if xyz { y_max - cy } else { cy };
@@ -360,10 +344,32 @@ fn process_imagery_subtree(
     }
 
     // Recurse depth-first post-order so at most 4 child RGBA tiles live at each level.
-    let tl = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2, iy * 2 + 1)?;
-    let tr = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2 + 1, iy * 2 + 1)?;
-    let bl = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2, iy * 2)?;
-    let br = process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2 + 1, iy * 2)?;
+    let tl =
+        process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2, iy * 2 + 1)?;
+    let tr = process_imagery_subtree(
+        proj,
+        xyz,
+        src,
+        b,
+        global,
+        format,
+        enc_opts,
+        min_z,
+        max_z,
+        size,
+        resampling,
+        uniform_cache,
+        writers,
+        total_tiles,
+        face,
+        z + 1,
+        ix * 2 + 1,
+        iy * 2 + 1,
+    )?;
+    let bl =
+        process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2, iy * 2)?;
+    let br =
+        process_imagery_subtree(proj, xyz, src, b, global, format, enc_opts, min_z, max_z, size, resampling, uniform_cache, writers, total_tiles, face, z + 1, ix * 2 + 1, iy * 2)?;
     if tl.is_none() && tr.is_none() && bl.is_none() && br.is_none() {
         return Ok(None);
     }
@@ -381,12 +387,7 @@ fn process_imagery_subtree(
 
 fn downsample_imagery_quad(quads: [Option<&[u8]>; 4], size: u32) -> Vec<u8> {
     let half = size / 2;
-    let q = [
-        (quads[0], 0u32, 0u32),
-        (quads[1], half, 0u32),
-        (quads[2], 0u32, half),
-        (quads[3], half, half),
-    ];
+    let q = [(quads[0], 0u32, 0u32), (quads[1], half, 0u32), (quads[2], 0u32, half), (quads[3], half, half)];
     let mut out = vec![0u8; (size * size * 4) as usize];
     let sz = size as usize;
     let hf = half as usize;
@@ -440,17 +441,7 @@ fn downsample_imagery_quad(quads: [Option<&[u8]>; 4], size: u32) -> Vec<u8> {
     out
 }
 
-fn render_imagery_tile_in(
-    proj: &dyn TileProjection,
-    mercator: bool,
-    src: &dyn ImagerySource,
-    face: u8,
-    z: u8,
-    ix: u32,
-    iy: u32,
-    size: u32,
-    mode: Resampling,
-) -> Option<Vec<u8>> {
+fn render_imagery_tile_in(proj: &dyn TileProjection, mercator: bool, src: &dyn ImagerySource, face: u8, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<u8>> {
     if mercator {
         return src.render_tile_mercator(z, ix, iy, size, mode);
     }
@@ -465,25 +456,24 @@ fn render_imagery_tile_in(
         for col in 0..size {
             let fx = (ix as f64 + (col as f64 + 0.5) / s) / n;
             let (lon, lat) = proj.to_lon_lat(face, fx, fy);
-            if lon < west { west = lon; }
-            if lon > east { east = lon; }
-            if lat < south { south = lat; }
-            if lat > north { north = lat; }
+            if lon < west {
+                west = lon;
+            }
+            if lon > east {
+                east = lon;
+            }
+            if lat < south {
+                south = lat;
+            }
+            if lat > north {
+                north = lat;
+            }
             lon_lats.push((lon, lat));
         }
     }
     // Conservative padding for bilinear boundary samples and antimeridian-spanning HEALPix tiles.
-    let (west, east) = if east - west > 180.0 {
-        (-180.0, 180.0)
-    } else {
-        ((west - 0.1).max(-180.0), (east + 0.1).min(180.0))
-    };
-    let tb = LonLatBounds {
-        west,
-        south: (south - 0.1).max(-90.0),
-        east,
-        north: (north + 0.1).min(90.0),
-    };
+    let (west, east) = if east - west > 180.0 { (-180.0, 180.0) } else { ((west - 0.1).max(-180.0), (east + 0.1).min(180.0)) };
+    let tb = LonLatBounds { west, south: (south - 0.1).max(-90.0), east, north: (north + 0.1).min(90.0) };
     src.render_tile_lon_lats(&lon_lats, tb, size, mode)
 }
 
@@ -510,13 +500,7 @@ fn downsample_imagery_level(children: &BTreeMap<(u8, u32, u32), Vec<u8>>, size: 
 }
 
 /// Render a HEALPix DEM bundle (Mapterhorn lossless WebP by default) from `src` into `out_dir`.
-pub fn build_dem(
-    src: &dyn DemSource,
-    encoding: DemEncoding,
-    opts: &RasterOptions,
-    out_dir: &Path,
-    cache_dir: &Path,
-) -> Result<RasterStats> {
+pub fn build_dem(src: &dyn DemSource, encoding: DemEncoding, opts: &RasterOptions, out_dir: &Path, cache_dir: &Path) -> Result<RasterStats> {
     build_dem_with(&Healpix, false, src, encoding, DemFormat::Webp, opts, out_dir, cache_dir)
 }
 
@@ -540,11 +524,7 @@ pub fn build_dem_with(
             spec = spec.with_center(lon, lat, cz);
         }
     }
-    let mut writers = if xyz {
-        FaceWriters::xyz(out, cache_dir, spec.clone())?
-    } else {
-        FaceWriters::with_spec(out, cache_dir, spec.clone())?
-    };
+    let mut writers = if xyz { FaceWriters::xyz(out, cache_dir, spec.clone())? } else { FaceWriters::with_spec(out, cache_dir, spec.clone())? };
     let size = opts.tile_size;
     let max_z = opts.max_order;
     let min_z = opts.min_order;
@@ -562,10 +542,8 @@ pub fn build_dem_with(
     let mut total_tiles = 0u64;
 
     for z in (min_z..=max_z).rev() {
-        let encoded: Vec<((u8, u32, u32), Vec<u8>)> = level
-            .par_iter()
-            .map(|(&k, elevs)| Ok((k, encode_dem_with_format(&stored_rows(elevs, size, xyz), size, encoding, format)?)))
-            .collect::<Result<_>>()?;
+        let encoded: Vec<((u8, u32, u32), Vec<u8>)> =
+            level.par_iter().map(|(&k, elevs)| Ok((k, encode_dem_with_format(&stored_rows(elevs, size, xyz), size, encoding, format)?))).collect::<Result<_>>()?;
         let y_max = (1u32 << z) - 1;
         for ((face, ix, iy), bytes) in encoded {
             let y = if xyz { y_max - iy } else { iy };
@@ -643,17 +621,7 @@ pub fn build_hpxd(proj: &dyn TileProjection, src: &dyn DemSource, hpxd: &hpxd::O
     Ok(RasterStats { tiles: total_tiles, bytes, faces })
 }
 
-fn render_dem_tile_in(
-    proj: &dyn TileProjection,
-    mercator: bool,
-    src: &dyn DemSource,
-    face: u8,
-    z: u8,
-    ix: u32,
-    iy: u32,
-    size: u32,
-    mode: Resampling,
-) -> Option<Vec<Option<f32>>> {
+fn render_dem_tile_in(proj: &dyn TileProjection, mercator: bool, src: &dyn DemSource, face: u8, z: u8, ix: u32, iy: u32, size: u32, mode: Resampling) -> Option<Vec<Option<f32>>> {
     let n = (1u64 << z) as f64;
     let s = size as f64;
     let mut elevs = vec![None; (size * size) as usize];
@@ -677,10 +645,7 @@ fn render_dem_tile_in(
     if any { Some(elevs) } else { None }
 }
 
-fn downsample_dem_level(
-    children: &BTreeMap<(u8, u32, u32), Vec<Option<f32>>>,
-    size: u32,
-) -> BTreeMap<(u8, u32, u32), Vec<Option<f32>>> {
+fn downsample_dem_level(children: &BTreeMap<(u8, u32, u32), Vec<Option<f32>>>, size: u32) -> BTreeMap<(u8, u32, u32), Vec<Option<f32>>> {
     let mut parents: Vec<(u8, u32, u32)> = children.keys().map(|&(f, ix, iy)| (f, ix >> 1, iy >> 1)).collect();
     parents.sort_unstable();
     parents.dedup();

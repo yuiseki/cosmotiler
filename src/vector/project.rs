@@ -96,8 +96,7 @@ fn edge(cut_lat: &impl Fn(f64) -> f64, a: End, b: End, tol: f64, depth: u32, out
     let bends = || {
         let chord = [(a.at.x + b.at.x) / 2.0, (a.at.y + b.at.y) / 2.0];
         (mid.at.x - chord[0]).powi(2) + (mid.at.y - chord[1]).powi(2) > tol * tol
-            || (dlon.abs().max(dlat.abs()) > LONG_EDGE
-                && [0.25, 0.75].iter().any(|&t| strays(t, to_face(a.ll[0] + dlon * t, cut_lat(a.ll[1] + dlat * t)))))
+            || (dlon.abs().max(dlat.abs()) > LONG_EDGE && [0.25, 0.75].iter().any(|&t| strays(t, to_face(a.ll[0] + dlon * t, cut_lat(a.ll[1] + dlat * t)))))
     };
     // An edge that ends in another face, or leaves its face and comes back, is split there too.
     if a.at.face != b.at.face || mid.at.face != a.at.face || (depth < 20 && bends()) {
@@ -111,7 +110,15 @@ fn edge(cut_lat: &impl Fn(f64) -> f64, a: End, b: End, tol: f64, depth: u32, out
 /// A point next to a face edge, put on it.
 fn snap(p: FaceXY) -> Pt {
     let e = 1e-9;
-    let s = |v: f64| if v < e { 0.0 } else if v > 1.0 - e { 1.0 } else { v };
+    let s = |v: f64| {
+        if v < e {
+            0.0
+        } else if v > 1.0 - e {
+            1.0
+        } else {
+            v
+        }
+    };
     let (x, y) = (s(p.x), s(p.y));
     if x != p.x || y != p.y {
         return [x, y];
@@ -197,9 +204,5 @@ pub fn polygon_from_lines(outer: &[Pt], holes: &[Vec<Pt>], line: impl Fn(&[Pt]) 
         }
     }
     let unit = crate::geom::Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 };
-    chains
-        .into_iter()
-        .map(|(face, cs)| (face, crate::coast::land(cs, &unit)))
-        .filter(|(_, ps)| !ps.is_empty())
-        .collect()
+    chains.into_iter().map(|(face, cs)| (face, crate::coast::land(cs, &unit))).filter(|(_, ps)| !ps.is_empty()).collect()
 }

@@ -54,7 +54,21 @@ pub fn kind<'a>(t: &[(&'a str, &'a str)]) -> Option<&'a str> {
     if is(
         t,
         "landuse",
-        &["recreation_ground", "industrial", "railway", "cemetery", "commercial", "grass", "farmland", "residential", "military", "village_green", "allotments", "forest", "meadow"],
+        &[
+            "recreation_ground",
+            "industrial",
+            "railway",
+            "cemetery",
+            "commercial",
+            "grass",
+            "farmland",
+            "residential",
+            "military",
+            "village_green",
+            "allotments",
+            "forest",
+            "meadow",
+        ],
     ) {
         k = v(t, "landuse");
     }

@@ -50,10 +50,12 @@ fn comb(rnd: &mut impl FnMut() -> f64) -> Vec<Pt> {
 /// Which of the points of a grid over the tile the polygons cover.
 fn covered(ps: &[Poly]) -> Vec<bool> {
     const N: usize = 48;
-    let inside = |r: &[[i32; 2]], p: Pt| r.windows(2).fold(false, |c, w| {
-        let (a, b) = (w[0].map(f64::from), w[1].map(f64::from));
-        c != ((a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
-    });
+    let inside = |r: &[[i32; 2]], p: Pt| {
+        r.windows(2).fold(false, |c, w| {
+            let (a, b) = (w[0].map(f64::from), w[1].map(f64::from));
+            c != ((a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
+        })
+    };
     let closed: Vec<Poly> = ps.iter().map(|p| p.iter().map(|r| r.iter().copied().chain([r[0]]).collect()).collect()).collect();
     (0..N * N)
         .map(|i| [(i % N) as f64 + 0.503, (i / N) as f64 + 0.497].map(|v| v * TILE / N as f64))

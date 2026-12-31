@@ -247,7 +247,10 @@ enum Meaning {
     YCbCr,
     /// The first band is a brightness, or the first three are red, green and blue; the opacity is
     /// the band `alpha`.
-    Bands { rgb: bool, alpha: Option<usize> },
+    Bands {
+        rgb: bool,
+        alpha: Option<usize>,
+    },
 }
 
 impl Bands {

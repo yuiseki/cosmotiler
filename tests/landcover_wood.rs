@@ -86,11 +86,13 @@ fn the_schema_tells_wood_of_few_points_apart_from_zoom_8_to_13() {
 fn points_are_counted_after_simplifying_as_planetiler_does_for_the_zoom() {
     // A square of 1/64 of the face with 100 points a side, each 1e-7 off the straight line: all
     // 401 at the full detail, 5 where the tolerance (in pixels of a 256-pixel tile) is wider.
-    let side = |a: [f64; 2], b: [f64; 2]| (0..100).map(move |i| {
-        let t = i as f64 / 100.0;
-        let off = if i % 2 == 1 { 1e-7 } else { 0.0 };
-        [a[0] + (b[0] - a[0]) * t + off, a[1] + (b[1] - a[1]) * t + off]
-    });
+    let side = |a: [f64; 2], b: [f64; 2]| {
+        (0..100).map(move |i| {
+            let t = i as f64 / 100.0;
+            let off = if i % 2 == 1 { 1e-7 } else { 0.0 };
+            [a[0] + (b[0] - a[0]) * t + off, a[1] + (b[1] - a[1]) * t + off]
+        })
+    };
     let (p, q) = (0.25, 0.25 + 1.0 / 64.0);
     let mut ring: Vec<[f64; 2]> = side([p, p], [q, p]).chain(side([q, p], [q, q])).chain(side([q, q], [p, q])).chain(side([p, q], [p, p])).collect();
     ring.push(ring[0]);

@@ -54,7 +54,8 @@ fn point(k: u8, ix: u32, iy: u32, props: u32) -> Piece {
 }
 
 fn sample() -> Vec<Piece> {
-    let mut v = vec![full(9, 20, 3, 100, 70, 64, 5), point(9, 33, 40, 1), full(9, 30, 30, 8, 9, 0, 6), full(9, 31, 31, 3, 3, 64, 5), point(9, 21, 4, 2), full(3, 0, 1, 8, 7, 128, 9)];
+    let mut v =
+        vec![full(9, 20, 3, 100, 70, 64, 5), point(9, 33, 40, 1), full(9, 30, 30, 8, 9, 0, 6), full(9, 31, 31, 3, 3, 64, 5), point(9, 21, 4, 2), full(3, 0, 1, 8, 7, 128, 9)];
     v.extend(cut(&area(), 4.0));
     v.push(full(9, 60, 60, 1, 1, 64, 11));
     v

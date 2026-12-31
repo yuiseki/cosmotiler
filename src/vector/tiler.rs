@@ -42,15 +42,18 @@ impl Hasher for FastHasher {
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 use anyhow::Result;
-use rayon::prelude::*;
 use mlt_core::encoder::{EncoderConfig, Network, Profile};
 use mlt_core::geo_types::Coord;
 use mlt_core::{FeatureWriter, GeometryType, LayerWriter, PropKind};
+use rayon::prelude::*;
 
-use crate::vector::geom::{Feature, Geom, Pt, Rect, clip_line, clip_polygon, clip_polygon_by_rings, clip_ring_halfplane, signed_area, Levels, simplify_ring_scaled, simplify_ring_scaled_into, simplify_scaled, simplify_scaled_into};
 use crate::core::projection::{Healpix, TileProjection};
 use crate::project::TOL;
 use crate::schema::{Props, PropsLookup, Schema};
+use crate::vector::geom::{
+    Feature, Geom, Levels, Pt, Rect, clip_line, clip_polygon, clip_polygon_by_rings, clip_ring_halfplane, signed_area, simplify_ring_scaled, simplify_ring_scaled_into,
+    simplify_scaled, simplify_scaled_into,
+};
 use crate::vector::props::{KEYS, PropsRef, Val, key_id};
 
 pub const EXTENT: f64 = 4096.0;
@@ -245,7 +248,11 @@ pub enum TileGeom {
     /// A block of `nx` by `ny` tiles, the piece's own the lowest of both, each wholly covered with
     /// its buffer of `m` units. Only on the way from the cutter to the spilled pieces, which give
     /// a square for each tile back ([`unfold`]).
-    Full { nx: u32, ny: u32, m: i32 },
+    Full {
+        nx: u32,
+        ny: u32,
+        m: i32,
+    },
 }
 
 /// The square of a tile that is wholly covered, with its buffer of `m` units.
@@ -376,7 +383,13 @@ pub fn pieces_of_buffered<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, 
 
 /// [`pieces_of_buffered`], with the buffer each zoom has (Planetiler's
 /// `setBufferPixelOverrides`).
-pub fn pieces_of_buffered_by<'a>(f: &'a FaceFeature, min_order: u8, max_order: u8, min_px: Option<&'static [(u8, f64)]>, buffer_px: impl Fn(u8) -> f64 + 'a) -> impl Iterator<Item = Piece> + 'a {
+pub fn pieces_of_buffered_by<'a>(
+    f: &'a FaceFeature,
+    min_order: u8,
+    max_order: u8,
+    min_px: Option<&'static [(u8, f64)]>,
+    buffer_px: impl Fn(u8) -> f64 + 'a,
+) -> impl Iterator<Item = Piece> + 'a {
     (f.min.max(min_order)..=f.max.min(max_order)).flat_map(move |k| {
         let buffer = buffer_px(k) * EXTENT / 256.0;
         let min_area = if k < max_order { min_area_at(k, min_px) } else { MIN_AREA_PX };
@@ -549,7 +562,10 @@ pub fn pieces_of_buffered_into(
                 let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
                 if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
                     let r = tile_rect(ix0, iy0);
-                    if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
+                    if b.x0 > r.x0
+                        && b.x1 < r.x1
+                        && b.y0 > r.y0
+                        && b.y1 < r.y1
                         && hs.iter().all(|h| bbox(h).is_some_and(|hb| hb.x0 > r.x0 && hb.x1 < r.x1 && hb.y0 > r.y0 && hb.y1 < r.y1))
                     {
                         let co = quantize_ring(simp_buf, ix0, iy0);
@@ -633,7 +649,9 @@ pub fn pieces_of_buffered_into(
                     match (&mut levels[i], line) {
                         (None, true) if k == hi => simplify_scaled_into(pts, s, tolerance, &mut out),
                         (None, false) if k == hi => simplify_ring_scaled_into(pts, s, tolerance, &mut out),
-                        (levels, _) => levels.get_or_insert_with(|| if line { Levels::of_line(pts, finest()) } else { Levels::of_ring(pts, finest()) }).simplify_into(pts, s, tolerance, &mut out),
+                        (levels, _) => levels
+                            .get_or_insert_with(|| if line { Levels::of_line(pts, finest()) } else { Levels::of_ring(pts, finest()) })
+                            .simplify_into(pts, s, tolerance, &mut out),
                     }
                     out
                 };
@@ -667,7 +685,13 @@ pub fn group_vec<P: PropsLookup + ?Sized>(pieces: Vec<Piece>, props: &P) -> (Vec
 /// Same as [`group_vec`], skipping the sort when `already_sorted` is true (pieces are already
 /// sorted by [`TileKey`]) and optionally running sequentially when called inside an outer parallel
 /// loop. The features `schema` keeps apart are not merged; without one, all are.
-pub fn group_vec_with_order<P: PropsLookup + ?Sized>(mut pieces: Vec<Piece>, props: &P, schema: Option<&dyn Schema>, already_sorted: bool, parallel: bool) -> (Vec<(TileKey, Vec<TileFeature>)>, Vec<Props>) {
+pub fn group_vec_with_order<P: PropsLookup + ?Sized>(
+    mut pieces: Vec<Piece>,
+    props: &P,
+    schema: Option<&dyn Schema>,
+    already_sorted: bool,
+    parallel: bool,
+) -> (Vec<(TileKey, Vec<TileFeature>)>, Vec<Props>) {
     use std::hash::Hash;
 
     // Properties as written at each Norder (each attribute from its own zoom), one entry per
@@ -967,7 +991,9 @@ pub fn cut_buffered(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f6
 /// [`cut_buffered`], simplified with a tolerance of `tolerance` units of the 4096 grid.
 pub fn cut_simplified(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f64>, m: f64, tolerance: f64) -> Vec<(TileKey, TileGeom)> {
     let s = (1u64 << k) as f64 * EXTENT;
-    cut_simplified_by(f, k, min_area, min_length, m, |_, pts| if matches!(f.geom, FaceGeom::Lines(_)) { simplify_scaled(pts, s, tolerance) } else { simplify_ring_scaled(pts, s, tolerance) })
+    cut_simplified_by(f, k, min_area, min_length, m, |_, pts| {
+        if matches!(f.geom, FaceGeom::Lines(_)) { simplify_scaled(pts, s, tolerance) } else { simplify_ring_scaled(pts, s, tolerance) }
+    })
 }
 
 /// [`cut_simplified`], where `simplify` scales and simplifies each line or ring, given with its
@@ -1112,7 +1138,10 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                 let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
                 if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
                     let r = tile_rect(ix0, iy0);
-                    if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
+                    if b.x0 > r.x0
+                        && b.x1 < r.x1
+                        && b.y0 > r.y0
+                        && b.y1 < r.y1
                         && hs.iter().all(|h| bbox(h).is_some_and(|hb| hb.x0 > r.x0 && hb.x1 < r.x1 && hb.y0 > r.y0 && hb.y1 < r.y1))
                     {
                         let co = quantize_ring(&o, ix0, iy0);
@@ -1178,7 +1207,10 @@ fn cut_simplified_by(f: &FaceFeature, k: u8, min_area: f64, min_length: Option<f
                 let (iy0, iy1) = (tile_of(b.y0 - m), tile_of(b.y1 + m));
                 if ix0 == ix1 && iy0 == iy1 && o_area > 0.0 && all_holes_neg {
                     let r = tile_rect(ix0, iy0);
-                    if b.x0 > r.x0 && b.x1 < r.x1 && b.y0 > r.y0 && b.y1 < r.y1
+                    if b.x0 > r.x0
+                        && b.x1 < r.x1
+                        && b.y0 > r.y0
+                        && b.y1 < r.y1
                         && hs.iter().all(|h| bbox(h).is_some_and(|hb| hb.x0 > r.x0 && hb.x1 < r.x1 && hb.y0 > r.y0 && hb.y1 < r.y1))
                     {
                         push_tile_poly(&mut per, ix0, iy0, &o, &hs);
@@ -1668,14 +1700,7 @@ mod tests {
         // Strictly inside tile (2, 3) at k=4 (tile x in [2/16, 3/16], y in [3/16, 4/16])
         let outer = vec![[0.14, 0.20], [0.17, 0.20], [0.17, 0.23], [0.14, 0.23], [0.14, 0.20]];
         let hole = vec![[0.15, 0.21], [0.15, 0.22], [0.16, 0.22], [0.16, 0.21], [0.15, 0.21]];
-        let f = FaceFeature {
-            face: 0,
-            layer: 0,
-            props: 0,
-            min: 0,
-            max: 14,
-            geom: FaceGeom::Polygons(vec![(outer.clone(), vec![hole.clone()])]),
-        };
+        let f = FaceFeature { face: 0, layer: 0, props: 0, min: 0, max: 14, geom: FaceGeom::Polygons(vec![(outer.clone(), vec![hole.clone()])]) };
         let got = cut_sized(&f, 4, MIN_AREA_PX, None);
         assert_eq!(got.len(), 1);
         let s = (1u64 << 4) as f64 * EXTENT;

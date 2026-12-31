@@ -61,18 +61,10 @@ impl SoaLines {
                     if let Ok(osmpbf::BlobDecode::OsmData(block)) = blobs[i].decode() {
                         for group in block.groups() {
                             for dn in group.dense_nodes() {
-                                nodes.push((
-                                    dn.id(),
-                                    (dn.decimicro_lon()) as i32,
-                                    (dn.decimicro_lat()) as i32,
-                                ));
+                                nodes.push((dn.id(), (dn.decimicro_lon()) as i32, (dn.decimicro_lat()) as i32));
                             }
                             for n in group.nodes() {
-                                nodes.push((
-                                    n.id(),
-                                    n.decimicro_lon() as i32,
-                                    n.decimicro_lat() as i32,
-                                ));
+                                nodes.push((n.id(), n.decimicro_lon() as i32, n.decimicro_lat() as i32));
                             }
                             if group.ways().next().is_some() {
                                 has_ways = true;
@@ -86,11 +78,7 @@ impl SoaLines {
             let encoded: Vec<_> = decoded
                 .into_par_iter()
                 .map(|(i, nodes, has_ways)| {
-                    let enc = if nodes.is_empty() {
-                        None
-                    } else {
-                        Some(NodeStore::encode_block(&nodes))
-                    };
+                    let enc = if nodes.is_empty() { None } else { Some(NodeStore::encode_block(&nodes)) };
                     (i, enc, has_ways)
                 })
                 .collect();
@@ -156,12 +144,7 @@ impl SoaLines {
             }
         }
 
-        Ok(Self {
-            coords_x,
-            coords_y,
-            line_offsets,
-            line_ids,
-        })
+        Ok(Self { coords_x, coords_y, line_offsets, line_ids })
     }
 
     /// Scale an existing real `SoaLines` dataset to approximately `target_vertices` by slicing
@@ -190,12 +173,7 @@ impl SoaLines {
             }
         }
 
-        Self {
-            coords_x,
-            coords_y,
-            line_offsets,
-            line_ids,
-        }
+        Self { coords_x, coords_y, line_offsets, line_ids }
     }
 
     /// Deterministic synthetic Tokyo-area line dataset covering single-tile lines, multi-tile
@@ -241,11 +219,6 @@ impl SoaLines {
             line_ids.push(line_ids.len() as u32);
         }
 
-        Self {
-            coords_x,
-            coords_y,
-            line_offsets,
-            line_ids,
-        }
+        Self { coords_x, coords_y, line_offsets, line_ids }
     }
 }

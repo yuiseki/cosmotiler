@@ -39,9 +39,7 @@ fn boundary(featurecla: &str) -> Option<(&'static str, i64, bool)> {
         "Admin-1 region boundary" => ("macroregion", 3, false),
         "Admin-1 boundary" | "Admin-1 statistical boundary" | "Admin-1 statistical meta bounds" | "1st Order Admin Lines" => ("region", 4, false),
         "Unrecognized Admin-1 region boundary" => ("unrecognized_macroregion", 4, false),
-        "Unrecognized Admin-1 boundary" | "Unrecognized Admin-1 statistical boundary" | "Unrecognized Admin-1 statistical meta bounds" => {
-            ("unrecognized_region", 4, false)
-        }
+        "Unrecognized Admin-1 boundary" | "Unrecognized Admin-1 statistical boundary" | "Unrecognized Admin-1 statistical meta bounds" => ("unrecognized_region", 4, false),
         _ => return None,
     })
 }

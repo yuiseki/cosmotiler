@@ -96,7 +96,11 @@ fn the_command_reads_a_folder_as_overture_maps() {
     assert!(run(MONACO, &again, &[]).status.success());
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&again).unwrap());
 
-    for (input, schema, says) in [(MONACO, "shortbread", "--schema protomaps or overture"), ("tests/fixtures/shortbread-town.osm.pbf", "overture", "--schema shortbread"), ("tests/fixtures/gpkg", "overture", "type=water")] {
+    for (input, schema, says) in [
+        (MONACO, "shortbread", "--schema protomaps or overture"),
+        ("tests/fixtures/shortbread-town.osm.pbf", "overture", "--schema shortbread"),
+        ("tests/fixtures/gpkg", "overture", "type=water"),
+    ] {
         let o = run(input, &out, &["--schema", schema]);
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(says), "{input}: {err}");

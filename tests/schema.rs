@@ -2,15 +2,7 @@ use cosmotiler::equaltiles::{self as schema, EARTH, LANDUSE, PLACES, ROADS, WATE
 
 #[test]
 fn line_classifies_roads_rail_and_waterways() {
-    let mw = schema::line(&[
-        ("highway", "motorway"),
-        ("name", "Tomei"),
-        ("ref", "E1"),
-        ("layer", "2"),
-        ("bridge", "yes"),
-        ("tunnel", "no"),
-    ][..])
-    .unwrap();
+    let mw = schema::line(&[("highway", "motorway"), ("name", "Tomei"), ("ref", "E1"), ("layer", "2"), ("bridge", "yes"), ("tunnel", "no")][..]).unwrap();
     assert_eq!(mw.layer, ROADS);
     assert_eq!(mw.min, 4);
     assert_eq!(mw.max, u8::MAX, "roads go on to the run's highest zoom");
@@ -107,13 +99,8 @@ fn props_interner_deduplicates_roundtrips_and_grows() {
     use cosmotiler::schema::{Props, PropsInterner};
 
     let mut interner = PropsInterner::default();
-    let p1 = Props::new()
-        .with("kind", "highway")
-        .with("kind_detail", "motorway")
-        .with_from("name", "Tomei", 9)
-        .with_from("ref", "E1", 9)
-        .with("layer", 2i64)
-        .with("is_bridge", true);
+    let p1 =
+        Props::new().with("kind", "highway").with("kind_detail", "motorway").with_from("name", "Tomei", 9).with_from("ref", "E1", 9).with("layer", 2i64).with("is_bridge", true);
     // An empty name must stay distinct from none.
     let p2 = Props::new().with("kind", "highway").with("kind_detail", "motorway").with_from("name", "", 9).with("is_tunnel", true);
     let p3 = Props::new().with("kind", "highway").with("kind_detail", "motorway").with("is_tunnel", true);

@@ -35,11 +35,8 @@ pub fn make(t: &[(&str, &str)], s: Shape, rels: &[Member<'_>], out: &mut Made) {
         5 | 6 => ("county", 8),
         _ => ("locality", 10),
     };
-    let disputed = recs.iter().any(|r| r.1)
-        || is(t, "boundary", &["disputed", "claim"])
-        || is(t, "disputed", &["yes"])
-        || v(t, "disputed_by").is_some()
-        || v(t, "claimed_by").is_some();
+    let disputed =
+        recs.iter().any(|r| r.1) || is(t, "boundary", &["disputed", "claim"]) || is(t, "disputed", &["yes"]) || v(t, "disputed_by").is_some() || v(t, "claimed_by").is_some();
     let sort_rank = 289 - disputed as i64;
     let mut p = Props::new().with("kind", kind).with("kind_detail", level).with("sort_rank", sort_rank);
     if disputed {

@@ -26,14 +26,8 @@ pub struct Spec {
 
 /// As Cosmotiler wrote bundles until 2026-12-30: it followed e20f792, which named neither the kinds
 /// nor other bodies than the Earth. The kinds and `tileSize` are Cosmotiler's own.
-const R2026_12_20: Spec = Spec {
-    revision: "2026-12-20",
-    imagery_kind: "imagery",
-    dem_kind: "dem",
-    width_key: "tileSize",
-    ellipsoids: &[("wgs84", "WGS84"), ("grs80", "GRS80")],
-    allows_geodetic: true,
-};
+const R2026_12_20: Spec =
+    Spec { revision: "2026-12-20", imagery_kind: "imagery", dem_kind: "dem", width_key: "tileSize", ellipsoids: &[("wgs84", "WGS84"), ("grs80", "GRS80")], allows_geodetic: true };
 
 /// 229c529: kinds, the Moon and the planets; geodetic latitude is no longer EqualTiles.
 const R2026_12_28: Spec = Spec {
@@ -41,14 +35,7 @@ const R2026_12_28: Spec = Spec {
     imagery_kind: "raster",
     dem_kind: "raster-dem",
     width_key: "width",
-    ellipsoids: &[
-        ("wgs84", "WGS84"),
-        ("grs80", "GRS80"),
-        ("moon", "MOON"),
-        ("mercury", "MERCURY"),
-        ("venus", "VENUS"),
-        ("mars", "MARS"),
-    ],
+    ellipsoids: &[("wgs84", "WGS84"), ("grs80", "GRS80"), ("moon", "MOON"), ("mercury", "MERCURY"), ("venus", "VENUS"), ("mars", "MARS")],
     allows_geodetic: false,
 };
 

@@ -18,10 +18,23 @@ fn main() -> anyhow::Result<()> {
         for r in &rs {
             for g in &r.geom {
                 match g {
-                    Geom::Point(_) => { pts += 1; verts += 1 }
-                    Geom::Line(l) => { lines += 1; verts += l.len() }
-                    Geom::Lines(ls) => { lines += ls.len(); verts += ls.iter().map(Vec::len).sum::<usize>() }
-                    Geom::Area(ps) => { areas += 1; polys += ps.len(); verts += ps.iter().map(|(o, h)| o.len() + h.iter().map(|r| r.len()).sum::<usize>()).sum::<usize>() }
+                    Geom::Point(_) => {
+                        pts += 1;
+                        verts += 1
+                    }
+                    Geom::Line(l) => {
+                        lines += 1;
+                        verts += l.len()
+                    }
+                    Geom::Lines(ls) => {
+                        lines += ls.len();
+                        verts += ls.iter().map(Vec::len).sum::<usize>()
+                    }
+                    Geom::Area(ps) => {
+                        areas += 1;
+                        polys += ps.len();
+                        verts += ps.iter().map(|(o, h)| o.len() + h.iter().map(|r| r.len()).sum::<usize>()).sum::<usize>()
+                    }
                 }
             }
         }

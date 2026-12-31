@@ -86,9 +86,7 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     if !mapped {
         return;
     }
-    let colour = colour_val
-        .map(str::to_lowercase)
-        .or_else(|| material_val.and_then(material_colour).map(str::to_string));
+    let colour = colour_val.map(str::to_lowercase).or_else(|| material_val.and_then(material_colour).map(str::to_string));
     let height = height_val.or(b_height_val).and_then(meters);
     let min_height = min_height_val.or(b_min_height_val).and_then(meters);
     let levels = number(levels_val).or_else(|| number(b_levels_val));
@@ -98,9 +96,7 @@ pub(super) fn make(t: &[(&str, &str)], g: Geom, out: &mut Made) {
     if render_height >= 3660 || render_min_height >= 3660 {
         return;
     }
-    let mut p = Props::new()
-        .with_from("render_height", render_height, 14)
-        .with_from("render_min_height", render_min_height, 14);
+    let mut p = Props::new().with_from("render_height", render_height, 14).with_from("render_min_height", render_min_height, 14);
     if let Some(c) = colour {
         p.set("colour", c, 14);
     }

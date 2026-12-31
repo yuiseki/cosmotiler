@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::util::v;
 use super::layer;
+use super::util::v;
 use crate::vector::geom::{Geom, Polygon, Pt};
 use crate::vector::props::Props;
 use crate::vector::schema::{Class, Draw, Made};
@@ -264,7 +264,10 @@ impl Index {
         let name_en = v(t, "name:en").unwrap_or("").to_lowercase();
         let plain = strip_accents(raw);
         let wikidata = v(t, "wikidata").unwrap_or("");
-        near.into_iter().map(|i| &self.cities[i as usize]).find(|c| c.wikidata.as_deref() == Some(wikidata) || c.names.contains(&name) || c.names.contains(&name_en) || c.name.as_deref() == Some(plain.as_str())).map(|c| if c.scale_rank <= 5 { c.scale_rank + 1 } else { c.scale_rank })
+        near.into_iter()
+            .map(|i| &self.cities[i as usize])
+            .find(|c| c.wikidata.as_deref() == Some(wikidata) || c.names.contains(&name) || c.names.contains(&name_en) || c.name.as_deref() == Some(plain.as_str()))
+            .map(|c| if c.scale_rank <= 5 { c.scale_rank + 1 } else { c.scale_rank })
     }
 
     /// The scale rank of the Natural Earth sea a sea name (point) matches, by name, English or
@@ -272,7 +275,12 @@ impl Index {
     pub fn marine_rank(&self, at: Pt, t: &[(&str, &str)]) -> Option<i64> {
         let name = v(t, "name").unwrap_or("").to_lowercase();
         let by = |k: &str| self.marine.get(&v(t, k).unwrap_or("").to_lowercase());
-        let (region, rank) = self.marine.get(&name).or_else(|| by("name:en")).or_else(|| by("name:es")).or_else(|| self.marine.range(name.clone()..).next().filter(|(k, _)| k.starts_with(&name)).map(|(_, v)| v))?;
+        let (region, rank) = self
+            .marine
+            .get(&name)
+            .or_else(|| by("name:en"))
+            .or_else(|| by("name:es"))
+            .or_else(|| self.marine.range(name.clone()..).next().filter(|(k, _)| k.starts_with(&name)).map(|(_, v)| v))?;
         (region.distance(world(at)) <= join_distance()).then_some(*rank)
     }
 
@@ -285,10 +293,7 @@ impl Index {
 pub fn strip_accents(s: &str) -> String {
     const FROM: &str = "ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖòóôõöÙÚÛÜùúûüÝýÿĀāĂăĄąĆćĈĉĊċČčĎďĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĨĩĪīĬĭĮįİĴĵĶķĹĺĻļĽľŃńŅņŇňŌōŎŏŐőŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžŁłǍǎǏǐǑǒǓǔȘșȚțẞ";
     const TO: &str = "AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOoooooUUUUuuuuYyyAaAaAaCcCcCcCcDdEeEeEeEeEeGgGgGgGgHhIiIiIiIiIJjKkLlLlLlNnNnNnOoOoOoRrRrRrSsSsSsSsTtTtUuUuUuUuUuUuWwYyYZzZzZzLlAaIiOoUuSsTtẞ";
-    s.chars()
-        .filter(|c| !('\u{0300}'..='\u{036F}').contains(c))
-        .map(|c| FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).unwrap_or(c))
-        .collect()
+    s.chars().filter(|c| !('\u{0300}'..='\u{036F}').contains(c)).map(|c| FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).unwrap_or(c)).collect()
 }
 
 static GLOBAL_PX: [(u8, f64); 1] = [(u8::MAX, 0.0)];

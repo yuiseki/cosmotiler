@@ -1,5 +1,5 @@
-use cosmotiler::osm::{Feature, Geom};
 use cosmotiler::equaltiles::{self as schema, LANDUSE, PLACES, ROADS, WATER};
+use cosmotiler::osm::{Feature, Geom};
 use cosmotiler::schema::{Class, Props};
 use cosmotiler::tiler::{self, EXTENT, FaceFeature, FaceGeom, TileFeature, TileGeom};
 
@@ -17,14 +17,8 @@ fn ring_area_i32(ring: &[[i32; 2]]) -> f64 {
 
 #[test]
 fn tile_pipeline_merges_unnamed_roads_below_name_min_and_splits_above() {
-    let r1 = Feature {
-        class: schema::line(&[("highway", "motorway"), ("name", "Road A")][..]).unwrap(),
-        geom: Geom::Line(vec![[139.70, 35.68], [139.72, 35.68]]),
-    };
-    let r2 = Feature {
-        class: schema::line(&[("highway", "motorway"), ("name", "Road B")][..]).unwrap(),
-        geom: Geom::Line(vec![[139.72, 35.68], [139.74, 35.68]]),
-    };
+    let r1 = Feature { class: schema::line(&[("highway", "motorway"), ("name", "Road A")][..]).unwrap(), geom: Geom::Line(vec![[139.70, 35.68], [139.72, 35.68]]) };
+    let r2 = Feature { class: schema::line(&[("highway", "motorway"), ("name", "Road B")][..]).unwrap(), geom: Geom::Line(vec![[139.72, 35.68], [139.74, 35.68]]) };
     let (ffs, props, _) = tiler::project(vec![r1, r2]);
     let tiled = tiler::tile(&ffs, &props, 8, 9);
 
@@ -38,12 +32,8 @@ fn tile_pipeline_merges_unnamed_roads_below_name_min_and_splits_above() {
     }
 
     // At Norder 9 (>= name_min 9), they keep distinct names and stay separate where both appear.
-    let z9_names: std::collections::HashSet<_> = tiled
-        .tiles
-        .iter()
-        .filter(|(k, _)| k.0 == 9)
-        .flat_map(|(_, fs)| fs.iter().filter_map(|f| tiled.props[f.props as usize].str("name").map(str::to_string)))
-        .collect();
+    let z9_names: std::collections::HashSet<_> =
+        tiled.tiles.iter().filter(|(k, _)| k.0 == 9).flat_map(|(_, fs)| fs.iter().filter_map(|f| tiled.props[f.props as usize].str("name").map(str::to_string))).collect();
     assert!(z9_names.contains("Road A"));
     assert!(z9_names.contains("Road B"));
 }
@@ -55,14 +45,7 @@ fn polygon_cut_across_many_tiles_preserves_total_area() {
     let hole = vec![[0.20, 0.22], [0.20, 0.30], [0.28, 0.30], [0.28, 0.22], [0.20, 0.22]]; // clockwise
     let expected_face_area = (0.37 - 0.12) * (0.42 - 0.15) - (0.28 - 0.20) * (0.30 - 0.22);
 
-    let ff = FaceFeature {
-        face: 1,
-        layer: LANDUSE,
-        props: 0,
-        min: 4,
-        max: 6,
-        geom: FaceGeom::Polygons(vec![(outer, vec![hole])]),
-    };
+    let ff = FaceFeature { face: 1, layer: LANDUSE, props: 0, min: 4, max: 6, geom: FaceGeom::Polygons(vec![(outer, vec![hole])]) };
     let props = vec![Props::new().with("kind", "forest")];
 
     for k in 4..=6u8 {
@@ -71,10 +54,7 @@ fn polygon_cut_across_many_tiles_preserves_total_area() {
         let total_px_area: f64 = pieces
             .iter()
             .map(|(_, g)| match g {
-                TileGeom::Polygons(ps) => ps
-                    .iter()
-                    .map(|rings| rings.iter().map(|r| ring_area_i32(r)).sum::<f64>())
-                    .sum::<f64>(),
+                TileGeom::Polygons(ps) => ps.iter().map(|rings| rings.iter().map(|r| ring_area_i32(r)).sum::<f64>()).sum::<f64>(),
                 _ => 0.0,
             })
             .sum();
@@ -109,14 +89,7 @@ fn tiny_polygon_below_min_area_is_dropped() {
     // At Norder 4, 1 tile = 4096 px, face = 16 * 4096 = 65536 px.
     // A 1px x 1px square in face units is 1 / 65536 (~1.5e-5), area = 1 px^2 < MIN_AREA_PX (4.0).
     let d = 1.0 / (16.0 * EXTENT);
-    let ff = FaceFeature {
-        face: 0,
-        layer: WATER,
-        props: 0,
-        min: 4,
-        max: 4,
-        geom: FaceGeom::Polygons(vec![(rect_ring(0.5, 0.5, 0.5 + d, 0.5 + d), vec![])]),
-    };
+    let ff = FaceFeature { face: 0, layer: WATER, props: 0, min: 4, max: 4, geom: FaceGeom::Polygons(vec![(rect_ring(0.5, 0.5, 0.5 + d, 0.5 + d), vec![])]) };
     assert!(tiler::cut(&ff, 4).is_empty());
 }
 
@@ -124,25 +97,13 @@ fn tiny_polygon_below_min_area_is_dropped() {
 fn encode_handles_all_geometry_types_and_properties_deterministically() {
     let features = vec![
         Feature {
-            class: Class {
-                layer: PLACES,
-                props: Props::new().with("kind", "locality").with("kind_detail", "city").with("name", "Tokyo"),
-                min: 5,
-                max: 5,
-                min_px: None,
-            },
+            class: Class { layer: PLACES, props: Props::new().with("kind", "locality").with("kind_detail", "city").with("name", "Tokyo"), min: 5, max: 5, min_px: None },
             geom: Geom::Point([139.767, 35.681]),
         },
         Feature {
             class: Class {
                 layer: ROADS,
-                props: Props::new()
-                    .with("kind", "highway")
-                    .with("kind_detail", "motorway")
-                    .with("name", "Shuto")
-                    .with("ref", "C1")
-                    .with("layer", 1i64)
-                    .with("is_bridge", true),
+                props: Props::new().with("kind", "highway").with("kind_detail", "motorway").with("name", "Shuto").with("ref", "C1").with("layer", 1i64).with("is_bridge", true),
                 min: 5,
                 max: 5,
                 min_px: None,
@@ -150,13 +111,7 @@ fn encode_handles_all_geometry_types_and_properties_deterministically() {
             geom: Geom::Line(vec![[139.70, 35.65], [139.77, 35.68], [139.82, 35.70]]),
         },
         Feature {
-            class: Class {
-                layer: WATER,
-                props: Props::new().with("kind", "water").with("kind_detail", "lake"),
-                min: 5,
-                max: 5,
-                min_px: None,
-            },
+            class: Class { layer: WATER, props: Props::new().with("kind", "water").with("kind_detail", "lake"), min: 5, max: 5, min_px: None },
             geom: Geom::Area(vec![(rect_ring(139.72, 35.66, 139.79, 35.72), vec![])]),
         },
     ];
@@ -209,9 +164,7 @@ mod split_matches_direct {
     /// Tiles where the two differ, with the first point that differs.
     fn differ(a: &Per, b: &Per) -> Vec<((u32, u32), [f64; 2], i32, i32)> {
         let keys: BTreeSet<_> = a.keys().chain(b.keys()).collect();
-        let total = |p: &Per, k: &(u32, u32), x: f64, y: f64| -> i32 {
-            p.get(k).map_or(0, |ps| ps.iter().flatten().map(|r| winding(r, x, y)).sum())
-        };
+        let total = |p: &Per, k: &(u32, u32), x: f64, y: f64| -> i32 { p.get(k).map_or(0, |ps| ps.iter().flatten().map(|r| winding(r, x, y)).sum()) };
         let mut out = vec![];
         for k in keys {
             'tile: for i in 0..32 {
@@ -292,14 +245,7 @@ fn low_zoom_min_area_drops_subpixel_polygons_below_max_order() {
     // kept at max_order (k == max_order) but dropped below max_order (LOW_ZOOM_MIN_AREA_PX = 1024).
     let d = 16.0 / ((1u64 << 10) as f64 * EXTENT);
     let ring = vec![[0.5, 0.5], [0.5 + d, 0.5], [0.5 + d, 0.5 + d], [0.5, 0.5 + d], [0.5, 0.5]];
-    let ff = FaceFeature {
-        face: 0,
-        layer: LANDUSE,
-        props: 0,
-        min: 10,
-        max: 14,
-        geom: FaceGeom::Polygons(vec![(ring, vec![])]),
-    };
+    let ff = FaceFeature { face: 0, layer: LANDUSE, props: 0, min: 10, max: 14, geom: FaceGeom::Polygons(vec![(ring, vec![])]) };
     let z10_below_max: Vec<_> = tiler::pieces_of(&ff, 10, 14).filter(|(k, _)| k.0 == 10).collect();
     assert!(z10_below_max.is_empty(), "sub-2px polygon at z10 (below max 14) should be dropped");
 

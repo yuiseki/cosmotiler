@@ -95,9 +95,7 @@ fn places_without_population_fall_back_and_come_later() {
 #[test]
 fn landuse_kinds_by_the_last_rule() {
     let pm = Protomaps::new();
-    let kind = |t: &[(&str, &str)]| {
-        in_layer(&pm.way(t, polygon(1e-9, NOWHERE)), "landuse").first().map(|(p, min, _, _)| (s(p, "kind").unwrap(), *min))
-    };
+    let kind = |t: &[(&str, &str)]| in_layer(&pm.way(t, polygon(1e-9, NOWHERE)), "landuse").first().map(|(p, min, _, _)| (s(p, "kind").unwrap(), *min));
     assert_eq!(kind(&[("aeroway", "aerodrome"), ("landuse", "industrial")]), Some(("aerodrome".into(), 2)));
     assert_eq!(kind(&[("area:aeroway", "runway")]), Some(("runway".into(), 2)));
     assert_eq!(kind(&[("landuse", "brownfield")]), Some(("industrial".into(), 2)));

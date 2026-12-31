@@ -37,10 +37,7 @@ fn lines_are_split_where_they_share_points_before_joining() {
 #[test]
 fn stubs_are_removed_shortest_first() {
     let opts = LineMerge { stub_min_length: 4.0, ..OFF };
-    let out = merge(
-        vec![line(&[0., 0., 5., 0.]), line(&[5., 0., 6., 0.]), line(&[6., 0., 8., 0.]), line(&[5., 0., 5., 1.]), line(&[6., 0., 6., 1.])],
-        &opts,
-    );
+    let out = merge(vec![line(&[0., 0., 5., 0.]), line(&[5., 0., 6., 0.]), line(&[6., 0., 8., 0.]), line(&[5., 0., 5., 1.]), line(&[6., 0., 6., 1.])], &opts);
     assert_eq!(out, [line(&[0., 0., 5., 0., 6., 0., 8., 0.])]);
 }
 

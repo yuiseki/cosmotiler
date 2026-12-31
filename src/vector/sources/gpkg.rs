@@ -454,12 +454,7 @@ pub fn wkb(b: &[u8]) -> Result<Vec<Geom>> {
 /// The records of a feature table: attributes named in lower case (NULLs and the geometry left
 /// out) and the geometry. Rows without a geometry are left out.
 pub fn records(db: &Db<'_>, table: &str) -> Result<Vec<Record>> {
-    let geom_col = db
-        .feature_tables()?
-        .into_iter()
-        .find(|(t, _)| t == table)
-        .map(|(_, c)| c)
-        .with_context(|| format!("{table} is not a feature table"))?;
+    let geom_col = db.feature_tables()?.into_iter().find(|(t, _)| t == table).map(|(_, c)| c).with_context(|| format!("{table} is not a feature table"))?;
     let t = db.table(table)?;
     let gi = t.columns.iter().position(|c| *c == geom_col).with_context(|| format!("no column {geom_col} in {table}"))?;
     let names: Vec<String> = t.columns.iter().map(|c| c.to_lowercase()).collect();
@@ -470,12 +465,7 @@ pub fn records(db: &Db<'_>, table: &str) -> Result<Vec<Record>> {
         if geom.is_empty() {
             continue;
         }
-        let attrs = r
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != gi)
-            .filter_map(|(i, v)| v.text().map(|s| (names[i].clone(), s)))
-            .collect();
+        let attrs = r.iter().enumerate().filter(|(i, _)| *i != gi).filter_map(|(i, v)| v.text().map(|s| (names[i].clone(), s))).collect();
         out.push(Record { attrs, geom });
     }
     Ok(out)

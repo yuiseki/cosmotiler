@@ -2,9 +2,9 @@
 //! zoom, and no others. A building, a field or a street stays a feature of its own where
 //! Planetiler's profile leaves it one.
 
-use cosmotiler::osm::Feature;
 use cosmotiler::core::projection::WebMercator;
 use cosmotiler::geom::{Geom, one_of};
+use cosmotiler::osm::Feature;
 use cosmotiler::props::{Props, TileProps};
 use cosmotiler::schema::{self, Class};
 use cosmotiler::tiler::{self, TileFeature, TileGeom};
@@ -161,7 +161,9 @@ fn openmaptiles_drops_lines_and_areas_as_small_as_its_profile_does() {
 fn from_the_command(args: &[&str]) -> usize {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in.geojsonl");
-    let street = |x0: f64, x1: f64| format!(r#"{{"type":"Feature","properties":{{"layer":"streets","kind":"x"}},"geometry":{{"type":"LineString","coordinates":[[{x0},0.001],[{x1},0.001]]}}}}"#);
+    let street = |x0: f64, x1: f64| {
+        format!(r#"{{"type":"Feature","properties":{{"layer":"streets","kind":"x"}},"geometry":{{"type":"LineString","coordinates":[[{x0},0.001],[{x1},0.001]]}}}}"#)
+    };
     std::fs::write(&input, format!("{}\n{}\n", street(0.001, 0.005), street(0.005, 0.01))).unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
         .arg("vector")

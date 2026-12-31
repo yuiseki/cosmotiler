@@ -146,7 +146,8 @@ fn levels_keep_what_each_zoom_simplified_alone_keeps() {
             let mut ring = pts.clone();
             ring.extend(pts.first());
             // Tolerances that differ by zoom, 0 among them, not always smaller for a larger zoom.
-            let zooms: Vec<(f64, f64)> = (0..=15).map(|z| ((1u64 << z) as f64 * 4096.0, [1.6, 0.0, 16.0, 6.4][if case < 6 { (z == 15) as usize } else { (z * 7 % 4) as usize }])).collect();
+            let zooms: Vec<(f64, f64)> =
+                (0..=15).map(|z| ((1u64 << z) as f64 * 4096.0, [1.6, 0.0, 16.0, 6.4][if case < 6 { (z == 15) as usize } else { (z * 7 % 4) as usize }])).collect();
             let finest = zooms.iter().map(|&(s, tol)| tol * tol / (s * s)).fold(f64::INFINITY, f64::min);
             let (line_levels, ring_levels) = (Levels::of_line(&pts, finest), Levels::of_ring(&ring, finest));
             let mut got = vec![];

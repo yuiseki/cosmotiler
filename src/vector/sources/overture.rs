@@ -357,7 +357,13 @@ fn write_str(s: &str, out: &mut String) {
 fn write_java_double(v: f64, out: &mut String) {
     use std::fmt::Write;
     if !v.is_finite() {
-        out.push_str(if v.is_nan() { "\"NaN\"" } else if v > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" });
+        out.push_str(if v.is_nan() {
+            "\"NaN\""
+        } else if v > 0.0 {
+            "\"Infinity\""
+        } else {
+            "\"-Infinity\""
+        });
         return;
     }
     if v == 0.0 || (1e-3..1e7).contains(&v.abs()) {
@@ -497,7 +503,16 @@ fn intern_and_spill_encoded(interner: &mut PropsInterner, mut b: EncodedBlock, o
 /// zoom `min` to `max`, spilled to `out`, after `extra`, features from elsewhere (Natural Earth).
 /// With `within`, only the rows whose box meets it.
 #[allow(clippy::too_many_arguments)]
-pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProjection, path: &Path, min: u8, max: u8, extra: Vec<Feature>, within: Option<Rect>, out: &mut Spill) -> Result<(PropsTable, Stats)> {
+pub fn read(
+    schema: &dyn Schema,
+    proj: &dyn crate::core::projection::TileProjection,
+    path: &Path,
+    min: u8,
+    max: u8,
+    extra: Vec<Feature>,
+    within: Option<Rect>,
+    out: &mut Spill,
+) -> Result<(PropsTable, Stats)> {
     let mut sources = sources(path)?;
     let wanted = |kind: &str| schema.overture_types().is_none_or(|t| t.contains(&kind));
     sources.retain(|s| s.kind.as_deref().is_none_or(wanted));
@@ -584,26 +599,24 @@ pub fn read(schema: &dyn Schema, proj: &dyn crate::core::projection::TileProject
                         }
                         let (si, g) = groups_ref[idx];
                         let s = &sources_ref[si];
-                        let res = read_group(schema, &readers_ref[si], s, g, within)
-                            .with_context(|| format!("in {}, row group {g}", s.path.display()))
-                            .map(|(features, rows)| {
-                                // Already running `n_workers` threads across row groups; cut on
-                                // this thread in 512-feature blocks to avoid oversubscribing
-                                // Rayon's thread pool (only fan out when few groups remain).
-                                let blocks = if n_groups < threads && features.len() > 2048 {
-                                    cut_encode(&features)
-                                } else {
-                                    features
-                                        .chunks(512)
-                                        .map(|fs| {
-                                            let mut o = BlockOut::default();
-                                            cut_features_within(schema, proj, fs, min, max, tiles, &mut o);
-                                            encode_block(o)
-                                        })
-                                        .collect()
-                                };
-                                (blocks, rows)
-                            });
+                        let res = read_group(schema, &readers_ref[si], s, g, within).with_context(|| format!("in {}, row group {g}", s.path.display())).map(|(features, rows)| {
+                            // Already running `n_workers` threads across row groups; cut on
+                            // this thread in 512-feature blocks to avoid oversubscribing
+                            // Rayon's thread pool (only fan out when few groups remain).
+                            let blocks = if n_groups < threads && features.len() > 2048 {
+                                cut_encode(&features)
+                            } else {
+                                features
+                                    .chunks(512)
+                                    .map(|fs| {
+                                        let mut o = BlockOut::default();
+                                        cut_features_within(schema, proj, fs, min, max, tiles, &mut o);
+                                        encode_block(o)
+                                    })
+                                    .collect()
+                            };
+                            (blocks, rows)
+                        });
                         if tx.send((idx, res)).is_err() {
                             break;
                         }
@@ -683,13 +696,7 @@ pub(crate) fn group_meets(g: &RowGroupMetaData, b: Rect) -> bool {
 
 /// Fast columnar path for flat Overture types (`Schema::overture_flat_specs`).
 /// Returns `Ok(None)` to fall back to `RowIter` if any required leaf column has an unsupported type.
-fn read_group_flat(
-    schema: &dyn Schema,
-    group: &dyn RowGroupReader,
-    kind: &str,
-    specs: &[&[&str]],
-    within: Option<Rect>,
-) -> Result<Option<(Vec<Feature>, u64)>> {
+fn read_group_flat(schema: &dyn Schema, group: &dyn RowGroupReader, kind: &str, specs: &[&[&str]], within: Option<Rect>) -> Result<Option<(Vec<Feature>, u64)>> {
     let num_rows = group.metadata().num_rows().max(0) as usize;
     if num_rows == 0 {
         return Ok(Some((vec![], 0)));
@@ -712,25 +719,18 @@ fn read_group_flat(
     let mut keep_mask: Vec<u8> = Vec::new();
     let mut kept_rows = num_rows;
     if let Some(b) = within {
-        let bbox_cis = [
-            find_leaf(&[BBOX, "xmin"]),
-            find_leaf(&[BBOX, "ymin"]),
-            find_leaf(&[BBOX, "xmax"]),
-            find_leaf(&[BBOX, "ymax"]),
-        ];
+        let bbox_cis = [find_leaf(&[BBOX, "xmin"]), find_leaf(&[BBOX, "ymin"]), find_leaf(&[BBOX, "xmax"]), find_leaf(&[BBOX, "ymax"])];
         if let [Some(c0), Some(c1), Some(c2), Some(c3)] = bbox_cis {
-            let (Some(x0c), Some(y0c), Some(x1c), Some(y1c)) = (
-                read_flat_col(group, c0, num_rows)?,
-                read_flat_col(group, c1, num_rows)?,
-                read_flat_col(group, c2, num_rows)?,
-                read_flat_col(group, c3, num_rows)?,
-            ) else {
+            let (Some(x0c), Some(y0c), Some(x1c), Some(y1c)) =
+                (read_flat_col(group, c0, num_rows)?, read_flat_col(group, c1, num_rows)?, read_flat_col(group, c2, num_rows)?, read_flat_col(group, c3, num_rows)?)
+            else {
                 return Ok(None);
             };
             keep_mask = vec![0u8; num_rows];
             kept_rows = 0;
             for r in 0..num_rows {
-                let outside = matches!((x0c.f64(r), y0c.f64(r), x1c.f64(r), y1c.f64(r)), (Some(x0), Some(y0), Some(x1), Some(y1)) if x0 > b.x1 || x1 < b.x0 || y0 > b.y1 || y1 < b.y0);
+                let outside =
+                    matches!((x0c.f64(r), y0c.f64(r), x1c.f64(r), y1c.f64(r)), (Some(x0), Some(y0), Some(x1), Some(y1)) if x0 > b.x1 || x1 < b.x0 || y0 > b.y1 || y1 < b.y0);
                 if !outside {
                     keep_mask[r] = 1;
                     kept_rows += 1;
@@ -847,14 +847,9 @@ fn read_group(schema: &dyn Schema, file: &SerializedFileReader<PreadFile>, s: &S
         let (draw, size) = match geoms.first() {
             None => continue,
             Some(Geom::Point(_)) => (Draw::Point, 0.0),
-            Some(Geom::Line(_) | Geom::Lines(_)) => (
-                Draw::Line,
-                if needs_size {
-                    geoms.iter().map(|g| if let Geom::Line(l) = g { length_world(l) } else { 0.0 }).sum()
-                } else {
-                    0.0
-                },
-            ),
+            Some(Geom::Line(_) | Geom::Lines(_)) => {
+                (Draw::Line, if needs_size { geoms.iter().map(|g| if let Geom::Line(l) = g { length_world(l) } else { 0.0 }).sum() } else { 0.0 })
+            }
             Some(Geom::Area(ps)) => (Draw::Polygon, if needs_size { area_world(ps).sqrt() } else { 0.0 }),
         };
         let made = schema.overture(&Record { kind, columns: &columns, draw, size });
@@ -968,7 +963,17 @@ mod tests {
 
     #[test]
     fn doubles_are_written_as_java_does() {
-        for (v, s) in [(1.0, "1.0"), (0.0, "0.0"), (0.77, "0.77"), (0.001, "0.001"), (0.0001, "1.0E-4"), (0.00012, "1.2E-4"), (12345678.0, "1.2345678E7"), (9999999.0, "9999999.0"), (-2.5, "-2.5")] {
+        for (v, s) in [
+            (1.0, "1.0"),
+            (0.0, "0.0"),
+            (0.77, "0.77"),
+            (0.001, "0.001"),
+            (0.0001, "1.0E-4"),
+            (0.00012, "1.2E-4"),
+            (12345678.0, "1.2345678E7"),
+            (9999999.0, "9999999.0"),
+            (-2.5, "-2.5"),
+        ] {
             assert_eq!(java_double(v), s);
         }
     }

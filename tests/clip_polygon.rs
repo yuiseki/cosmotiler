@@ -209,10 +209,14 @@ fn a_polygon_cut_in_halves_first_is_not_inverted() {
         // Around a point, at growing angles.
         let n = 8 + (rnd() * 30.0) as usize;
         let c = [rnd() * 40.0 - 10.0, rnd() * 40.0 - 10.0];
-        let p = ring(&(0..n).map(|k| {
-            let (a, d) = ((k as f64 + rnd() * 0.9) / n as f64 * std::f64::consts::TAU, 3.0 + rnd() * rnd() * 60.0);
-            [c[0] + d * a.cos(), c[1] + d * a.sin()]
-        }).collect::<Vec<_>>());
+        let p = ring(
+            &(0..n)
+                .map(|k| {
+                    let (a, d) = ((k as f64 + rnd() * 0.9) / n as f64 * std::f64::consts::TAU, 3.0 + rnd() * rnd() * 60.0);
+                    [c[0] + d * a.cos(), c[1] + d * a.sin()]
+                })
+                .collect::<Vec<_>>(),
+        );
         // Rounded coarsely, so that some touch themselves (none that do not came out wrong).
         let p: Vec<[f64; 2]> = p.iter().map(|q| q.map(|v| (v / 5.0).round() * 5.0)).collect();
         let want = area_within(&p, &R);

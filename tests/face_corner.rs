@@ -14,10 +14,18 @@ type Per = BTreeMap<(u32, u32), Vec<Vec<Vec<[i32; 2]>>>>;
 fn rect(lon0: f64, lat0: f64, lon1: f64, lat1: f64) -> Vec<[f64; 2]> {
     let mut r = vec![];
     let n = 40;
-    for i in 0..n { r.push([lon0 + (lon1 - lon0) * i as f64 / n as f64, lat0]); }
-    for i in 0..n { r.push([lon1, lat0 + (lat1 - lat0) * i as f64 / n as f64]); }
-    for i in 0..n { r.push([lon1 - (lon1 - lon0) * i as f64 / n as f64, lat1]); }
-    for i in 0..n { r.push([lon0, lat1 - (lat1 - lat0) * i as f64 / n as f64]); }
+    for i in 0..n {
+        r.push([lon0 + (lon1 - lon0) * i as f64 / n as f64, lat0]);
+    }
+    for i in 0..n {
+        r.push([lon1, lat0 + (lat1 - lat0) * i as f64 / n as f64]);
+    }
+    for i in 0..n {
+        r.push([lon1 - (lon1 - lon0) * i as f64 / n as f64, lat1]);
+    }
+    for i in 0..n {
+        r.push([lon0, lat1 - (lat1 - lat0) * i as f64 / n as f64]);
+    }
     r.push(r[0]);
     r
 }

@@ -11,9 +11,7 @@ fn geojson(path: &Path) {
         let (x, y) = (139.0 + (i % 20) as f64 * 0.05, 35.0 + (i / 20) as f64 * 0.04);
         let ring = format!("[[{x},{y}],[{},{y}],[{},{}],[{x},{}],[{x},{y}]]", x + 0.03, x + 0.03, y + 0.025, y + 0.025);
         let kind = ["forest", "residential", "farmland", "grass", "industrial"][i % 5];
-        fs.push(format!(
-            r#"{{"type":"Feature","properties":{{"kind":"{kind}","name":"area {i}"}},"geometry":{{"type":"Polygon","coordinates":[{ring}]}}}}"#
-        ));
+        fs.push(format!(r#"{{"type":"Feature","properties":{{"kind":"{kind}","name":"area {i}"}},"geometry":{{"type":"Polygon","coordinates":[{ring}]}}}}"#));
     }
     std::fs::write(path, format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, fs.join(","))).unwrap();
 }
@@ -33,11 +31,7 @@ fn run(input: &Path, out: &Path, cache: &Path, threads: usize, extra: &[&str]) {
 }
 
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut v: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), without_time(&p)))
-        .collect();
+    let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), without_time(&p))).collect();
     v.sort();
     v
 }

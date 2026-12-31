@@ -198,13 +198,7 @@ fn water_from_large_coastline_with_many_islands_is_exact_and_fast() {
             let cx = 0.25 + col as f64 * 0.24;
             let cy = 2.0 + row as f64 * 0.28;
             let r = 0.04;
-            chains.push(vec![
-                [cx - r, cy - r],
-                [cx + r, cy - r],
-                [cx + r, cy + r],
-                [cx - r, cy + r],
-                [cx - r, cy - r],
-            ]);
+            chains.push(vec![[cx - r, cy - r], [cx + r, cy - r], [cx + r, cy + r], [cx - r, cy + r], [cx - r, cy - r]]);
         }
     }
     let l = land(chains.clone(), &B);

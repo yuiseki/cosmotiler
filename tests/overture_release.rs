@@ -99,7 +99,14 @@ fn a_release_needs_a_box_and_leave_to_download() {
     assert_eq!((named("overture:latest"), named("overture/"), named("a.osm.pbf")), (Some("latest"), None, None));
     let dir = tempfile::tempdir().unwrap();
     let run = |extra: &[&str]| {
-        let o = Command::new(env!("CARGO_BIN_EXE_cosmotiler")).args(["vector", "overture:2026-12-16.0"]).arg(dir.path().join("a.pmtiles")).arg("--cache").arg(dir.path()).args(extra).output().unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
+            .args(["vector", "overture:2026-12-16.0"])
+            .arg(dir.path().join("a.pmtiles"))
+            .arg("--cache")
+            .arg(dir.path())
+            .args(extra)
+            .output()
+            .unwrap();
         assert!(!o.status.success());
         String::from_utf8_lossy(&o.stderr).into_owned()
     };

@@ -3,8 +3,8 @@
 
 use cosmotiler::archive::{self, FaceWriters};
 use cosmotiler::core::projection::WebMercator;
-use cosmotiler::geojson::{self, Options};
 use cosmotiler::equaltiles::LANDUSE;
+use cosmotiler::geojson::{self, Options};
 use cosmotiler::schema::EqualTiles;
 use cosmotiler::spill::Spill;
 use cosmotiler::tiler::{self, EXTENT, TileFeature, TileGeom};
