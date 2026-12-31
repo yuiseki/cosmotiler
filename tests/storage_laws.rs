@@ -32,8 +32,17 @@ proptest! {
     #[test]
     fn only_orders_from_first_in_steps(first in 0u8..=16, step in 0u8..=18, face in 0u8..12) {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Spill::in_memory(dir.path(), 1<<20).unwrap().with_order_step(first,step);
-        let piece = |k| ((k,face,0,0),TileFeature { layer: 0, props: u32::from(k), geom: TileGeom::Point([1,2]) });
+        let mut s = Spill::in_memory(dir.path(), 1 << 20).unwrap().with_order_step(first, step);
+        let piece = |k| {
+            (
+                (k, face, 0, 0),
+                TileFeature {
+                    layer: 0,
+                    props: u32::from(k),
+                    geom: TileGeom::Point([1, 2]),
+                },
+            )
+        };
         s.add((0..=16).rev().map(piece).collect()).unwrap();
         let expected = tiles((first..=16).step_by(usize::from(step.max(1))).map(piece));
         let buckets = s.finish().unwrap();
@@ -62,29 +71,40 @@ proptest! {
     #![proptest_config(config(256))]
     #[test]
     fn storage_and_batching_preserve_each_tile(
-        mut input in prop::collection::vec(piece(),0..18), bits in 0..=8u8, batch in 1..9usize, budget in 0..512usize
+        mut input in prop::collection::vec(piece(), 0..18), bits in 0..=8u8, batch in 1..9usize, budget in 0..512usize
     ) {
         let dir = tempfile::tempdir().unwrap();
         // Revisit buckets after a possible flush, with repeated features and differing attributes.
         let mut more = input.clone();
-        for (_,f) in &mut more { f.props ^= 1; }
+        for (_, f) in &mut more {
+            f.props ^= 1;
+        }
         input.extend(more);
         input.extend_from_within(..);
         let want = tiles(input.clone());
-        for memory in [None,Some(budget),Some(1<<20)] {
+        for memory in [None, Some(budget), Some(1 << 20)] {
             let mut s = match memory {
                 None => Spill::create(dir.path()),
-                Some(n) => Spill::in_memory(dir.path(),n),
-            }.unwrap().with_block_bits(bits).unwrap();
-            for chunk in input.chunks(batch) { s.add(chunk.to_vec()).unwrap(); }
-            prop_assert_eq!(s.pieces,input.len() as u64);
+                Some(n) => Spill::in_memory(dir.path(), n),
+            }
+            .unwrap()
+            .with_block_bits(bits)
+            .unwrap();
+            for chunk in input.chunks(batch) {
+                s.add(chunk.to_vec()).unwrap();
+            }
+            prop_assert_eq!(s.pieces, input.len() as u64);
             let bytes = s.bytes;
             let buckets = s.finish().unwrap();
-            prop_assert_eq!(buckets.iter().map(|b|b.bytes()).sum::<u64>(),bytes);
-            if memory.is_none() { prop_assert_eq!(buckets.in_memory(),0); }
-            if let Some(n) = memory { prop_assert!(buckets.in_memory() <= n as u64); }
-            let got = tiles(buckets.iter().flat_map(|b|b.read().unwrap()));
-            prop_assert_eq!(&got,&want);
+            prop_assert_eq!(buckets.iter().map(|b| b.bytes()).sum::<u64>(), bytes);
+            if memory.is_none() {
+                prop_assert_eq!(buckets.in_memory(), 0);
+            }
+            if let Some(n) = memory {
+                prop_assert!(buckets.in_memory() <= n as u64);
+            }
+            let got = tiles(buckets.iter().flat_map(|b| b.read().unwrap()));
+            prop_assert_eq!(&got, &want);
         }
     }
 }
@@ -117,45 +137,128 @@ proptest! {
     #[test]
     fn every_cell_gets_one_buffered_square(p in span()) {
         let want = tiles(explicit(&p));
-        prop_assert_eq!(tiles(cosmotiler::tiler::unfold(p)),want);
+        prop_assert_eq!(tiles(cosmotiler::tiler::unfold(p)), want);
     }
 
     #[test]
-    fn overlapping_spans_survive_filtering_and_folding(p in span(),bits in 0u8..=8,modulus in 2..6u32) {
+    fn overlapping_spans_survive_filtering_and_folding(p in span(), bits in 0u8..=8, modulus in 2..6u32) {
         let mut q = p.clone();
         q.1.props ^= 1;
-        if let TileGeom::Full{nx,ny,..} = &mut q.1.geom {
-            q.0.2 += *nx/2;
-            *nx -= *nx/2;
-            *ny -= *ny/2;
+        if let TileGeom::Full { nx, ny, .. } = &mut q.1.geom {
+            (q.0).2 += *nx / 2;
+            *nx -= *nx / 2;
+            *ny -= *ny / 2;
         }
-        let point = (p.0,TileFeature{layer:1,props:0,geom:TileGeom::Point([0,0])});
-        let input = vec![p.clone(),point,q,p];
-        let keep = |(_,_,x,y): TileKey| (x+2*y)%modulus != 0;
+        let point = (
+            p.0,
+            TileFeature {
+                layer: 1,
+                props: 0,
+                geom: TileGeom::Point([0, 0]),
+            },
+        );
+        let input = vec![p.clone(), point, q, p];
+        let keep = |(_, _, x, y): TileKey| !(x + 2 * y).is_multiple_of(modulus);
         let all = input.iter().flat_map(explicit).collect::<Vec<_>>();
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Spill::in_memory(dir.path(),1<<20).unwrap().with_block_bits(bits).unwrap();
+        let mut s = Spill::in_memory(dir.path(), 1 << 20).unwrap().with_block_bits(bits).unwrap();
         s.add(input).unwrap();
-        prop_assert_eq!(s.pieces,all.len() as u64);
-        let want = tiles(all.into_iter().filter(|p|keep(p.0)));
+        prop_assert_eq!(s.pieces, all.len() as u64);
+        let want = tiles(all.into_iter().filter(|p| keep(p.0)));
         let buckets = s.finish().unwrap();
-        for limit in [0,usize::MAX] {
+        for limit in [0, usize::MAX] {
             let mut got = Tiles::new();
             for b in buckets.iter() {
-                let folded = b.read_folded(keep,limit).unwrap();
-                if limit == 0 { prop_assert!(folded.same.is_empty()); }
+                let folded = b.read_folded(keep, limit).unwrap();
+                if limit == 0 {
+                    prop_assert!(folded.same.is_empty());
+                }
                 let mut group = tiles(folded.pieces);
-                for (of,others) in folded.same {
+                for (of, others) in folded.same {
                     for key in others {
-                        prop_assert!(group.insert(key,group[&of].clone()).is_none());
+                        prop_assert!(group.insert(key, group[&of].clone()).is_none());
                     }
                 }
-                for (key,fs) in group {prop_assert!(got.insert(key,fs).is_none());}
+                for (key, fs) in group {
+                    prop_assert!(got.insert(key, fs).is_none());
+                }
             }
-            prop_assert_eq!(&got,&want);
+            prop_assert_eq!(&got, &want);
         }
     }
 }
 
 #[path = "storage_laws/hpxd.rs"]
 mod hpxd;
+
+proptest! {
+    #![proptest_config(config(128))]
+    #[test]
+    fn budget_is_inclusive_and_block_size_is_fixed_after_the_first_piece(
+        p in piece(), bits in 0..=8u8, invalid in 9..=255u8
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let new = |budget| Spill::in_memory(dir.path(), budget).unwrap();
+        prop_assert!(new(0).with_block_bits(invalid).is_err());
+        let mut probe = new(usize::MAX).with_block_bits(bits).unwrap();
+        probe.add(vec![p.clone()]).unwrap();
+        let size = probe.bytes as usize;
+        prop_assert!(probe.with_block_bits((bits + 1) % 9).is_err());
+        for budget in [size - 1, size, size + 1] {
+            let mut s = new(budget).with_block_bits(bits).unwrap();
+            s.add(vec![p.clone()]).unwrap();
+            let buckets = s.finish().unwrap();
+            prop_assert_eq!(buckets.in_memory(), if budget < size { 0 } else { size as u64 });
+            prop_assert_eq!(buckets.len(), 1);
+            let bucket = buckets.iter().next().unwrap();
+            prop_assert_eq!(bucket.block_bits(), bits);
+            prop_assert_eq!(tiles(bucket.read().unwrap()), tiles([p.clone()]));
+        }
+    }
+
+    #[test]
+    fn splitting_a_span_at_the_byte_boundary_preserves_coverage(
+        face in 0u8..12, start in prop_oneof![Just(0u32), 0u32..=255], length in 256u32..=257, vertical in any::<bool>(), m in 0i32..=256
+    ) {
+        let (x, y, nx, ny) = if vertical {
+            (255, start, 1, length)
+        } else {
+            (start, 255, length, 1)
+        };
+        let p = (
+            (9, face, x, y),
+            TileFeature {
+                layer: 0,
+                props: 9,
+                geom: TileGeom::Full { nx, ny, m },
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Spill::create(dir.path()).unwrap().with_block_bits(8).unwrap();
+        let want = tiles(explicit(&p));
+        s.add(vec![p]).unwrap();
+        let buckets = s.finish().unwrap();
+        prop_assert_eq!(buckets.len(), if start + length > 256 { 2 } else { 1 });
+        prop_assert_eq!(tiles(buckets.iter().flat_map(|b| b.read().unwrap())), want);
+    }
+
+    #[test]
+    fn order_filter_applies_to_whole_blocks(first in 1u8..=12, step in 1u8..=5, face in 0u8..12) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Spill::in_memory(dir.path(), 1 << 20).unwrap().with_order_step(first, step);
+        let block = |k| {
+            (
+                (k, face, 0, 0),
+                TileFeature {
+                    layer: 2,
+                    props: 1,
+                    geom: TileGeom::Full { nx: 2, ny: 2, m: 0 },
+                },
+            )
+        };
+        s.add((1..=16).map(block).collect()).unwrap();
+        let want = tiles((first..=16).step_by(usize::from(step)).flat_map(|k| explicit(&block(k))));
+        let buckets = s.finish().unwrap();
+        prop_assert_eq!(tiles(buckets.iter().flat_map(|b| b.read().unwrap())), want);
+    }
+}

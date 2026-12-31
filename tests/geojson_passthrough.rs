@@ -223,3 +223,45 @@ fn a_bundle_has_the_permissions_of_any_other_directory() {
     let mode = |p| std::fs::metadata(p).unwrap().permissions().mode();
     assert_eq!(mode(&bundle), mode(&plain));
 }
+
+// Check the actual PMTiles coordinates, including orders outside both endpoints.
+// A single isolated point has exactly one tile at each retained order.
+#[test]
+fn stepped_bundle_contains_exactly_the_requested_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("point.geojsonl");
+    let record = json!({
+        "type": "Feature", "geometry": {"type": "Point", "coordinates": [24.735, 59.436]},
+        "properties": {"layer": "sample", "min_order": 0, "max_order": 16}
+    });
+    std::fs::write(&input, record.to_string()).unwrap();
+    let point = HealpixAuthalic::new(&Grs80).to_face(24.735, 59.436);
+    for (first, step, last) in [(0u8, 1u8, 4u8), (1, 2, 9), (3, 3, 15), (4, 4, 16)] {
+        let out = dir.path().join(format!("step-{step}"));
+        let result = Command::new(env!("CARGO_BIN_EXE_cosmotiler"))
+            .arg("vector")
+            .arg(&input)
+            .arg(&out)
+            .args(["--geojson-passthrough", "--projection", "healpix", "--ellipsoid", "grs80"])
+            .args(["--min-order", &first.to_string(), "--max-order", &last.to_string(), "--order-step", &step.to_string(), "--cache"])
+            .arg(dir.path().join("cache"))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let index: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("index.json")).unwrap()).unwrap();
+        let faces = index["faces"].as_array().unwrap();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0]["face"], point.face);
+        let archive = PmTilesReader::new_with_path(out.join(faces[0]["file"].as_str().unwrap())).unwrap();
+        let wanted: Vec<_> = (first..=last).step_by(usize::from(step)).collect();
+        assert_eq!(index["tiles"], wanted.len());
+        let found: Vec<_> = (0..=16)
+            .filter(|&k| {
+                let n = f64::from(1u32 << k);
+                let coord = TileCoord::new(k, (point.x * n) as u32, (point.y * n) as u32).unwrap();
+                archive.get_tile_decompressed(coord).unwrap().is_some()
+            })
+            .collect();
+        assert_eq!(found, wanted);
+    }
+}
