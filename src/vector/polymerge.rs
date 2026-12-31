@@ -18,6 +18,7 @@ use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use rayon::prelude::*;
 
+use crate::vector::tiler::round;
 use crate::vector::offset::{Offset, Rings, Tracer, rings_are_apart, twice_area};
 
 /// A polygon: its outer ring, then its holes.
@@ -1001,7 +1002,7 @@ pub fn merge_nearby(mut polys: Vec<Poly>, min_area: f64, min_hole_area: f64, min
                 .map(|r| {
                     let mut q: Vec<[i32; 2]> = vec![];
                     for p in r {
-                        let v = [(p[0] * PX).round() as i32, (p[1] * PX).round() as i32];
+                        let v = [round(p[0] * PX), round(p[1] * PX)];
                         if q.last() != Some(&v) {
                             q.push(v);
                         }

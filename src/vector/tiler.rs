@@ -1250,8 +1250,12 @@ fn cut_area_in(k: u8, o: &[Pt], hs: &[Vec<Pt>], b: Rect, subdivide_from: u64, m:
     }
 }
 
-fn round(v: f64) -> i32 {
-    v.round() as i32
+/// To the nearest whole number, halves up: so a point has the same place in a tile and in the buffer
+/// of the next, whole numbers apart (LeanGeodesy, `round_neighbour`). Halves away from zero, as
+/// [`f64::round`] has them, go one way left of a tile's edge and the other way right of it.
+pub(crate) fn round(v: f64) -> i32 {
+    let whole = v.floor();
+    (if v - whole >= 0.5 { whole + 1.0 } else { whole }) as i32
 }
 
 fn tile_rect(ix: u32, iy: u32) -> Rect {

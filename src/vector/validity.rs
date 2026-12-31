@@ -114,8 +114,19 @@ pub fn repaired(poly: &[Vec<Q>]) -> Vec<Poly> {
     overlay.overlay(OverlayRule::Subject, FillRule::Positive).into_iter().map(|s| s.into_iter().map(close).collect()).collect()
 }
 
-/// The features of a tile with every polygon that crosses itself repaired; those of which nothing
-/// is left go.
+/// Turn the rings of a polygon to go round their own way, the outline to the left and holes to the
+/// right: rounding can turn a small one over, and readers tell by it what is a hole.
+fn orient(poly: &mut Poly) {
+    for (i, r) in poly.iter_mut().enumerate() {
+        let twice_area: i64 = r.windows(2).map(|w| i64::from(w[0][0]) * i64::from(w[1][1]) - i64::from(w[1][0]) * i64::from(w[0][1])).sum();
+        if (twice_area < 0) == (i == 0) {
+            r.reverse();
+        }
+    }
+}
+
+/// The features of a tile with every polygon that crosses itself repaired, and all rings going
+/// round their own way; those of which nothing is left go.
 pub fn repair(features: Vec<TileFeature>) -> Vec<TileFeature> {
     let mut features = features;
     features.retain_mut(|f| {
@@ -123,6 +134,7 @@ pub fn repair(features: Vec<TileFeature>) -> Vec<TileFeature> {
         if !ps.iter().all(|p| is_plain(p)) {
             *ps = std::mem::take(ps).into_iter().flat_map(|p| if is_plain(&p) { vec![p] } else { repaired(&p) }).collect();
         }
+        ps.iter_mut().for_each(orient);
         !ps.is_empty()
     });
     features
