@@ -251,6 +251,9 @@ fn tags_of<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, &'
 /// Blocks decoded at once: each is up to tens of MB once decoded, so this bounds part of the
 /// memory of the read. 32 blocks still saturates 16+ Rayon workers while halving in-flight RAM.
 const BATCH: usize = 32;
+/// Ways of a block whose nodes are asked of the disk at once: enough that it always has something
+/// to read, and few enough that they are still in the processor's cache when they are drawn.
+const WAYS_AT_ONCE: usize = 1024;
 
 #[cfg(target_os = "linux")]
 fn advise_dontneed_prefix(f: &File, len: i64) {
@@ -1064,6 +1067,14 @@ pub fn read_schema_with_ocean(
                 last_log = Instant::now();
             }
             let s = store.as_ref().unwrap();
+            // What the schema makes of a way, told the relations it reads the way with.
+            let with_members = |rels: Option<&Vec<(u32, Box<str>)>>, make: &dyn Fn(&[Member<'_>]) -> crate::schema::Made| {
+                let tags: Vec<Vec<(&str, &str)>> =
+                    rels.map(|rs| rs.iter().map(|(i, _)| read_rels[*i as usize].1.iter().map(|(k, v)| (&**k, &**v)).collect()).collect()).unwrap_or_default();
+                let members: Vec<Member<'_>> =
+                    rels.map(|rs| rs.iter().zip(&tags).map(|((i, role), tags)| Member { id: read_rels[*i as usize].0, role, tags }).collect()).unwrap_or_default();
+                make(&members)
+            };
             let t_wc = Instant::now();
             let (ns_lookup, ns_classify, ns_cut) = (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0));
             let outs: Vec<BlockOut> = decoded
@@ -1071,14 +1082,21 @@ pub fn read_schema_with_ocean(
                 .map(|block| {
                     let mut o = BlockOut::default();
                     let mut fs = vec![];
+                    // The nodes of the next ways that are drawn or kept, one way after the other, and
+                    // the ways with where theirs end. Their pages are asked for at once.
                     let mut refs: Vec<i64> = Vec::new();
+                    let mut found = vec![];
                     let mut raw: Vec<[i32; 2]> = Vec::new();
                     let mut cursor = s.cursor();
                     let mut t: Vec<(&str, &str)> = Vec::new();
                     let mut pts: Vec<Pt> = Vec::new();
+                    let mut pages: Vec<u32> = Vec::new();
                     let (mut d_lookup, mut d_classify, mut d_cut) = (0u64, 0u64, 0u64);
-                    for g in block.groups() {
-                        for w in g.ways() {
+                    let mut ways = block.groups().flat_map(|g| g.ways());
+                    loop {
+                        refs.clear();
+                        found.clear();
+                        for w in ways.by_ref() {
                             o.ways += 1;
                             let t0 = Instant::now();
                             let member = member_ways.contains(&w.id());
@@ -1089,35 +1107,45 @@ pub fn read_schema_with_ocean(
                                 d_classify += t0.elapsed().as_nanos() as u64;
                                 continue;
                             }
-                            refs.clear();
+                            let first = refs.len();
                             refs.extend(w.refs());
                             // What this way tells the nodes that wait for their ways.
                             if let Some((index, ranks)) = waiting_ranks.as_ref() {
                                 let rank = schema.way_rank(&t);
                                 if rank > 0 {
-                                    for r in &refs {
+                                    for r in &refs[first..] {
                                         if let Some(&i) = index.get(r) {
                                             ranks[i as usize].fetch_max(rank, std::sync::atomic::Ordering::Relaxed);
                                         }
                                     }
                                 }
                             }
-                            // The relations the schema reads this way with.
-                            let rel_tags: Vec<Vec<(&str, &str)>> =
-                                in_rels.map(|rs| rs.iter().map(|(i, _)| read_rels[*i as usize].1.iter().map(|(k, v)| (&**k, &**v)).collect()).collect()).unwrap_or_default();
-                            let rel_members: Vec<Member<'_>> = in_rels
-                                .map(|rs| rs.iter().zip(&rel_tags).map(|((i, role), tags)| Member { id: read_rels[*i as usize].0, role, tags }).collect())
-                                .unwrap_or_default();
                             let coast = Tags::get(t.as_slice(), "natural") == Some("coastline");
-                            let closed = refs.len() >= 2 && refs.first() == refs.last();
-                            let shape = |area| Shape { id: w.id(), ..Shape::way(closed, Tags::get(t.as_slice(), "area"), refs.len(), area) };
-                            let made = schema.way_in(&t, shape(0.0), &rel_members);
+                            let closed = refs.len() - first >= 2 && refs.get(first) == refs.last();
+                            let shape = Shape { id: w.id(), ..Shape::way(closed, Tags::get(t.as_slice(), "area"), refs.len() - first, 0.0) };
+                            let made = with_members(in_rels, &|members| schema.way_in(&t, shape, members));
                             d_classify += t0.elapsed().as_nanos() as u64;
                             if made.is_empty() && !member && !coast {
+                                refs.truncate(first);
                                 continue;
                             }
+                            found.push((w, made, member, coast, refs.len()));
+                            if found.len() == WAYS_AT_ONCE {
+                                break;
+                            }
+                        }
+                        if found.is_empty() {
+                            break;
+                        }
+                        let t1 = Instant::now();
+                        s.read_ahead(&refs, &mut pages);
+                        d_lookup += t1.elapsed().as_nanos() as u64;
+                        let mut first = 0;
+                        for (w, made, member, coast, end) in found.drain(..) {
+                            let refs = &refs[std::mem::replace(&mut first, end)..end];
+                            let closed = refs.len() >= 2 && refs.first() == refs.last();
                             let t1 = Instant::now();
-                            let ok = cursor.get_raw_into(&refs, &mut raw);
+                            let ok = cursor.get_raw_into(refs, &mut raw);
                             d_lookup += t1.elapsed().as_nanos() as u64;
                             if !ok {
                                 o.missing += 1;
@@ -1147,11 +1175,11 @@ pub fn read_schema_with_ocean(
                                     // Re-classify with the computed area, length and place only when the schema needs it.
                                     let made = if schema.needs_area_for(&made) {
                                         let (m2, world, bbox) = if polys.is_empty() { (0.0, 0.0, 0.0) } else { (area_m2(&polys), area_world(&polys), bbox_area_world(&polys)) };
-                                        schema.way_in(
-                                            &t,
-                                            Shape { area_world: world, bbox_world: bbox, length_world: length_world(&pts), at: pts.first().copied(), ..shape(m2) },
-                                            &rel_members,
-                                        )
+                                        t.clear();
+                                        t.extend(w.tags());
+                                        let way = Shape::way(closed, Tags::get(t.as_slice(), "area"), refs.len(), m2);
+                                        let shape = Shape { id: w.id(), area_world: world, bbox_world: bbox, length_world: length_world(&pts), at: pts.first().copied(), ..way };
+                                        with_members(way_rels.get(&w.id()), &|members| schema.way_in(&t, shape, members))
                                     } else {
                                         made
                                     };

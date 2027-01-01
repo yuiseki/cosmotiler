@@ -311,6 +311,65 @@ impl NodeStore {
         }
     }
 
+    /// The pages that hold the nodes `refs`, in the file's order and each once. A node that is not
+    /// in the store may name the page it would be in.
+    pub fn pages_of(&self, refs: &[i64], pages: &mut Vec<u32>) {
+        pages.clear();
+        // Nodes that follow each other are mostly in one page: it is looked up once.
+        let (mut from, mut to) = (0, 0);
+        for id in refs {
+            let chunk = id.div_euclid(64);
+            if chunk >= from && chunk < to {
+                continue;
+            }
+            let Some(page) = self.index.partition_point(|&c| c <= chunk).checked_sub(1) else { continue };
+            from = self.index[page];
+            to = self.index.get(page + 1).copied().unwrap_or(i64::MAX);
+            pages.push(page as u32);
+        }
+        pages.sort_unstable();
+        pages.dedup();
+    }
+
+    /// Ask the kernel for the pages that hold the nodes `refs`, all at once and without waiting,
+    /// so that looking the nodes up does not wait for the disk one page after the other. Does
+    /// nothing while the pages are in memory anyway. `pages` is a buffer to use again.
+    pub fn read_ahead(&self, refs: &[i64], pages: &mut Vec<u32>) {
+        pages.clear();
+        #[cfg(target_os = "linux")]
+        if let Some(map) = self.map.as_ref()
+            && !self.mostly_in_memory(map, refs)
+        {
+            self.pages_of(refs, pages);
+            for run in pages.chunk_by(|a, b| a + 1 == *b) {
+                let start = run[0] as usize * OS_PAGE_BYTES;
+                let len = (run.len() * OS_PAGE_BYTES).min(map.len() - start);
+                // Only advice: without it the pages are read when they are touched.
+                let _ = map.advise_range(Advice::WillNeed, start, len);
+            }
+        }
+    }
+
+    /// Whether the pages of a sample of `refs` are in the page cache but for a few. To ask for a
+    /// page costs a search and a system call, which are lost where the file fits into memory.
+    #[cfg(target_os = "linux")]
+    fn mostly_in_memory(&self, map: &Mmap, refs: &[i64]) -> bool {
+        const SAMPLE: usize = 32;
+        unsafe extern "C" {
+            fn mincore(addr: *mut std::ffi::c_void, length: usize, vec: *mut u8) -> i32;
+        }
+        let (mut asked, mut absent) = (0, 0);
+        for id in refs.iter().step_by(refs.len().div_ceil(SAMPLE).max(1)) {
+            let Some(page) = self.index.partition_point(|&c| c <= id.div_euclid(64)).checked_sub(1) else { continue };
+            let mut state = 0u8;
+            // Safety: the address is that of a page of the map, and one page needs one byte of state.
+            let failed = unsafe { mincore(map.as_ptr().add(page * OS_PAGE_BYTES) as *mut _, 1, &mut state) } != 0;
+            asked += 1;
+            absent += usize::from(failed || state & 1 == 0);
+        }
+        absent * 16 <= asked
+    }
+
     /// Look up all node IDs in `refs`, writing `[lon, lat]` (1e-7 deg) into `out`.
     /// Reuses the decoded chunk state across consecutive IDs in the same 64-ID chunk (very common
     /// for building rings and roads), avoiding repeated index binary searches and re-decodes.

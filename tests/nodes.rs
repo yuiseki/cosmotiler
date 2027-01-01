@@ -185,3 +185,53 @@ fn cursor_matches_single_lookups_across_pages_descending_closed_rings_and_thread
         }
     });
 }
+
+/// The pages to read ahead are those of the nodes asked for: in order, each once, and none for a
+/// node before the first. Asking for them changes no answer.
+#[test]
+fn pages_read_ahead_are_those_of_the_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = NodeStore::create(dir.path()).unwrap();
+    // Dense and sparse stretches, so that pages hold different numbers of nodes.
+    let nodes: Vec<(i64, i32, i32)> =
+        (0..60_000i64).map(|i| (1000 + if i < 30_000 { i } else { 30_000 + (i - 30_000) * 97 }, (i * 7919 % 1_000_003) as i32, -(i as i32))).collect();
+    w.append(&nodes).unwrap();
+    let s = w.finish().unwrap();
+    let all: Vec<i64> = nodes.iter().map(|n| n.0).collect();
+    let mut pages = vec![];
+    s.pages_of(&all, &mut pages);
+    assert_eq!(pages.len(), s.file_bytes().div_ceil(4096));
+    assert!(pages.iter().enumerate().all(|(i, &p)| i == p as usize));
+
+    // Far apart, backwards and repeated: the union of what each needs.
+    let asked: Vec<i64> = (0..5000).map(|i| nodes[(i * 48_271) % nodes.len()].0).chain([nodes[5].0, nodes[4].0, nodes[5].0]).collect();
+    s.pages_of(&asked, &mut pages);
+    let mut each = std::collections::BTreeSet::new();
+    let mut one = vec![];
+    for id in &asked {
+        s.pages_of(&[*id], &mut one);
+        assert_eq!(one.len(), 1);
+        each.insert(one[0]);
+    }
+    assert_eq!(pages, each.into_iter().collect::<Vec<_>>());
+
+    s.pages_of(&[i64::MIN, -5, 0, 999], &mut pages);
+    assert!(pages.is_empty() || pages == [0]);
+    s.pages_of(&[], &mut pages);
+    assert!(pages.is_empty());
+
+    let (mut before, mut after) = (vec![], vec![]);
+    assert!(s.get_raw_into(&asked, &mut before));
+    s.read_ahead(&asked, &mut pages);
+    assert!(s.get_raw_into(&asked, &mut after));
+    assert_eq!(before, after);
+}
+
+#[test]
+fn reading_ahead_in_an_empty_store_does_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = NodeStore::create(dir.path()).unwrap().finish().unwrap();
+    let mut pages = vec![7];
+    s.read_ahead(&[1, 2, 3], &mut pages);
+    assert!(pages.is_empty());
+}
