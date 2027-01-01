@@ -338,7 +338,7 @@ impl NodeStore {
         pages.clear();
         #[cfg(target_os = "linux")]
         if let Some(map) = self.map.as_ref()
-            && !self.mostly_in_memory(map, refs)
+            && !self.sample_in_memory(map, refs)
         {
             self.pages_of(refs, pages);
             for run in pages.chunk_by(|a, b| a + 1 == *b) {
@@ -350,24 +350,21 @@ impl NodeStore {
         }
     }
 
-    /// Whether the pages of a sample of `refs` are in the page cache but for a few. To ask for a
-    /// page costs a search and a system call, which are lost where the file fits into memory.
+    /// Whether the pages of a sample of `refs` are all in the page cache. To ask for a page costs
+    /// a search and a system call, which are lost where the file fits into memory.
     #[cfg(target_os = "linux")]
-    fn mostly_in_memory(&self, map: &Mmap, refs: &[i64]) -> bool {
+    fn sample_in_memory(&self, map: &Mmap, refs: &[i64]) -> bool {
         const SAMPLE: usize = 32;
         unsafe extern "C" {
             fn mincore(addr: *mut std::ffi::c_void, length: usize, vec: *mut u8) -> i32;
         }
-        let (mut asked, mut absent) = (0, 0);
-        for id in refs.iter().step_by(refs.len().div_ceil(SAMPLE).max(1)) {
-            let Some(page) = self.index.partition_point(|&c| c <= id.div_euclid(64)).checked_sub(1) else { continue };
+        refs.iter().step_by(refs.len().div_ceil(SAMPLE).max(1)).all(|id| {
+            let Some(page) = self.index.partition_point(|&c| c <= id.div_euclid(64)).checked_sub(1) else { return true };
             let mut state = 0u8;
             // Safety: the address is that of a page of the map, and one page needs one byte of state.
-            let failed = unsafe { mincore(map.as_ptr().add(page * OS_PAGE_BYTES) as *mut _, 1, &mut state) } != 0;
-            asked += 1;
-            absent += usize::from(failed || state & 1 == 0);
-        }
-        absent * 16 <= asked
+            let ok = unsafe { mincore(map.as_ptr().add(page * OS_PAGE_BYTES) as *mut _, 1, &mut state) } == 0;
+            ok && state & 1 == 1
+        })
     }
 
     /// Look up all node IDs in `refs`, writing `[lon, lat]` (1e-7 deg) into `out`.
