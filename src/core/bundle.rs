@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use twox_hash::XxHash3_128;
 
+use crate::core::behind::Behind;
 use crate::core::equaltiles::{self, Spec};
 use crate::raster::hpxd;
 
@@ -598,7 +599,7 @@ impl FaceWriters {
     }
 
     /// An archive of tiles from zoom `min` to zoom `max`.
-    fn create(&self, face: u8, (min, max): (u8, u8)) -> Result<PmTilesStreamWriter<BufWriter<File>, CallerKey<u128>>> {
+    fn create(&self, face: u8, (min, max): (u8, u8)) -> Result<PmTilesStreamWriter<BufWriter<Behind>, CallerKey<u128>>> {
         let path = self.dir.join(self.file_name(face));
         let mut writer = PmTilesWriter::new(self.spec.kind.tile_type()).min_zoom(min).max_zoom(max).center_zoom(min).metadata(self.metadata_of(face, (min, max)).to_string());
         if self.xyz.is_some() {
@@ -619,7 +620,7 @@ impl FaceWriters {
         if self.spec.kind.compression() != Compression::None {
             writer = writer.precompressed(self.spec.kind.compression());
         }
-        Ok(writer.dedup_by_key().create(BufWriter::with_capacity(4 << 20, File::create(path)?))?)
+        Ok(writer.dedup_by_key().create(BufWriter::with_capacity(4 << 20, Behind::new(File::create(path)?)))?)
     }
 
     pub fn finish(mut self) -> Result<Vec<FaceSummary>> {
@@ -637,49 +638,63 @@ impl FaceWriters {
                 let map = unsafe { memmap2::Mmap::map(&File::open(&path)?)? };
                 s.chunks.par_iter_mut().for_each(|c| c.sort_unstable_by_key(|e| e.id));
                 let apart = uniform_last_zoom(&s.chunks, &map)?;
-                let mut w = self.create(face, zooms_held(&s.chunks)?.unwrap_or((self.spec.min_order, self.spec.max_order)))?;
-                let mut keys = ContentKeys::new();
-                let mut batch: Vec<TileEntry> = Vec::with_capacity(KEYED_AT_ONCE);
-                let mut write = |batch: &mut Vec<TileEntry>| -> Result<()> {
-                    for (e, key) in batch.iter().zip(keys.of(batch, &map)) {
-                        let data = &map[e.off()..e.off() + e.len()];
-                        w.add_tile(TileCoord::from(TileId::new(e.id)?), data, (Some(e.id) != apart).then_some(key))?;
-                    }
-                    batch.clear();
-                    Ok(())
-                };
-                let mut add = |e: TileEntry| -> Result<()> {
-                    batch.push(e);
-                    if batch.len() == KEYED_AT_ONCE { write(&mut batch) } else { Ok(()) }
-                };
-                if s.chunks.len() == 1 {
-                    for &e in &s.chunks[0] {
-                        add(e)?;
-                    }
-                } else if s.chunks.len() > 1 {
-                    use std::cmp::Reverse;
-                    use std::collections::BinaryHeap;
-                    let mut pos = vec![0usize; s.chunks.len()];
-                    let mut heap: BinaryHeap<(Reverse<u64>, usize)> = BinaryHeap::with_capacity(s.chunks.len());
-                    for (ci, c) in s.chunks.iter().enumerate() {
-                        if !c.is_empty() {
-                            heap.push((Reverse(c[0].id), ci));
+                let w = self.create(face, zooms_held(&s.chunks)?.unwrap_or((self.spec.min_order, self.spec.max_order)))?;
+                // Three steps at once, each in the order of the tiles: this thread puts the tiles in
+                // order and hashes their contents, one adds them to the archive, one writes it. (The
+                // others use no thread of Rayon, which may have none left.)
+                std::thread::scope(|sc| -> Result<()> {
+                    let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<TileEntry>, Vec<u128>)>(2);
+                    let data = &map;
+                    let adder = sc.spawn(move || -> Result<()> {
+                        let mut w = w;
+                        for (batch, keys) in rx {
+                            for (e, key) in batch.iter().zip(keys) {
+                                w.add_tile(TileCoord::from(TileId::new(e.id)?), &data[e.off()..e.off() + e.len()], (Some(e.id) != apart).then_some(key))?;
+                            }
+                        }
+                        Ok(w.finalize()?)
+                    });
+                    let mut keys = ContentKeys::new();
+                    let mut batch: Vec<TileEntry> = Vec::with_capacity(KEYED_AT_ONCE);
+                    // Whether the tiles are still taken: no longer after an error, which the thread returns.
+                    let mut write = |batch: &mut Vec<TileEntry>| -> bool {
+                        let keys = keys.of(batch, &map);
+                        tx.send((std::mem::replace(batch, Vec::with_capacity(KEYED_AT_ONCE)), keys)).is_ok()
+                    };
+                    let mut add = |e: TileEntry| -> bool {
+                        batch.push(e);
+                        batch.len() < KEYED_AT_ONCE || write(&mut batch)
+                    };
+                    if s.chunks.len() == 1 {
+                        s.chunks[0].iter().all(|&e| add(e));
+                    } else if s.chunks.len() > 1 {
+                        use std::cmp::Reverse;
+                        use std::collections::BinaryHeap;
+                        let mut pos = vec![0usize; s.chunks.len()];
+                        let mut heap: BinaryHeap<(Reverse<u64>, usize)> = BinaryHeap::with_capacity(s.chunks.len());
+                        for (ci, c) in s.chunks.iter().enumerate() {
+                            if !c.is_empty() {
+                                heap.push((Reverse(c[0].id), ci));
+                            }
+                        }
+                        while let Some((_, ci)) = heap.pop() {
+                            let e = s.chunks[ci][pos[ci]];
+                            pos[ci] += 1;
+                            if pos[ci] < s.chunks[ci].len() {
+                                heap.push((Reverse(s.chunks[ci][pos[ci]].id), ci));
+                            } else {
+                                // Free each chunk as soon as it is drained.
+                                s.chunks[ci] = Vec::new();
+                            }
+                            if !add(e) {
+                                break;
+                            }
                         }
                     }
-                    while let Some((_, ci)) = heap.pop() {
-                        let e = s.chunks[ci][pos[ci]];
-                        pos[ci] += 1;
-                        if pos[ci] < s.chunks[ci].len() {
-                            heap.push((Reverse(s.chunks[ci][pos[ci]].id), ci));
-                        } else {
-                            // Free each chunk as soon as it is drained.
-                            s.chunks[ci] = Vec::new();
-                        }
-                        add(e)?;
-                    }
-                }
-                write(&mut batch)?;
-                w.finalize()?;
+                    write(&mut batch);
+                    drop(tx);
+                    adder.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+                })?;
                 drop(map);
                 std::fs::remove_file(&path)?;
                 let file = self.file_name(face);
