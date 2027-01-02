@@ -834,39 +834,39 @@ fn run_vector(args: &[String]) -> Result<()> {
         let ns_bread_ref = &ns_bread;
         let made = (|| -> Result<()> {
             if !big.is_empty() {
+                // Decode and process big buckets across 2-3 outer workers so single-threaded
+                // bucket I/O + deserialization does not stall the Rayon pool while keeping
+                // at most 3 big buckets resident in memory at once.
+                let n_workers = if is_overture { 2 } else { (rayon::current_num_threads() / 2).clamp(2, 3) }.min(big.len());
+                let next = std::sync::atomic::AtomicUsize::new(0);
                 std::thread::scope(|bsc| -> Result<()> {
-                    let (btx, brx) = std::sync::mpsc::sync_channel::<Result<cosmotiler::spill::Folded>>(1);
                     let read = &read;
-                    let reader = bsc.spawn(move || {
-                        for b in big {
+                    let process_raw = &process_raw;
+                    let next = &next;
+                    let big = &big;
+                    let mut handles = Vec::with_capacity(n_workers - 1);
+                    let worker = |tx: std::sync::mpsc::SyncSender<_>| -> Result<()> {
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&b) = big.get(idx) else { return Ok(()) };
                             let t0 = Instant::now();
-                            let r = read(b);
+                            let raw = read(b)?;
                             ns_bread_ref.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                            if btx.send(r).is_err() {
-                                break;
-                            }
-                        }
-                    });
-                    // Two at a time: the last tiles of one leave threads for the next. (The reader is
-                    // let go when both have stopped, at an error too.)
-                    let brx = std::sync::Arc::new(std::sync::Mutex::new(brx));
-                    let work = || {
-                        let (brx, tx, process_raw) = (brx.clone(), tx.clone(), &process_raw);
-                        move || -> Result<()> {
-                            loop {
-                                let next = brx.lock().unwrap().recv();
-                                let Ok(raw) = next else { return Ok(()) };
-                                process_raw(&tx, raw?)?;
-                            }
+                            process_raw(&tx, raw)?;
                         }
                     };
-                    let (one, two) = (work(), work());
-                    drop(brx);
-                    let two = bsc.spawn(two);
-                    let one = one();
-                    let two = two.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                    let _ = reader.join();
-                    one.and(two)
+                    for _ in 1..n_workers {
+                        let tx = tx.clone();
+                        handles.push(bsc.spawn(move || worker(tx)));
+                    }
+                    let mut res = worker(tx.clone());
+                    for h in handles {
+                        let r = h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                        if res.is_ok() {
+                            res = r;
+                        }
+                    }
+                    res
                 })?;
             }
             small.par_iter().with_max_len(1).try_for_each_with(tx, |tx, b| {

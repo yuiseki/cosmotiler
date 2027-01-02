@@ -214,12 +214,67 @@ pub fn project_one_into(proj: &dyn TileProjection, f: &Feature, id: u32, out: &m
     across
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn flip_y_avx2(pts: &mut [[i32; 2]], e: i32) {
+    use std::arch::x86_64::*;
+    let len = pts.len();
+    let ptr = pts.as_mut_ptr() as *mut i32;
+    let ve = _mm256_set1_epi32(e);
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let p = unsafe { ptr.add(i * 2) as *mut __m256i };
+        let v = unsafe { _mm256_loadu_si256(p) };
+        let sub = _mm256_sub_epi32(ve, v);
+        // Replace odd lanes (y coordinates) with `e - y`, keeping even lanes (x) unchanged.
+        let out = _mm256_blend_epi32(v, sub, 0xAA);
+        unsafe { _mm256_storeu_si256(p, out) };
+        i += 4;
+    }
+    while i < len {
+        unsafe {
+            let py = ptr.add(i * 2 + 1);
+            *py = e - *py;
+        }
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn to_xyz_avx2(features: &mut [TileFeature], e: i32) {
+    for f in features.iter_mut() {
+        match &mut f.geom {
+            TileGeom::Point(v) => v[1] = e - v[1],
+            TileGeom::Points(vs) => unsafe { flip_y_avx2(vs, e) },
+            TileGeom::Lines(ls) => {
+                for l in ls.iter_mut() {
+                    unsafe { flip_y_avx2(l, e) };
+                }
+            }
+            TileGeom::Polygons(ps) => {
+                for ring in ps.iter_mut().flatten() {
+                    unsafe { flip_y_avx2(ring, e) };
+                    ring.reverse();
+                }
+            }
+            TileGeom::Full { .. } => unreachable!("spilled pieces give a square for each tile"),
+        }
+    }
+}
+
 /// A tile of a projection of one face (Web Mercator) as XYZ: the row counted from the top, and
 /// its features with y down and exterior rings clockwise on screen (positive area with y down,
 /// as MVT has them), where the pipeline has y up and exterior rings counter-clockwise.
 pub fn to_xyz(key: TileKey, features: &mut [TileFeature]) -> (u8, u32, u32) {
     let (k, _face, ix, iy) = key;
     let e = EXTENT as i32;
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 verified at runtime once per tile.
+        unsafe { to_xyz_avx2(features, e) };
+        return (k, ix, (1u32 << k) - 1 - iy);
+    }
     let flip = |v: &mut [i32; 2]| v[1] = e - v[1];
     for f in features.iter_mut() {
         match &mut f.geom {
@@ -694,18 +749,66 @@ pub fn group_vec_with_order<P: PropsLookup + ?Sized>(
     // Properties as written at each Norder (each attribute from its own zoom), one entry per
     // distinct set. Collect unique (orig_id, zoom) pairs in first-seen order so we can decode and
     // hash them in parallel, then deduplicate into `table` without cloning `Props` into a map key.
-    let mut pair_to_tmp: FastMap<(u32, u8), u32> = FastMap::with_capacity_and_hasher(pieces.len().min(1 << 18), Default::default());
-    let mut unique_pairs: Vec<(u32, u8)> = Vec::with_capacity(pieces.len().min(1 << 18));
-    for (key, f) in pieces.iter_mut() {
-        let pair = (f.props, key.0);
-        let tmp = *pair_to_tmp.entry(pair).or_insert_with(|| {
-            let idx = unique_pairs.len() as u32;
-            unique_pairs.push(pair);
-            idx
-        });
-        f.props = tmp;
+    // Fast path when every piece shares the same zoom (always true for spilled buckets): key by
+    // `u32` prop id alone with a 1-entry last-seen cache, and also track `(ix, iy)` bounds for
+    // O(N) counting-sort grouping below.
+    let mut single_kf = !pieces.is_empty();
+    let (first_k, first_face) = pieces.first().map_or((0, 0), |(k, _)| (k.0, k.1));
+    let mut min_ix = u32::MAX;
+    let mut max_ix = 0u32;
+    let mut min_iy = u32::MAX;
+    let mut max_iy = 0u32;
+    for &(key, _) in &pieces {
+        if key.0 != first_k || key.1 != first_face {
+            single_kf = false;
+            break;
+        }
+        if key.2 < min_ix {
+            min_ix = key.2;
+        }
+        if key.2 > max_ix {
+            max_ix = key.2;
+        }
+        if key.3 < min_iy {
+            min_iy = key.3;
+        }
+        if key.3 > max_iy {
+            max_iy = key.3;
+        }
     }
-    drop(pair_to_tmp);
+
+    let mut unique_pairs: Vec<(u32, u8)> = Vec::with_capacity(pieces.len().min(1 << 16));
+    if single_kf {
+        let mut prop_to_tmp: FastMap<u32, u32> = FastMap::with_capacity_and_hasher(pieces.len().min(1 << 16), Default::default());
+        let mut last_orig = u32::MAX;
+        let mut last_tmp = 0u32;
+        for (_, f) in pieces.iter_mut() {
+            let orig = f.props;
+            if orig == last_orig {
+                f.props = last_tmp;
+                continue;
+            }
+            let tmp = *prop_to_tmp.entry(orig).or_insert_with(|| {
+                let idx = unique_pairs.len() as u32;
+                unique_pairs.push((orig, first_k));
+                idx
+            });
+            last_orig = orig;
+            last_tmp = tmp;
+            f.props = tmp;
+        }
+    } else {
+        let mut pair_to_tmp: FastMap<(u32, u8), u32> = FastMap::with_capacity_and_hasher(pieces.len().min(1 << 18), Default::default());
+        for (key, f) in pieces.iter_mut() {
+            let pair = (f.props, key.0);
+            let tmp = *pair_to_tmp.entry(pair).or_insert_with(|| {
+                let idx = unique_pairs.len() as u32;
+                unique_pairs.push(pair);
+                idx
+            });
+            f.props = tmp;
+        }
+    }
 
     let hash_props = |p: &Props| -> u64 {
         let mut h = FastHasher::default();
@@ -777,18 +880,58 @@ pub fn group_vec_with_order<P: PropsLookup + ?Sized>(
     }
     drop(remap);
 
-    if !already_sorted {
-        if parallel {
-            pieces.par_sort_by_key(|(key, _)| *key);
-        } else {
-            pieces.sort_by_key(|(key, _)| *key);
+    let mut groups: Vec<(TileKey, Vec<TileFeature>)>;
+    let grid_cells = if !already_sorted && single_kf && min_ix <= max_ix && min_iy <= max_iy {
+        let sx = (max_ix - min_ix) as usize + 1;
+        let sy = (max_iy - min_iy) as usize + 1;
+        sx.checked_mul(sy).filter(|&c| c <= 4096)
+    } else {
+        None
+    };
+    if let Some(cells) = grid_cells {
+        // O(N) stable counting-sort scatter into `(ix, iy)` grid cells: preserves exact
+        // `TileKey` lexicographic order and exact within-tile piece order without O(N log N) sort.
+        let sy = (max_iy - min_iy) as usize + 1;
+        let mut counts = vec![0u32; cells];
+        for &(key, _) in &pieces {
+            let c = (key.2 - min_ix) as usize * sy + (key.3 - min_iy) as usize;
+            counts[c] += 1;
         }
-    }
-    let mut groups: Vec<(TileKey, Vec<TileFeature>)> = vec![];
-    for (key, f) in pieces {
-        match groups.last_mut() {
-            Some((k, fs)) if *k == key => fs.push(f),
-            _ => groups.push((key, vec![f])),
+        let mut cell_to_group = vec![u32::MAX; cells];
+        let mut non_empty = 0usize;
+        for &cnt in &counts {
+            if cnt > 0 {
+                non_empty += 1;
+            }
+        }
+        groups = Vec::with_capacity(non_empty);
+        for (c, &cnt) in counts.iter().enumerate() {
+            if cnt > 0 {
+                cell_to_group[c] = groups.len() as u32;
+                let ix = min_ix + (c / sy) as u32;
+                let iy = min_iy + (c % sy) as u32;
+                groups.push(((first_k, first_face, ix, iy), Vec::with_capacity(cnt as usize)));
+            }
+        }
+        for (key, f) in pieces {
+            let c = (key.2 - min_ix) as usize * sy + (key.3 - min_iy) as usize;
+            let gi = cell_to_group[c] as usize;
+            groups[gi].1.push(f);
+        }
+    } else {
+        if !already_sorted {
+            if parallel {
+                pieces.par_sort_by_key(|(key, _)| *key);
+            } else {
+                pieces.sort_by_key(|(key, _)| *key);
+            }
+        }
+        groups = vec![];
+        for (key, f) in pieces {
+            match groups.last_mut() {
+                Some((k, fs)) if *k == key => fs.push(f),
+                _ => groups.push((key, vec![f])),
+            }
         }
     }
     let merged = |zoom: u8, fs: Vec<TileFeature>| match schema {
@@ -1543,26 +1686,53 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
             return Ok(vec![]);
         }
     }
-    let mut seen_props: Vec<u32> = Vec::new();
+    let mut seen_props: Vec<u32> = Vec::with_capacity(64);
+    let mut seen_props_map: FastMap<u32, ()> = FastMap::default();
+    const KEY_WORDS: usize = 5;
+    const _: () = assert!(KEYS.len() <= KEY_WORDS * 64);
+    let mut active_cols = Vec::with_capacity(16);
     // Helper closure to encode one layer's features.
     let mut encode_one = |name: &str, slice: &[&TileFeature]| -> Result<()> {
         let mut w = LayerWriter::new(name, EXTENT as u32)?;
         let mut kinds: [Option<PropKind>; KEYS.len()] = [None; KEYS.len()];
+        let mut active_bits = [0u64; KEY_WORDS];
         let mut any_key = false;
         seen_props.clear();
+        seen_props_map.clear();
+        let mut use_map = false;
+        let mut last_props = u32::MAX;
         for f in slice {
-            if seen_props.len() <= 64 {
-                if seen_props.contains(&f.props) {
+            let pid = f.props;
+            if pid == last_props {
+                continue;
+            }
+            last_props = pid;
+            if !use_map {
+                if seen_props.contains(&pid) {
                     continue;
                 }
-                seen_props.push(f.props);
+                if seen_props.len() < 64 {
+                    seen_props.push(pid);
+                } else {
+                    use_map = true;
+                    seen_props_map.reserve(seen_props.len() + 64);
+                    for &old in &seen_props {
+                        seen_props_map.insert(old, ());
+                    }
+                    seen_props_map.insert(pid, ());
+                }
+            } else if seen_props_map.insert(pid, ()).is_some() {
+                continue;
             }
-            for a in &props.props_ref(f.props).attrs {
+            for a in &props.props_ref(pid).attrs {
                 if a.key.starts_with('_') {
                     continue;
                 }
                 let idx = key_id(a.key) as usize;
-                if kinds[idx].is_none() {
+                let word = idx >> 6;
+                let bit = 1u64 << (idx & 63);
+                if (active_bits[word] & bit) == 0 {
+                    active_bits[word] |= bit;
                     any_key = true;
                     kinds[idx] = Some(match a.val {
                         Val::Str(_) => PropKind::Str,
@@ -1574,35 +1744,73 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
             }
         }
         let mut cols = [None; KEYS.len()];
+        active_cols.clear();
         if any_key {
-            for i in 0..KEYS.len() {
-                if let Some(k) = kinds[i] {
-                    cols[i] = Some(w.add_property(KEYS[i], k)?);
+            for (w_idx, &bits) in active_bits.iter().enumerate() {
+                let mut m = bits;
+                while m != 0 {
+                    let b = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let i = (w_idx << 6) + b;
+                    let k = kinds[i].unwrap();
+                    let col = w.add_property(KEYS[i], k)?;
+                    cols[i] = Some(col);
+                    active_cols.push((KEYS[i], col, k));
                 }
             }
         }
+        let small_cols = active_cols.len() <= 8;
         for f in slice {
             let p = props.props_ref(f.props);
             let mut fw = w.feature(f.geom.geometry_type());
             f.geom.write_geometry(&mut fw)?;
-            if any_key {
-                for a in &p.attrs {
-                    let idx = key_id(a.key) as usize;
-                    let (Some(col), Some(kind)) = (cols[idx], kinds[idx]) else { continue };
-                    match (&a.val, kind) {
-                        (Val::Str(v), PropKind::Str) => {
-                            fw.property(col, &**v)?;
+            if any_key && !p.attrs.is_empty() {
+                if small_cols {
+                    for a in &p.attrs {
+                        let a_ptr = a.key.as_ptr();
+                        let mut found = None;
+                        for &(ck, col, kind) in &active_cols {
+                            if (std::ptr::eq(ck.as_ptr(), a_ptr) && ck.len() == a.key.len()) || ck == a.key {
+                                found = Some((col, kind));
+                                break;
+                            }
                         }
-                        (Val::Int(v), PropKind::I64) => {
-                            fw.property(col, *v)?;
+                        let Some((col, kind)) = found else { continue };
+                        match (&a.val, kind) {
+                            (Val::Str(v), PropKind::Str) => {
+                                fw.property(col, &**v)?;
+                            }
+                            (Val::Int(v), PropKind::I64) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Bool(v), PropKind::Bool) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Float(v), PropKind::F64) => {
+                                fw.property(col, *v)?;
+                            }
+                            _ => {}
                         }
-                        (Val::Bool(v), PropKind::Bool) => {
-                            fw.property(col, *v)?;
+                    }
+                } else {
+                    for a in &p.attrs {
+                        let idx = key_id(a.key) as usize;
+                        let (Some(col), Some(kind)) = (cols[idx], kinds[idx]) else { continue };
+                        match (&a.val, kind) {
+                            (Val::Str(v), PropKind::Str) => {
+                                fw.property(col, &**v)?;
+                            }
+                            (Val::Int(v), PropKind::I64) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Bool(v), PropKind::Bool) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Float(v), PropKind::F64) => {
+                                fw.property(col, *v)?;
+                            }
+                            _ => {}
                         }
-                        (Val::Float(v), PropKind::F64) => {
-                            fw.property(col, *v)?;
-                        }
-                        _ => {}
                     }
                 }
             }

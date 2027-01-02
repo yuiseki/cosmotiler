@@ -18,6 +18,8 @@
 //! What a ring offset by a distance covers is what its moved edges, joined at the corners, go round
 //! to the left (a hole's, clockwise: do not go round to the right).
 
+use std::cell::RefCell;
+
 use i_overlay::i_float::int::point::IntPoint;
 
 type Q = IntPoint<i32>;
@@ -113,6 +115,7 @@ pub struct Tracer {
     other: Vec<u32>,
     turns: Vec<i32>,
     boxes: Vec<[i32; 4]>,
+    ring_of: Vec<u32>,
 }
 
 /// What moving rings uses again.
@@ -418,12 +421,13 @@ impl Tracer {
 
     /// Follow each outline once round.
     fn follow(&mut self, rings: &Rings, level: i32, out: &mut Rings) -> bool {
-        let Self { meets, other, turns, .. } = self;
+        let Self { meets, other, turns, ring_of, .. } = self;
         let raw = &rings.points[..];
         const DONE: i32 = i32::MAX;
         // The ring that a meeting is on: they are in order.
-        let mut ring_of: Vec<u32> = Vec::with_capacity(if rings.len() > 1 { meets.len() } else { 0 });
+        ring_of.clear();
         if rings.len() > 1 {
+            ring_of.reserve(meets.len());
             let mut k = 0;
             for m in meets.iter() {
                 while rings.ends[k] <= m.edge as usize {
@@ -494,23 +498,30 @@ fn goes_round(r: &[Q], lo: usize, hi: usize, p: usize) -> i32 {
     n
 }
 
+thread_local! {
+    static APART_EDGES: RefCell<Vec<(i32, i32, i32, i32, u32, Q, Q)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Whether the edges of different rings have no point in common.
 pub fn rings_are_apart(rings: &Rings) -> bool {
     if rings.len() < 2 {
         return true;
     }
-    let mut edges: Vec<(i32, i32, i32, i32, u32, Q, Q)> = Vec::with_capacity(rings.points.len());
-    for (k, r) in rings.iter().enumerate() {
-        let mut a = r[r.len() - 1];
-        for &b in r {
-            edges.push((a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y), k as u32, a, b));
-            a = b;
+    APART_EDGES.with(|cell| {
+        let mut edges = cell.borrow_mut();
+        edges.clear();
+        for (k, r) in rings.iter().enumerate() {
+            let mut a = r[r.len() - 1];
+            for &b in r {
+                edges.push((a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y), k as u32, a, b));
+                a = b;
+            }
         }
-    }
-    edges.sort_unstable_by_key(|e| e.0);
-    edges.iter().enumerate().all(|(i, &(_, x1, y0, y1, k, a, b))| {
-        edges[i + 1..].iter().take_while(|f| f.0 <= x1).all(|&(_, _, fy0, fy1, l, c, d)| {
-            k == l || fy0 > y1 || fy1 < y0 || side(a, b, c).signum() * side(a, b, d).signum() > 0 || side(c, d, a).signum() * side(c, d, b).signum() > 0
+        edges.sort_unstable_by_key(|e| e.0);
+        edges.iter().enumerate().all(|(i, &(_, x1, y0, y1, k, a, b))| {
+            edges[i + 1..].iter().take_while(|f| f.0 <= x1).all(|&(_, _, fy0, fy1, l, c, d)| {
+                k == l || fy0 > y1 || fy1 < y0 || side(a, b, c).signum() * side(a, b, d).signum() > 0 || side(c, d, a).signum() * side(c, d, b).signum() > 0
+            })
         })
     })
 }

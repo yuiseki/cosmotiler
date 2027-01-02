@@ -454,6 +454,11 @@ impl Bucket {
         }
         let (k, face, _) = self.key;
         let (bx, by) = self.origin();
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified once per bucket; all inner calls stay in AVX2 target.
+            return unsafe { decode_into_avx2(data, out, has_full, k, face, bx, by) };
+        }
         let mut pos = 0;
         while pos < data.len() {
             let p = decode(data, &mut pos, k, face, bx, by)?;
@@ -483,19 +488,212 @@ fn put_u32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_le_bytes());
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fits_i16_avx2(pts: &[[i32; 2]]) -> bool {
+    use std::arch::x86_64::*;
+    let ptr = pts.as_ptr() as *const i32;
+    let total = pts.len() * 2;
+    let lo = _mm256_set1_epi32(i16::MIN as i32);
+    let hi = _mm256_set1_epi32(i16::MAX as i32);
+    let mut i = 0usize;
+    while i + 8 <= total {
+        let v = unsafe { _mm256_loadu_si256(ptr.add(i) as *const __m256i) };
+        let too_hi = _mm256_cmpgt_epi32(v, hi);
+        let too_lo = _mm256_cmpgt_epi32(lo, v);
+        if _mm256_movemask_epi8(_mm256_or_si256(too_hi, too_lo)) != 0 {
+            return false;
+        }
+        i += 8;
+    }
+    while i < total {
+        let v = unsafe { *ptr.add(i) };
+        if v < i16::MIN as i32 || v > i16::MAX as i32 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn pack_i16_avx2(pts: &[[i32; 2]], dst: *mut u8) {
+    use std::arch::x86_64::*;
+    let src = pts.as_ptr() as *const i32;
+    let total = pts.len() * 2;
+    let mut i = 0usize;
+    while i + 16 <= total {
+        let v0 = unsafe { _mm256_loadu_si256(src.add(i) as *const __m256i) };
+        let v1 = unsafe { _mm256_loadu_si256(src.add(i + 8) as *const __m256i) };
+        // `_mm256_packs_epi32` packs lane-wise; permute64x4 fixes the lane order to [0,1,2,3].
+        let packed = _mm256_permute4x64_epi64(_mm256_packs_epi32(v0, v1), 0xD8);
+        unsafe { _mm256_storeu_si256(dst.add(i * 2) as *mut __m256i, packed) };
+        i += 16;
+    }
+    while i < total {
+        let bytes = unsafe { (*src.add(i) as i16).to_le_bytes() };
+        unsafe {
+            *dst.add(i * 2) = bytes[0];
+            *dst.add(i * 2 + 1) = bytes[1];
+        }
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn decode_pts_i16_avx2(raw: &[u8], n: usize) -> Vec<[i32; 2]> {
+    use std::arch::x86_64::*;
+    let mut out: Vec<[i32; 2]> = Vec::with_capacity(n);
+    let src = raw.as_ptr();
+    let dst = out.as_mut_ptr() as *mut i32;
+    let total_i16 = n * 2;
+    let mut i = 0usize;
+    while i + 8 <= total_i16 {
+        let v16 = unsafe { _mm_loadu_si128(src.add(i * 2) as *const __m128i) };
+        let v32 = _mm256_cvtepi16_epi32(v16);
+        unsafe { _mm256_storeu_si256(dst.add(i) as *mut __m256i, v32) };
+        i += 8;
+    }
+    while i < total_i16 {
+        let b0 = unsafe { *src.add(i * 2) };
+        let b1 = unsafe { *src.add(i * 2 + 1) };
+        unsafe { *dst.add(i) = i16::from_le_bytes([b0, b1]) as i32 };
+        i += 1;
+    }
+    unsafe { out.set_len(n) };
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn get_pts_avx2(d: &[u8], pos: &mut usize) -> Result<Vec<[i32; 2]>> {
+    let n = get_u32(d, pos)? as usize;
+    match get_u8(d, pos)? {
+        0 => {
+            let raw = take(d, pos, n * 4)?;
+            Ok(unsafe { decode_pts_i16_avx2(raw, n) })
+        }
+        1 => {
+            let raw = take(d, pos, n * 8)?;
+            let mut out: Vec<[i32; 2]> = Vec::with_capacity(n);
+            unsafe {
+                std::ptr::copy_nonoverlapping(raw.as_ptr(), out.as_mut_ptr() as *mut u8, n * 8);
+                out.set_len(n);
+            }
+            Ok(out)
+        }
+        t => bail!("unknown coord tag {t} in spilled pieces"),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn decode_into_avx2(data: &[u8], out: &mut Vec<Piece>, has_full: &mut bool, k: u8, face: u8, bx: u32, by: u32) -> Result<()> {
+    let mut pos = 0;
+    while pos < data.len() {
+        let dx = get_u8(data, &mut pos)? as u32;
+        let dy = get_u8(data, &mut pos)? as u32;
+        let key = (k, face, bx | dx, by | dy);
+        let layer = get_u8(data, &mut pos)?;
+        let props = get_u32(data, &mut pos)?;
+        let geom = match get_u8(data, &mut pos)? {
+            0 => {
+                let raw = take(data, &mut pos, 8)?;
+                TileGeom::Point([i32::from_le_bytes(raw[..4].try_into().unwrap()), i32::from_le_bytes(raw[4..].try_into().unwrap())])
+            }
+            4 => {
+                let raw = take(data, &mut pos, 4)?;
+                TileGeom::Point([i16::from_le_bytes([raw[0], raw[1]]) as i32, i16::from_le_bytes([raw[2], raw[3]]) as i32])
+            }
+            5 => {
+                let n = get_u32(data, &mut pos)? as usize;
+                let raw = take(data, &mut pos, n * 8)?;
+                let mut pts: Vec<[i32; 2]> = Vec::with_capacity(n);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(raw.as_ptr(), pts.as_mut_ptr() as *mut u8, n * 8);
+                    pts.set_len(n);
+                }
+                TileGeom::Points(pts)
+            }
+            1 => {
+                let n = get_u32(data, &mut pos)? as usize;
+                let mut lines = Vec::with_capacity(n);
+                for _ in 0..n {
+                    lines.push(unsafe { get_pts_avx2(data, &mut pos)? });
+                }
+                TileGeom::Lines(lines)
+            }
+            3 => {
+                *has_full = true;
+                let (nx, ny) = (get_u8(data, &mut pos)? as u32 + 1, get_u8(data, &mut pos)? as u32 + 1);
+                TileGeom::Full { nx, ny, m: i32::from_le_bytes(take(data, &mut pos, 4)?.try_into()?) }
+            }
+            2 => {
+                let n = get_u32(data, &mut pos)? as usize;
+                let mut polys = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let r = get_u32(data, &mut pos)? as usize;
+                    let mut rings = Vec::with_capacity(r);
+                    for _ in 0..r {
+                        rings.push(unsafe { get_pts_avx2(data, &mut pos)? });
+                    }
+                    polys.push(rings);
+                }
+                TileGeom::Polygons(polys)
+            }
+            t => bail!("unknown geometry tag {t} in spilled pieces"),
+        };
+        out.push((key, TileFeature { layer, props, geom }));
+    }
+    Ok(())
+}
+
 fn put_pts(b: &mut Vec<u8>, pts: &[[i32; 2]]) {
     put_u32(b, pts.len() as u32);
+    #[cfg(target_arch = "x86_64")]
+    let fits_i16 = if pts.len() >= 4 && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 support verified at runtime; `pts` is a valid slice of `[i32; 2]`.
+        unsafe { fits_i16_avx2(pts) }
+    } else {
+        pts.iter().all(|p| i16::try_from(p[0]).is_ok() && i16::try_from(p[1]).is_ok())
+    };
+    #[cfg(not(target_arch = "x86_64"))]
     let fits_i16 = pts.iter().all(|p| i16::try_from(p[0]).is_ok() && i16::try_from(p[1]).is_ok());
+
     if fits_i16 {
         b.push(0);
-        b.reserve(pts.len() * 4);
+        let byte_len = pts.len() * 4;
+        b.reserve(byte_len);
+        #[cfg(target_arch = "x86_64")]
+        if pts.len() >= 8 && std::is_x86_feature_detected!("avx2") {
+            let old = b.len();
+            // SAFETY: reserved `byte_len` bytes, AVX2 verified, little-endian x86_64.
+            unsafe {
+                pack_i16_avx2(pts, b.as_mut_ptr().add(old));
+                b.set_len(old + byte_len);
+            }
+            return;
+        }
         for p in pts {
             b.extend_from_slice(&(p[0] as i16).to_le_bytes());
             b.extend_from_slice(&(p[1] as i16).to_le_bytes());
         }
     } else {
         b.push(1);
-        b.reserve(pts.len() * 8);
+        let byte_len = pts.len() * 8;
+        b.reserve(byte_len);
+        #[cfg(target_endian = "little")]
+        {
+            let old = b.len();
+            // SAFETY: `[i32; 2]` has no padding and is little-endian; `byte_len` bytes reserved.
+            unsafe {
+                std::ptr::copy_nonoverlapping(pts.as_ptr() as *const u8, b.as_mut_ptr().add(old), byte_len);
+                b.set_len(old + byte_len);
+            }
+        }
+        #[cfg(not(target_endian = "little"))]
         for p in pts {
             b.extend_from_slice(&p[0].to_le_bytes());
             b.extend_from_slice(&p[1].to_le_bytes());
@@ -578,10 +776,30 @@ fn get_pts(d: &[u8], pos: &mut usize) -> Result<Vec<[i32; 2]>> {
     match get_u8(d, pos)? {
         0 => {
             let raw = take(d, pos, n * 4)?;
-            Ok(raw.chunks_exact(4).map(|c| [i16::from_le_bytes([c[0], c[1]]) as i32, i16::from_le_bytes([c[2], c[3]]) as i32]).collect())
+            #[cfg(target_arch = "x86_64")]
+            if n >= 4 && std::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 verified at runtime; `raw.len() == n * 4`.
+                return Ok(unsafe { decode_pts_i16_avx2(raw, n) });
+            }
+            let mut out = Vec::with_capacity(n);
+            for c in raw.chunks_exact(4) {
+                out.push([i16::from_le_bytes([c[0], c[1]]) as i32, i16::from_le_bytes([c[2], c[3]]) as i32]);
+            }
+            Ok(out)
         }
         1 => {
             let raw = take(d, pos, n * 8)?;
+            #[cfg(target_endian = "little")]
+            {
+                let mut out: Vec<[i32; 2]> = Vec::with_capacity(n);
+                // SAFETY: `[i32; 2]` has no padding and is little-endian; `raw.len() == n * 8`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(raw.as_ptr(), out.as_mut_ptr() as *mut u8, n * 8);
+                    out.set_len(n);
+                }
+                Ok(out)
+            }
+            #[cfg(not(target_endian = "little"))]
             Ok(raw.chunks_exact(8).map(|c| [i32::from_le_bytes(c[..4].try_into().unwrap()), i32::from_le_bytes(c[4..].try_into().unwrap())]).collect())
         }
         t => bail!("unknown coord tag {t} in spilled pieces"),
@@ -663,4 +881,48 @@ pub fn sweep(cache: &Path) -> Result<u64> {
         removed += 1;
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn put_get_pts_i16_and_i32_roundtrip() {
+        for len in 0..=33usize {
+            let pts_i16: Vec<[i32; 2]> = (0..len)
+                .map(|i| {
+                    let v = match i % 5 {
+                        0 => i16::MIN as i32,
+                        1 => i16::MAX as i32,
+                        2 => 0,
+                        3 => -((i as i32) * 37),
+                        _ => (i as i32) * 113,
+                    };
+                    [v, -v.saturating_add(1).clamp(i16::MIN as i32, i16::MAX as i32)]
+                })
+                .collect();
+            let mut buf = Vec::new();
+            put_pts(&mut buf, &pts_i16);
+            assert_eq!(buf[4], 0, "expected i16 tag for len={len}");
+            let mut pos = 0;
+            let got = get_pts(&buf, &mut pos).unwrap();
+            assert_eq!(pos, buf.len());
+            assert_eq!(got, pts_i16);
+
+            if len > 0 {
+                for &edge in &[i16::MIN as i32 - 1, i16::MAX as i32 + 1, i32::MIN, i32::MAX] {
+                    let mut pts_i32 = pts_i16.clone();
+                    pts_i32[len - 1][1] = edge;
+                    let mut buf32 = Vec::new();
+                    put_pts(&mut buf32, &pts_i32);
+                    assert_eq!(buf32[4], 1, "expected i32 tag for len={len}, edge={edge}");
+                    let mut pos32 = 0;
+                    let got32 = get_pts(&buf32, &mut pos32).unwrap();
+                    assert_eq!(pos32, buf32.len());
+                    assert_eq!(got32, pts_i32);
+                }
+            }
+        }
+    }
 }
