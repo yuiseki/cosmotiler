@@ -26,7 +26,7 @@ Same input PBF, thread count, memory cap, and water polygons; `--tile-format=mlt
 |---|---|---|---|---|
 | **Kanto** (464 MB PBF, 58M nodes) | **13.8 s** | 44.0 s | **3.18x faster** | 230 MB / 241 MB |
 | **Japan** (2.4 GB PBF, 305M nodes) | **1 min 10 s** | 3 min 13 s | **2.73x faster** | 1.38 GB / 1.40 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | **49 min 24 s** | 1 h 58 min 26 s | **2.40x faster** | 70.2 GB / 70.2 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **38 min 00 s** | 1 h 58 min 26 s | **3.12x faster** | 65.4 GB / 70.2 GB |
 
 <details>
 <summary>Detailed comparison (CPU time, tile counts & hardware caps)</summary>
@@ -35,17 +35,17 @@ Same input PBF, thread count, memory cap, and water polygons; `--tile-format=mlt
 |---|---|---|---|---|---|
 | **Kanto** | 8t / 8 GB | **1 min 20 s** | 5 min 22 s | **4.03x less CPU** | 1,230,147 / 1,230,153 tiles |
 | **Japan** | 8t / 8 GB | **7 min 21 s** | 24 min 05 s | **3.27x less CPU** | 2,470,228 / 2,470,229 tiles |
-| **Planet** | 16t / 48 GB | **7 h 03 min** | 29 h 10 min | **4.14x less CPU** | 270,061,638 / 270,063,238 tiles |
+| **Planet** | 16t / 48 GB | **6 h 44 min** | 29 h 10 min | **4.33x less CPU** | 270,061,679 / 270,063,238 tiles |
 
-- Kanto, Japan, and Planet at `6d329a4`: 3.32 GiB, 4.54 GiB, and 46.66 GiB peak RSS.
-- Planet (`planet-260831.osm.pbf` read from an HDD): 70,200,354,219 bytes; reading and cutting took 31 min 13 s, tiles and the archive 18 min 09 s (Planetiler's archive stage: 38 min 01 s).
-- On Planet 270,060,950 tiles are in both; Planetiler alone writes 2,288 and Cosmotiler alone 689. (The 426,450 tiles once missing in the Southern Ocean and Antarctica were polygons under 2 by 2 pixels that Cosmotiler left out below the highest zoom; the minimum is now Planetiler's pixel square.)
+- Kanto and Japan at `6d329a4`: 3.32 GiB and 4.54 GiB peak RSS. Planet at `6efe918` without transparent huge pages (`MIMALLOC_ALLOW_THP=0`, the default on Linux since `04ed877`): 43.00 GiB.
+- Planet (`planet-260831.osm.pbf` read from an HDD): 65,355,276,812 bytes; reading and cutting took 26 min 10 s, tiles and the archive 11 min 50 s (Planetiler's archive stage: 38 min 01 s).
+- On Planet at `6d329a4`, 270,060,950 tiles are in both; Planetiler alone writes 2,288 and Cosmotiler alone 689. (The 426,450 tiles once missing in the Southern Ocean and Antarctica were polygons under 2 by 2 pixels that Cosmotiler left out below the highest zoom; the minimum is now Planetiler's pixel square.)
 
 </details>
 
 > [!NOTE]
 > Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.98-1.01x of the features, but for `ocean` (0.95x, written as one feature a tile), and every line layer at 1.00x of the length.
-> The times and sizes above are from before features of the same attributes were kept apart as Planetiler keeps them; Japan is now 1.44 GB. `--join-features` still writes them as one.
+> Kanto and Japan above are from before features of the same attributes were kept apart as Planetiler keeps them; Japan is now 1.44 GB. `--join-features` still writes them as one.
 
 ### Vector: Cosmotiler vs Planetiler 0.12.0 (OpenMapTiles, MLT, Web Mercator z0-14)
 
@@ -55,12 +55,12 @@ Same input PBF, same thread count, same memory cap, and `--tile-format=mlt` on P
 |---|---|---|---|---|
 | **Kanto** (464 MB PBF, 58M nodes) | **17.5 s** | 1 min 41 s | **5.76x faster** | 240 MB / 247 MB |
 | **Japan** (2.4 GB PBF, 305M nodes) | **1 min 24 s** | 7 min 17 s | **5.18x faster** | 1.38 GB / 1.39 GB |
-| **Planet** (89 GB PBF, 10.8B nodes) | **1 h 09 min 05 s** | 3 h 12 min 44 s | **2.79x faster** | 74.5 GB / 75.2 GB |
+| **Planet** (89 GB PBF, 10.8B nodes) | **51 min 09 s** | 3 h 12 min 44 s | **3.77x faster** | 71.2 GB / 75.2 GB |
 
 > [!NOTE]
 > Close to Planetiler's output, not identical. On Japan, [vt-optimizer](https://github.com/unvt/vt-optimizer-rs)'s `compare --include-layer-list --parts --length --in-tile-only` finds every layer within 0.96-1.02x of the features and 0.98-1.05x of the parts, and the line layers at 1.00x of the length, except the features of `housenumber` (1.86x: Planetiler writes the same number at many points of a tile as one). Rivers are not yet merged by their relations at zooms 6-8.
-> The times and sizes above are from before features were kept apart as the profile keeps them and small buildings were merged at zoom 13; with those enabled, Japan (`japan-260831.osm.pbf`, 2.7 GB, 318M nodes, 8 threads, 8 GB cap) runs in **2 min 13 s** (14 min 16 s CPU, 6.35 GiB peak RSS, 1.51 GB / 5,813,027 tiles at `b64cfeb`).
-> On Planet (at `6d329a4`, 47.05 GiB peak RSS, 9 h 39 min CPU), Cosmotiler writes 275,898,286 tiles (74.5 GB) vs Planetiler's 275,947,507 tiles (75.2 GB).
+> Kanto and Japan above are from before features were kept apart as the profile keeps them and small buildings were merged at zoom 13; with those enabled, Japan (`japan-260831.osm.pbf`, 2.7 GB, 318M nodes, 8 threads, 8 GB cap) runs in **2 min 13 s** (14 min 16 s CPU, 6.35 GiB peak RSS, 1.51 GB / 5,813,027 tiles at `b64cfeb`).
+> On Planet (at `6efe918` without transparent huge pages, `MIMALLOC_ALLOW_THP=0`, the default on Linux since `04ed877`; 44.68 GiB peak RSS, 9 h 15 min CPU), Cosmotiler writes 275,908,963 tiles (71.2 GB) vs Planetiler's 275,947,507 tiles (75.2 GB).
 
 ### Vector: Cosmotiler vs Planetiler (Protomaps basemap 4.15.2, MLT, Web Mercator z0-15)
 
