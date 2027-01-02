@@ -214,12 +214,67 @@ pub fn project_one_into(proj: &dyn TileProjection, f: &Feature, id: u32, out: &m
     across
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn flip_y_avx2(pts: &mut [[i32; 2]], e: i32) {
+    use std::arch::x86_64::*;
+    let len = pts.len();
+    let ptr = pts.as_mut_ptr() as *mut i32;
+    let ve = _mm256_set1_epi32(e);
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let p = unsafe { ptr.add(i * 2) as *mut __m256i };
+        let v = unsafe { _mm256_loadu_si256(p) };
+        let sub = _mm256_sub_epi32(ve, v);
+        // Replace odd lanes (y coordinates) with `e - y`, keeping even lanes (x) unchanged.
+        let out = _mm256_blend_epi32(v, sub, 0xAA);
+        unsafe { _mm256_storeu_si256(p, out) };
+        i += 4;
+    }
+    while i < len {
+        unsafe {
+            let py = ptr.add(i * 2 + 1);
+            *py = e - *py;
+        }
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn to_xyz_avx2(features: &mut [TileFeature], e: i32) {
+    for f in features.iter_mut() {
+        match &mut f.geom {
+            TileGeom::Point(v) => v[1] = e - v[1],
+            TileGeom::Points(vs) => unsafe { flip_y_avx2(vs, e) },
+            TileGeom::Lines(ls) => {
+                for l in ls.iter_mut() {
+                    unsafe { flip_y_avx2(l, e) };
+                }
+            }
+            TileGeom::Polygons(ps) => {
+                for ring in ps.iter_mut().flatten() {
+                    unsafe { flip_y_avx2(ring, e) };
+                    ring.reverse();
+                }
+            }
+            TileGeom::Full { .. } => unreachable!("spilled pieces give a square for each tile"),
+        }
+    }
+}
+
 /// A tile of a projection of one face (Web Mercator) as XYZ: the row counted from the top, and
 /// its features with y down and exterior rings clockwise on screen (positive area with y down,
 /// as MVT has them), where the pipeline has y up and exterior rings counter-clockwise.
 pub fn to_xyz(key: TileKey, features: &mut [TileFeature]) -> (u8, u32, u32) {
     let (k, _face, ix, iy) = key;
     let e = EXTENT as i32;
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 verified at runtime once per tile.
+        unsafe { to_xyz_avx2(features, e) };
+        return (k, ix, (1u32 << k) - 1 - iy);
+    }
     let flip = |v: &mut [i32; 2]| v[1] = e - v[1];
     for f in features.iter_mut() {
         match &mut f.geom {
