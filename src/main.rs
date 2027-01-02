@@ -121,6 +121,7 @@ fn default_cache() -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    cosmotiler::os::avoid_huge_pages();
     cosmotiler::os::allow_open_files();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     match raw_args.first().map(String::as_str) {
