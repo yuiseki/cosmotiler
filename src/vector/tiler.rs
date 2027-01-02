@@ -1678,26 +1678,53 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
             return Ok(vec![]);
         }
     }
-    let mut seen_props: Vec<u32> = Vec::new();
+    let mut seen_props: Vec<u32> = Vec::with_capacity(64);
+    let mut seen_props_map: FastMap<u32, ()> = FastMap::default();
+    const KEY_WORDS: usize = 5;
+    const _: () = assert!(KEYS.len() <= KEY_WORDS * 64);
+    let mut active_cols = Vec::with_capacity(16);
     // Helper closure to encode one layer's features.
     let mut encode_one = |name: &str, slice: &[&TileFeature]| -> Result<()> {
         let mut w = LayerWriter::new(name, EXTENT as u32)?;
         let mut kinds: [Option<PropKind>; KEYS.len()] = [None; KEYS.len()];
+        let mut active_bits = [0u64; KEY_WORDS];
         let mut any_key = false;
         seen_props.clear();
+        seen_props_map.clear();
+        let mut use_map = false;
+        let mut last_props = u32::MAX;
         for f in slice {
-            if seen_props.len() <= 64 {
-                if seen_props.contains(&f.props) {
+            let pid = f.props;
+            if pid == last_props {
+                continue;
+            }
+            last_props = pid;
+            if !use_map {
+                if seen_props.contains(&pid) {
                     continue;
                 }
-                seen_props.push(f.props);
+                if seen_props.len() < 64 {
+                    seen_props.push(pid);
+                } else {
+                    use_map = true;
+                    seen_props_map.reserve(seen_props.len() + 64);
+                    for &old in &seen_props {
+                        seen_props_map.insert(old, ());
+                    }
+                    seen_props_map.insert(pid, ());
+                }
+            } else if seen_props_map.insert(pid, ()).is_some() {
+                continue;
             }
-            for a in &props.props_ref(f.props).attrs {
+            for a in &props.props_ref(pid).attrs {
                 if a.key.starts_with('_') {
                     continue;
                 }
                 let idx = key_id(a.key) as usize;
-                if kinds[idx].is_none() {
+                let word = idx >> 6;
+                let bit = 1u64 << (idx & 63);
+                if (active_bits[word] & bit) == 0 {
+                    active_bits[word] |= bit;
                     any_key = true;
                     kinds[idx] = Some(match a.val {
                         Val::Str(_) => PropKind::Str,
@@ -1709,35 +1736,73 @@ pub fn encode_layers<P: PropsRef + ?Sized>(features: &[TileFeature], props: &P, 
             }
         }
         let mut cols = [None; KEYS.len()];
+        active_cols.clear();
         if any_key {
-            for i in 0..KEYS.len() {
-                if let Some(k) = kinds[i] {
-                    cols[i] = Some(w.add_property(KEYS[i], k)?);
+            for (w_idx, &bits) in active_bits.iter().enumerate() {
+                let mut m = bits;
+                while m != 0 {
+                    let b = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let i = (w_idx << 6) + b;
+                    let k = kinds[i].unwrap();
+                    let col = w.add_property(KEYS[i], k)?;
+                    cols[i] = Some(col);
+                    active_cols.push((KEYS[i], col, k));
                 }
             }
         }
+        let small_cols = active_cols.len() <= 8;
         for f in slice {
             let p = props.props_ref(f.props);
             let mut fw = w.feature(f.geom.geometry_type());
             f.geom.write_geometry(&mut fw)?;
-            if any_key {
-                for a in &p.attrs {
-                    let idx = key_id(a.key) as usize;
-                    let (Some(col), Some(kind)) = (cols[idx], kinds[idx]) else { continue };
-                    match (&a.val, kind) {
-                        (Val::Str(v), PropKind::Str) => {
-                            fw.property(col, &**v)?;
+            if any_key && !p.attrs.is_empty() {
+                if small_cols {
+                    for a in &p.attrs {
+                        let a_ptr = a.key.as_ptr();
+                        let mut found = None;
+                        for &(ck, col, kind) in &active_cols {
+                            if (std::ptr::eq(ck.as_ptr(), a_ptr) && ck.len() == a.key.len()) || ck == a.key {
+                                found = Some((col, kind));
+                                break;
+                            }
                         }
-                        (Val::Int(v), PropKind::I64) => {
-                            fw.property(col, *v)?;
+                        let Some((col, kind)) = found else { continue };
+                        match (&a.val, kind) {
+                            (Val::Str(v), PropKind::Str) => {
+                                fw.property(col, &**v)?;
+                            }
+                            (Val::Int(v), PropKind::I64) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Bool(v), PropKind::Bool) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Float(v), PropKind::F64) => {
+                                fw.property(col, *v)?;
+                            }
+                            _ => {}
                         }
-                        (Val::Bool(v), PropKind::Bool) => {
-                            fw.property(col, *v)?;
+                    }
+                } else {
+                    for a in &p.attrs {
+                        let idx = key_id(a.key) as usize;
+                        let (Some(col), Some(kind)) = (cols[idx], kinds[idx]) else { continue };
+                        match (&a.val, kind) {
+                            (Val::Str(v), PropKind::Str) => {
+                                fw.property(col, &**v)?;
+                            }
+                            (Val::Int(v), PropKind::I64) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Bool(v), PropKind::Bool) => {
+                                fw.property(col, *v)?;
+                            }
+                            (Val::Float(v), PropKind::F64) => {
+                                fw.property(col, *v)?;
+                            }
+                            _ => {}
                         }
-                        (Val::Float(v), PropKind::F64) => {
-                            fw.property(col, *v)?;
-                        }
-                        _ => {}
                     }
                 }
             }
