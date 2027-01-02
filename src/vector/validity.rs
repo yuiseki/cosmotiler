@@ -99,8 +99,7 @@ pub fn is_plain(poly: &[Vec<Q>]) -> bool {
                     continue;
                 }
                 let (i, j) = (i as usize, j as usize);
-                let clash =
-                    if ra == rb { ring_edges_clash(a, a.len() - 1, i.min(j), i.max(j)) } else { meet(a[i], a[i + 1], poly[rb as usize][j], poly[rb as usize][j + 1]) };
+                let clash = if ra == rb { ring_edges_clash(a, a.len() - 1, i.min(j), i.max(j)) } else { meet(a[i], a[i + 1], poly[rb as usize][j], poly[rb as usize][j + 1]) };
                 if clash {
                     return false;
                 }

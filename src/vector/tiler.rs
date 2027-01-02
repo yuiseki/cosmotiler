@@ -763,10 +763,18 @@ pub fn group_vec_with_order<P: PropsLookup + ?Sized>(
             single_kf = false;
             break;
         }
-        if key.2 < min_ix { min_ix = key.2; }
-        if key.2 > max_ix { max_ix = key.2; }
-        if key.3 < min_iy { min_iy = key.3; }
-        if key.3 > max_iy { max_iy = key.3; }
+        if key.2 < min_ix {
+            min_ix = key.2;
+        }
+        if key.2 > max_ix {
+            max_ix = key.2;
+        }
+        if key.3 < min_iy {
+            min_iy = key.3;
+        }
+        if key.3 > max_iy {
+            max_iy = key.3;
+        }
     }
 
     let mut unique_pairs: Vec<(u32, u8)> = Vec::with_capacity(pieces.len().min(1 << 16));

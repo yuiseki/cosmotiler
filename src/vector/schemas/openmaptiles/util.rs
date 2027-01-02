@@ -225,11 +225,7 @@ pub fn names(p: &mut Props, t: &[(&str, &str)]) {
             if !any_name_colon {
                 return None;
             }
-            t.iter()
-                .filter(|(k, _)| *k != "name:en" && *k != "name:de" && name_tag(k))
-                .map(|(_, x)| *x)
-                .filter(|x| !x.is_empty())
-                .find(|x| only_latin(x))
+            t.iter().filter(|(k, _)| *k != "name:en" && *k != "name:de" && name_tag(k)).map(|(_, x)| *x).filter(|x| !x.is_empty()).find(|x| only_latin(x))
         })
     };
     let mut nonlatin = if is_latin { None } else { name.and_then(remove_latin) };
