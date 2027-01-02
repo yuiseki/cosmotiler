@@ -1,6 +1,7 @@
 //! Plane geometry on face coordinates: cutting at a tile's edge, simplifying, and generic
 //! vector feature types.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::vector::schema::Class;
@@ -428,20 +429,45 @@ pub fn simplify_ring_scaled_into(pts: &[Pt], s: f64, tol: f64, out: &mut Vec<Pt>
     };
     let mid = farthest(0, n - 1, -1.0);
     keep[mid] = true;
-    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(32);
-    stack.push((mid, n - 1));
-    if mid > 1 {
-        let before = farthest(0, mid, -1.0);
-        keep[before] = true;
-        stack.push((before, mid));
-        stack.push((0, before));
-    }
-    while let Some((i, j)) = stack.pop() {
-        let k = farthest(i, j, tol * tol);
-        if k != 0 {
-            keep[k] = true;
-            stack.push((k, j));
-            stack.push((i, k));
+    let tol2 = tol * tol;
+    if n <= 64 {
+        let mut stack = [(0usize, 0usize); 64];
+        let mut sp = 1usize;
+        stack[0] = (mid, n - 1);
+        if mid > 1 {
+            let before = farthest(0, mid, -1.0);
+            keep[before] = true;
+            stack[sp] = (before, mid);
+            stack[sp + 1] = (0, before);
+            sp += 2;
+        }
+        while sp > 0 {
+            sp -= 1;
+            let (i, j) = stack[sp];
+            let k = farthest(i, j, tol2);
+            if k != 0 {
+                keep[k] = true;
+                stack[sp] = (k, j);
+                stack[sp + 1] = (i, k);
+                sp += 2;
+            }
+        }
+    } else {
+        let mut stack: Vec<(usize, usize)> = Vec::with_capacity(32);
+        stack.push((mid, n - 1));
+        if mid > 1 {
+            let before = farthest(0, mid, -1.0);
+            keep[before] = true;
+            stack.push((before, mid));
+            stack.push((0, before));
+        }
+        while let Some((i, j)) = stack.pop() {
+            let k = farthest(i, j, tol2);
+            if k != 0 {
+                keep[k] = true;
+                stack.push((k, j));
+                stack.push((i, k));
+            }
         }
     }
     let mut to = 0;
@@ -472,6 +498,10 @@ pub struct Levels {
     of: Vec<f64>,
 }
 
+thread_local! {
+    static LEVEL_PARTS: RefCell<Vec<(usize, usize, f64)>> = const { RefCell::new(Vec::new()) };
+}
+
 impl Levels {
     /// For a line, at tolerances whose square over the square of their scale is `finest` or more.
     pub fn of_line(pts: &[Pt], finest: f64) -> Levels {
@@ -482,7 +512,13 @@ impl Levels {
         let mut of = vec![-1.0; n];
         of[0] = f64::INFINITY;
         of[n - 1] = f64::INFINITY;
-        Self::part(pts, finest, of, vec![(0, n - 1, f64::INFINITY)])
+        LEVEL_PARTS.with(|cell| {
+            let mut parts = cell.borrow_mut();
+            parts.clear();
+            parts.push((0, n - 1, f64::INFINITY));
+            Self::part_in(pts, finest, &mut of, &mut parts);
+        });
+        Levels { of }
     }
 
     /// For a closed ring, as [`Self::of_line`].
@@ -493,28 +529,34 @@ impl Levels {
         }
         let mut of = vec![-1.0; n];
         let (mid, _) = farthest(pts, 0, n - 1, -1.0);
-        let mut parts = vec![(mid, n - 1, f64::INFINITY)];
         for k in [0, mid, n - 1] {
             of[k] = f64::INFINITY;
         }
-        if mid > 1 {
-            let (before, _) = farthest(pts, 0, mid, -1.0);
-            of[before] = f64::INFINITY;
-            parts.extend([(before, mid, f64::INFINITY), (0, before, f64::INFINITY)]);
-        }
-        Self::part(pts, finest, of, parts)
+        LEVEL_PARTS.with(|cell| {
+            let mut parts = cell.borrow_mut();
+            parts.clear();
+            parts.push((mid, n - 1, f64::INFINITY));
+            if mid > 1 {
+                let (before, _) = farthest(pts, 0, mid, -1.0);
+                of[before] = f64::INFINITY;
+                parts.push((before, mid, f64::INFINITY));
+                parts.push((0, before, f64::INFINITY));
+            }
+            Self::part_in(pts, finest, &mut of, &mut parts);
+        });
+        Levels { of }
     }
 
-    fn part(pts: &[Pt], finest: f64, mut of: Vec<f64>, mut parts: Vec<(usize, usize, f64)>) -> Levels {
+    fn part_in(pts: &[Pt], finest: f64, of: &mut [f64], parts: &mut Vec<(usize, usize, f64)>) {
         while let Some((i, j, above)) = parts.pop() {
             let (k, d) = farthest(pts, i, j, finest);
             if k != 0 {
                 let d = d.min(above);
                 of[k] = d;
-                parts.extend([(i, k, d), (k, j, d)]);
+                parts.push((i, k, d));
+                parts.push((k, j, d));
             }
         }
-        Levels { of }
     }
 
     /// `pts` (those the levels are of) scaled by `s`, a power of two, and simplified with the
@@ -531,12 +573,27 @@ impl Levels {
 /// than `min` (squared); else 0. The first of those as far.
 fn farthest(pts: &[Pt], i: usize, j: usize, min: f64) -> (usize, f64) {
     let (a, b) = (pts[i], pts[j]);
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
     let (mut best, mut bd) = (0, min);
-    for (k, p) in pts[i + 1..j].iter().enumerate() {
-        let d = seg_dist2(*p, a, b);
-        if d > bd {
-            bd = d;
-            best = i + 1 + k;
+    if l2 == 0.0 {
+        for (k, p) in pts[i + 1..j].iter().enumerate() {
+            let (ex, ey) = (a[0] - p[0], a[1] - p[1]);
+            let d = ex * ex + ey * ey;
+            if d > bd {
+                bd = d;
+                best = i + 1 + k;
+            }
+        }
+    } else {
+        for (k, p) in pts[i + 1..j].iter().enumerate() {
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0);
+            let (ex, ey) = (a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+            let d = ex * ex + ey * ey;
+            if d > bd {
+                bd = d;
+                best = i + 1 + k;
+            }
         }
     }
     (best, bd)

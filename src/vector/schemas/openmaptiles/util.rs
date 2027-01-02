@@ -163,19 +163,74 @@ fn name_tag(k: &str) -> bool {
 /// OpenMapTiles' names: `name`, `name_en`, `name_de`, `name:latin`, `name:nonlatin`, `name_int`,
 /// and `name:xx` for its languages.
 pub fn names(p: &mut Props, t: &[(&str, &str)]) {
-    let name = v(t, "name");
-    let int_name = v(t, "int_name");
-    let en = v(t, "name:en");
-    let de = v(t, "name:de");
+    let mut name: Option<&str> = None;
+    let mut int_name: Option<&str> = None;
+    let mut en: Option<&str> = None;
+    let mut de: Option<&str> = None;
+    let mut seen_name = false;
+    let mut seen_int = false;
+    let mut seen_en = false;
+    let mut seen_de = false;
+    let mut any_name_colon = false;
+    let mut found_mask: u128 = 0;
+    let mut found_vals: [&str; NAME_KEYS.len()] = [""; NAME_KEYS.len()];
+    let mut seen_mask: u128 = 0;
+
+    for &(k, val) in t {
+        if k == "name" {
+            if !seen_name {
+                seen_name = true;
+                if !val.is_empty() {
+                    name = Some(val);
+                }
+            }
+        } else if k == "int_name" {
+            if !seen_int {
+                seen_int = true;
+                if !val.is_empty() {
+                    int_name = Some(val);
+                }
+            }
+        } else if k.starts_with("name:") {
+            any_name_colon = true;
+            if k == "name:en" && !seen_en {
+                seen_en = true;
+                if !val.is_empty() {
+                    en = Some(val);
+                }
+            } else if k == "name:de" && !seen_de {
+                seen_de = true;
+                if !val.is_empty() {
+                    de = Some(val);
+                }
+            }
+            if let Some(idx) = NAME_KEYS.iter().position(|&nk| nk == k) {
+                let bit = 1u128 << idx;
+                if (seen_mask & bit) == 0 {
+                    seen_mask |= bit;
+                    if !val.is_empty() {
+                        found_mask |= bit;
+                        found_vals[idx] = val;
+                    }
+                }
+            }
+        }
+    }
+
     let is_latin = name.is_some_and(only_latin);
     let latin = if is_latin {
         name
     } else {
-        [en, int_name, de]
-            .into_iter()
-            .flatten()
-            .chain(t.iter().filter(|(k, _)| *k != "name:en" && *k != "name:de" && name_tag(k)).map(|(_, x)| *x).filter(|x| !x.is_empty()))
-            .find(|x| only_latin(x))
+        [en, int_name, de].into_iter().flatten().find(|x| only_latin(x)).or_else(|| {
+            if !any_name_colon {
+                return None;
+            }
+            t.iter()
+                .filter(|(k, _)| *k != "name:en" && *k != "name:de" && name_tag(k))
+                .map(|(_, x)| *x)
+                .filter(|x| !x.is_empty())
+                .find(|x| only_latin(x))
+        })
     };
     let mut nonlatin = if is_latin { None } else { name.and_then(remove_latin) };
     if latin.is_some_and(|l| nonlatin.as_deref().unwrap_or("") == l) {
@@ -192,8 +247,11 @@ pub fn names(p: &mut Props, t: &[(&str, &str)]) {
     put("name:latin", latin);
     put("name:nonlatin", nonlatin.as_deref());
     put("name_int", int_name.or(en).or(latin).or(name));
-    for k in NAME_KEYS {
-        put(k, v(t, k));
+    let mut m = found_mask;
+    while m != 0 {
+        let idx = m.trailing_zeros() as usize;
+        m &= m - 1;
+        p.set(NAME_KEYS[idx], found_vals[idx], 0);
     }
 }
 
