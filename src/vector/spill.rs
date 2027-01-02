@@ -454,6 +454,11 @@ impl Bucket {
         }
         let (k, face, _) = self.key;
         let (bx, by) = self.origin();
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified once per bucket; all inner calls stay in AVX2 target.
+            return unsafe { decode_into_avx2(data, out, has_full, k, face, bx, by) };
+        }
         let mut pos = 0;
         while pos < data.len() {
             let p = decode(data, &mut pos, k, face, bx, by)?;
@@ -559,6 +564,90 @@ unsafe fn decode_pts_i16_avx2(raw: &[u8], n: usize) -> Vec<[i32; 2]> {
     }
     unsafe { out.set_len(n) };
     out
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn get_pts_avx2(d: &[u8], pos: &mut usize) -> Result<Vec<[i32; 2]>> {
+    let n = get_u32(d, pos)? as usize;
+    match get_u8(d, pos)? {
+        0 => {
+            let raw = take(d, pos, n * 4)?;
+            Ok(unsafe { decode_pts_i16_avx2(raw, n) })
+        }
+        1 => {
+            let raw = take(d, pos, n * 8)?;
+            let mut out: Vec<[i32; 2]> = Vec::with_capacity(n);
+            unsafe {
+                std::ptr::copy_nonoverlapping(raw.as_ptr(), out.as_mut_ptr() as *mut u8, n * 8);
+                out.set_len(n);
+            }
+            Ok(out)
+        }
+        t => bail!("unknown coord tag {t} in spilled pieces"),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn decode_into_avx2(data: &[u8], out: &mut Vec<Piece>, has_full: &mut bool, k: u8, face: u8, bx: u32, by: u32) -> Result<()> {
+    let mut pos = 0;
+    while pos < data.len() {
+        let dx = get_u8(data, &mut pos)? as u32;
+        let dy = get_u8(data, &mut pos)? as u32;
+        let key = (k, face, bx | dx, by | dy);
+        let layer = get_u8(data, &mut pos)?;
+        let props = get_u32(data, &mut pos)?;
+        let geom = match get_u8(data, &mut pos)? {
+            0 => {
+                let raw = take(data, &mut pos, 8)?;
+                TileGeom::Point([i32::from_le_bytes(raw[..4].try_into().unwrap()), i32::from_le_bytes(raw[4..].try_into().unwrap())])
+            }
+            4 => {
+                let raw = take(data, &mut pos, 4)?;
+                TileGeom::Point([i16::from_le_bytes([raw[0], raw[1]]) as i32, i16::from_le_bytes([raw[2], raw[3]]) as i32])
+            }
+            5 => {
+                let n = get_u32(data, &mut pos)? as usize;
+                let raw = take(data, &mut pos, n * 8)?;
+                let mut pts: Vec<[i32; 2]> = Vec::with_capacity(n);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(raw.as_ptr(), pts.as_mut_ptr() as *mut u8, n * 8);
+                    pts.set_len(n);
+                }
+                TileGeom::Points(pts)
+            }
+            1 => {
+                let n = get_u32(data, &mut pos)? as usize;
+                let mut lines = Vec::with_capacity(n);
+                for _ in 0..n {
+                    lines.push(unsafe { get_pts_avx2(data, &mut pos)? });
+                }
+                TileGeom::Lines(lines)
+            }
+            3 => {
+                *has_full = true;
+                let (nx, ny) = (get_u8(data, &mut pos)? as u32 + 1, get_u8(data, &mut pos)? as u32 + 1);
+                TileGeom::Full { nx, ny, m: i32::from_le_bytes(take(data, &mut pos, 4)?.try_into()?) }
+            }
+            2 => {
+                let n = get_u32(data, &mut pos)? as usize;
+                let mut polys = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let r = get_u32(data, &mut pos)? as usize;
+                    let mut rings = Vec::with_capacity(r);
+                    for _ in 0..r {
+                        rings.push(unsafe { get_pts_avx2(data, &mut pos)? });
+                    }
+                    polys.push(rings);
+                }
+                TileGeom::Polygons(polys)
+            }
+            t => bail!("unknown geometry tag {t} in spilled pieces"),
+        };
+        out.push((key, TileFeature { layer, props, geom }));
+    }
+    Ok(())
 }
 
 fn put_pts(b: &mut Vec<u8>, pts: &[[i32; 2]]) {
