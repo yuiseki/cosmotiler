@@ -694,18 +694,58 @@ pub fn group_vec_with_order<P: PropsLookup + ?Sized>(
     // Properties as written at each Norder (each attribute from its own zoom), one entry per
     // distinct set. Collect unique (orig_id, zoom) pairs in first-seen order so we can decode and
     // hash them in parallel, then deduplicate into `table` without cloning `Props` into a map key.
-    let mut pair_to_tmp: FastMap<(u32, u8), u32> = FastMap::with_capacity_and_hasher(pieces.len().min(1 << 18), Default::default());
-    let mut unique_pairs: Vec<(u32, u8)> = Vec::with_capacity(pieces.len().min(1 << 18));
-    for (key, f) in pieces.iter_mut() {
-        let pair = (f.props, key.0);
-        let tmp = *pair_to_tmp.entry(pair).or_insert_with(|| {
-            let idx = unique_pairs.len() as u32;
-            unique_pairs.push(pair);
-            idx
-        });
-        f.props = tmp;
+    // Fast path when every piece shares the same zoom (always true for spilled buckets): key by
+    // `u32` prop id alone with a 1-entry last-seen cache, and also track `(ix, iy)` bounds for
+    // O(N) counting-sort grouping below.
+    let mut single_kf = !pieces.is_empty();
+    let (first_k, first_face) = pieces.first().map_or((0, 0), |(k, _)| (k.0, k.1));
+    let mut min_ix = u32::MAX;
+    let mut max_ix = 0u32;
+    let mut min_iy = u32::MAX;
+    let mut max_iy = 0u32;
+    for &(key, _) in &pieces {
+        if key.0 != first_k || key.1 != first_face {
+            single_kf = false;
+            break;
+        }
+        if key.2 < min_ix { min_ix = key.2; }
+        if key.2 > max_ix { max_ix = key.2; }
+        if key.3 < min_iy { min_iy = key.3; }
+        if key.3 > max_iy { max_iy = key.3; }
     }
-    drop(pair_to_tmp);
+
+    let mut unique_pairs: Vec<(u32, u8)> = Vec::with_capacity(pieces.len().min(1 << 16));
+    if single_kf {
+        let mut prop_to_tmp: FastMap<u32, u32> = FastMap::with_capacity_and_hasher(pieces.len().min(1 << 16), Default::default());
+        let mut last_orig = u32::MAX;
+        let mut last_tmp = 0u32;
+        for (_, f) in pieces.iter_mut() {
+            let orig = f.props;
+            if orig == last_orig {
+                f.props = last_tmp;
+                continue;
+            }
+            let tmp = *prop_to_tmp.entry(orig).or_insert_with(|| {
+                let idx = unique_pairs.len() as u32;
+                unique_pairs.push((orig, first_k));
+                idx
+            });
+            last_orig = orig;
+            last_tmp = tmp;
+            f.props = tmp;
+        }
+    } else {
+        let mut pair_to_tmp: FastMap<(u32, u8), u32> = FastMap::with_capacity_and_hasher(pieces.len().min(1 << 18), Default::default());
+        for (key, f) in pieces.iter_mut() {
+            let pair = (f.props, key.0);
+            let tmp = *pair_to_tmp.entry(pair).or_insert_with(|| {
+                let idx = unique_pairs.len() as u32;
+                unique_pairs.push(pair);
+                idx
+            });
+            f.props = tmp;
+        }
+    }
 
     let hash_props = |p: &Props| -> u64 {
         let mut h = FastHasher::default();
@@ -777,18 +817,58 @@ pub fn group_vec_with_order<P: PropsLookup + ?Sized>(
     }
     drop(remap);
 
-    if !already_sorted {
-        if parallel {
-            pieces.par_sort_by_key(|(key, _)| *key);
-        } else {
-            pieces.sort_by_key(|(key, _)| *key);
+    let mut groups: Vec<(TileKey, Vec<TileFeature>)>;
+    let grid_cells = if !already_sorted && single_kf && min_ix <= max_ix && min_iy <= max_iy {
+        let sx = (max_ix - min_ix) as usize + 1;
+        let sy = (max_iy - min_iy) as usize + 1;
+        sx.checked_mul(sy).filter(|&c| c <= 4096)
+    } else {
+        None
+    };
+    if let Some(cells) = grid_cells {
+        // O(N) stable counting-sort scatter into `(ix, iy)` grid cells: preserves exact
+        // `TileKey` lexicographic order and exact within-tile piece order without O(N log N) sort.
+        let sy = (max_iy - min_iy) as usize + 1;
+        let mut counts = vec![0u32; cells];
+        for &(key, _) in &pieces {
+            let c = (key.2 - min_ix) as usize * sy + (key.3 - min_iy) as usize;
+            counts[c] += 1;
         }
-    }
-    let mut groups: Vec<(TileKey, Vec<TileFeature>)> = vec![];
-    for (key, f) in pieces {
-        match groups.last_mut() {
-            Some((k, fs)) if *k == key => fs.push(f),
-            _ => groups.push((key, vec![f])),
+        let mut cell_to_group = vec![u32::MAX; cells];
+        let mut non_empty = 0usize;
+        for &cnt in &counts {
+            if cnt > 0 {
+                non_empty += 1;
+            }
+        }
+        groups = Vec::with_capacity(non_empty);
+        for (c, &cnt) in counts.iter().enumerate() {
+            if cnt > 0 {
+                cell_to_group[c] = groups.len() as u32;
+                let ix = min_ix + (c / sy) as u32;
+                let iy = min_iy + (c % sy) as u32;
+                groups.push(((first_k, first_face, ix, iy), Vec::with_capacity(cnt as usize)));
+            }
+        }
+        for (key, f) in pieces {
+            let c = (key.2 - min_ix) as usize * sy + (key.3 - min_iy) as usize;
+            let gi = cell_to_group[c] as usize;
+            groups[gi].1.push(f);
+        }
+    } else {
+        if !already_sorted {
+            if parallel {
+                pieces.par_sort_by_key(|(key, _)| *key);
+            } else {
+                pieces.sort_by_key(|(key, _)| *key);
+            }
+        }
+        groups = vec![];
+        for (key, f) in pieces {
+            match groups.last_mut() {
+                Some((k, fs)) if *k == key => fs.push(f),
+                _ => groups.push((key, vec![f])),
+            }
         }
     }
     let merged = |zoom: u8, fs: Vec<TileFeature>| match schema {
